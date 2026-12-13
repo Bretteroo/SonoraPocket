@@ -145,7 +145,8 @@ impl EntryScreen {
         // The strip.
         let cy = h - 84.0;
         let cx = w / 2.0;
-        list.fill(Rect::new(0.0, cy - 30.0, w, 60.0), 0.0, Color::BLACK.alpha(0.25));
+        list.fill(Rect::new(0.0, cy - 30.0, w, 60.0), 0.0, style.ink.alpha(if style.light { 0.06 } else { 0.0 }));
+        list.fill(Rect::new(0.0, cy - 30.0, w, 60.0), 0.0, Color::BLACK.alpha(if style.light { 0.0 } else { 0.25 }));
         list.fill(Rect::new(0.0, cy - 30.0, w, 1.0), 0.0, style.accent.alpha(0.3));
         list.fill(Rect::new(0.0, cy + 30.0, w, 1.0), 0.0, style.accent.alpha(0.3));
         let n = self.cells.len() as i32;

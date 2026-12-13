@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Styles: the ground, the ink, one accent, and an optional moving picture.
+//! Styles: ways of lighting the same screen. Each is a ground, an ink, a
+//! highlight, and a backdrop: a picture that stands still, or one that
+//! moves.
+//!
+//! They are Sonora's, read out of its sources when this is built
+//! (scripts/make-styles.mjs, build_styles.rs), and drawn again for this
+//! screen.
 
 use crate::color::Color;
+use crate::image::{Image, ImageId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picture {
@@ -13,36 +20,188 @@ pub enum Picture {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
+    /// Sonora's name for it in settings files.
+    pub id: &'static str,
     pub name: &'static str,
-    /// The ground runs from `ground_top` to `ground_bottom`.
+    /// Dark ink on a light ground.
+    pub light: bool,
+    /// The ground where no backdrop is drawn, from head to foot.
     pub ground_top: Color,
     pub ground_bottom: Color,
     pub ink: Color,
+    /// The highlight, as it is with nothing playing.
     pub accent: Color,
+    /// While something plays, the highlight is taken from its cover.
+    pub accent_from_cover: bool,
+    /// How much of the ink the lesser text gets, so it still reads.
+    pub dim: f32,
+    pub faint: f32,
+    /// The row the wheel is on, picked out: a fill, and hairlines.
+    pub band_fill: Option<Color>,
+    pub band_line: Option<Color>,
+    /// The picture that moves, where one has been made for this screen.
     pub picture: Picture,
-    /// Styles with a picture set the focused row on a pane of darker glass,
-    /// so text stays readable over whatever moves behind it.
-    pub pane: bool,
+    /// Sonora's name for the moving picture this style has there.
+    pub motion: Option<&'static str>,
+    /// The backdrop behind a list, as a JPEG the size of the screen.
+    pub wall: Option<&'static [u8]>,
+    /// The backdrop behind anything else.
+    pub calm: Option<&'static [u8]>,
 }
 
-pub const BASIC_BLACK: Style = Style {
-    name: "Basic Black",
-    ground_top: Color::BLACK,
-    ground_bottom: Color::BLACK,
-    ink: Color::WHITE,
-    accent: Color::rgb(0xffb86b),
-    picture: Picture::None,
-    pane: false,
-};
+include!(concat!(env!("OUT_DIR"), "/styles.rs"));
 
-pub const CITY_LIGHTS: Style = Style {
-    name: "City Lights",
-    ground_top: Color::rgb(0x04050f),
-    ground_bottom: Color::rgb(0x141024),
-    ink: Color::rgb(0xfff4e8),
-    accent: Color::rgb(0xffb86a),
-    picture: Picture::CityLights,
-    pane: true,
-};
+/// The place in `ALL` of the style with this id, or with this number in a
+/// settings file from before styles had ids.
+pub fn index_of(name: &str) -> Option<usize> {
+    match name {
+        "0" => Some(BASIC_BLACK),
+        "1" => Some(CITY_LIGHTS),
+        _ => ALL.iter().position(|s| s.id == name),
+    }
+}
 
-pub const ALL: [Style; 2] = [BASIC_BLACK, CITY_LIGHTS];
+/// The ids a style's two backdrops go by among the app's pictures.
+pub fn wall_id(index: usize) -> ImageId {
+    0x5354_594c_0000_0000 | (index as u64) << 1
+}
+
+pub fn calm_id(index: usize) -> ImageId {
+    wall_id(index) | 1
+}
+
+fn luminance(c: Color) -> f32 {
+    let part = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+}
+
+/// How far apart two colors are, as WCAG reckons it: 1 for the same, 21
+/// for black on white.
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn from_hsl(h: f32, s: f32, l: f32) -> Color {
+    let a = s * l.min(1.0 - l);
+    let f = |n: f32| {
+        let k = (n + h / 30.0) % 12.0;
+        l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+    };
+    Color { r: f(0.0), g: f(8.0), b: f(4.0), a: 1.0 }
+}
+
+/// A hue made to read on every one of `grounds`: lighter on a dark screen
+/// until it does, deeper on a light one. Sonora's rule (styles.js).
+fn reads(h: f32, s: f32, l: f32, light: bool, grounds: &[Color]) -> Color {
+    let ok = |c: Color| grounds.iter().all(|ground| contrast(c, *ground) >= 4.5);
+    if light {
+        let s = s.min(0.85);
+        let mut at = l.min(0.5);
+        while at >= 0.08 {
+            if ok(from_hsl(h, s, at)) {
+                return from_hsl(h, s, at);
+            }
+            at -= 0.02;
+        }
+        return from_hsl(h, s, 0.08);
+    }
+    let mut at = l;
+    while at <= 0.9 {
+        if ok(from_hsl(h, s, at)) {
+            return from_hsl(h, s, at);
+        }
+        at += 0.02;
+    }
+    from_hsl(h, s, 0.9)
+}
+
+/// The highlight a cover gives a style: the cover's most vivid hue, lit so
+/// that it reads on the style's ground. None for a cover with no color to
+/// speak of. The same reckoning as Sonora's (Home.jsx): twelve bins round
+/// the color wheel, each pixel weighing in by how vivid and light it is.
+pub fn cover_accent(cover: &Image, style: &Style) -> Option<Color> {
+    const SIDE: u32 = 24;
+    if cover.w == 0 || cover.h == 0 {
+        return None;
+    }
+    // weight, x, y, saturation
+    let mut bins = [(0f32, 0f32, 0f32, 0f32); 12];
+    for j in 0..SIDE {
+        for i in 0..SIDE {
+            let (x, y) = ((i * cover.w + cover.w / 2) / SIDE, (j * cover.h + cover.h / 2) / SIDE);
+            let at = ((y.min(cover.h - 1) * cover.w + x.min(cover.w - 1)) * 4) as usize;
+            let [r, g, b] = [cover.rgba[at] as f32 / 255.0, cover.rgba[at + 1] as f32 / 255.0, cover.rgba[at + 2] as f32 / 255.0];
+            let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+            let d = max - min;
+            if d < 0.12 || max < 0.2 {
+                continue;
+            }
+            let h = if max == r { ((g - b) / d) % 6.0 } else if max == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+            let h = (h * 60.0 + 360.0) % 360.0;
+            let w = (d / max) * d * (0.4 + max);
+            let bin = &mut bins[(h / 30.0) as usize % 12];
+            bin.0 += w;
+            bin.1 += h.to_radians().cos() * w;
+            bin.2 += h.to_radians().sin() * w;
+            bin.3 += (d / max) * w;
+        }
+    }
+    let top = bins.iter().copied().fold(bins[0], |a, b| if b.0 > a.0 { b } else { a });
+    if top.0 <= 1.2 {
+        return None;
+    }
+    let hue = (top.2.atan2(top.1).to_degrees() + 360.0) % 360.0;
+    let sat = (top.3 / top.0).clamp(0.5, 0.95);
+    Some(reads(hue, sat, 0.68, style.light, &[style.ground_top, style.ground_bottom]))
+}
+
+/// A backdrop's pixels: red, green, blue and an opaque alpha.
+pub fn decode(jpeg: &[u8]) -> Option<Image> {
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(jpeg, options);
+    let rgba = decoder.decode().ok()?;
+    let (w, h) = decoder.dimensions()?;
+    Some(Image { w: w as u32, h: h as u32, rgba })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_style_is_whole() {
+        assert_eq!(ALL.len(), 48);
+        assert_eq!(ALL[BASIC_BLACK].id, "basic-black");
+        assert_eq!(ALL[CITY_LIGHTS].picture, Picture::CityLights);
+        for style in &ALL {
+            assert_eq!(index_of(style.id).map(|i| ALL[i].name), Some(style.name));
+            assert!((0.5..=1.0).contains(&style.dim), "{}", style.id);
+            // A style in motion has no still backdrop; it has a ground.
+            assert!(style.motion.is_none() || style.wall.is_none(), "{}", style.id);
+            for picture in [style.wall, style.calm].into_iter().flatten() {
+                let image = decode(picture).expect(style.id);
+                assert_eq!((image.w, image.h), (480, 360), "{}", style.id);
+            }
+        }
+        assert_eq!(ALL.iter().filter(|s| s.wall.is_some()).count(), 23);
+    }
+
+    #[test]
+    fn a_cover_lends_its_most_vivid_hue_made_to_read() {
+        let cover = |r: u8, g: u8, b: u8| Image { w: 8, h: 8, rgba: [r, g, b, 255].repeat(64) };
+        let dark = &ALL[BASIC_BLACK];
+        let paper = ALL.iter().find(|s| s.id == "paper-white").unwrap();
+        // A deep blue is lifted on black and deepened on paper.
+        let on_dark = cover_accent(&cover(20, 40, 160), dark).unwrap();
+        let on_paper = cover_accent(&cover(20, 40, 160), paper).unwrap();
+        assert!(on_dark.b > on_dark.r && contrast(on_dark, dark.ground_top) >= 4.5);
+        assert!(on_paper.b > on_paper.r && contrast(on_paper, paper.ground_top) >= 4.5);
+        assert!(luminance(on_dark) > luminance(on_paper));
+        // A gray cover has no hue to lend.
+        assert_eq!(cover_accent(&cover(128, 128, 128), dark), None);
+        assert_eq!(ALL.iter().filter(|s| s.light).count(), 24);
+    }
+}

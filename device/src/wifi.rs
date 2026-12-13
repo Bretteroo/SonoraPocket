@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use sonora_ui::wifi::{parse_saved, parse_scan, parse_status, Wifi};
+use sonora_ui::wifi::{parse_link, parse_saved, parse_scan, parse_signal, parse_status, Wifi};
 
 const SUPPLICANT: &str = "/run/wpa_supplicant/wlan0";
 /// Where this app may make sockets of its own.
@@ -137,10 +137,15 @@ impl Worker {
         let ask = |command: &str| control.as_ref().and_then(|c| c.ask(command));
         let mut state = self.state.clone();
         let saved = ask("LIST_NETWORKS").map(|t| parse_saved(&t)).unwrap_or_default();
-        state.connected = ask("STATUS").and_then(|t| parse_status(&t)).filter(|_| online());
+        let status = ask("STATUS").unwrap_or_default();
+        state.connected = parse_status(&status).filter(|_| online());
+        state.link = None;
         if state.connected.is_some() {
             self.offline_since = Instant::now();
             state.failed = None;
+            let signal = ask("SIGNAL_POLL").unwrap_or_default();
+            state.signal = parse_signal(&signal).unwrap_or(0);
+            state.link = Some(parse_link(&status, &signal));
         }
         // With nothing saved there is nothing to wait for.
         let nothing_saved = control.is_some() && saved.is_empty();

@@ -28,6 +28,16 @@ const SETTLED: f32 = 0.004;
 /// middle of a line.
 pub const BASELINE_SHIFT: f32 = 0.34;
 
+/// How many times a second the playing bars are redrawn.
+pub const BEAT_RATE: f32 = 12.0;
+
+/// The heights of the three playing bars at `beat` seconds, each as a
+/// share of its full height. They rise and fall out of step.
+pub fn playing_bars(beat: f32) -> [f32; 3] {
+    let wave = |rate: f32, phase: f32| 0.38 + 0.62 * (0.5 + 0.5 * (beat * rate + phase).sin());
+    [wave(7.3, 0.0), wave(9.1, 2.1), wave(6.2, 4.0)]
+}
+
 /// What a row shows at its right edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -57,6 +67,8 @@ pub struct Drum {
     focus: usize,
     /// Where the drum is now, in rows. It eases toward `focus`.
     position: f32,
+    /// The clock the playing bars move to, in seconds.
+    pub beat: f32,
 }
 
 fn sample(table: &[f32; 4], distance: f32) -> f32 {
@@ -89,7 +101,7 @@ impl Default for Drum {
 
 impl Drum {
     pub fn new(focus: usize) -> Drum {
-        Drum { focus, position: focus as f32 }
+        Drum { focus, position: focus as f32, beat: 0.0 }
     }
 
     pub fn focus(&self) -> usize {
@@ -155,12 +167,14 @@ impl Drum {
         let center = area.y + area.h / 2.0;
         let focus_h = HEIGHT[0];
 
-        if style.pane {
-            let top = center - focus_h / 2.0;
-            list.fill(Rect::new(area.x, top, area.w, focus_h), 0.0, Color::BLACK.alpha(0.3));
-            let hairline = style.accent.alpha(0.26);
-            list.fill(Rect::new(area.x, top, area.w, 1.0), 0.0, hairline);
-            list.fill(Rect::new(area.x, top + focus_h - 1.0, area.w, 1.0), 0.0, hairline);
+        // The row on the line, picked out as the style has it.
+        let top = center - focus_h / 2.0;
+        if let Some(fill) = style.band_fill {
+            list.fill(Rect::new(area.x, top, area.w, focus_h), 0.0, fill);
+        }
+        if let Some(line) = style.band_line {
+            list.fill(Rect::new(area.x, top, area.w, 1.0), 0.0, line);
+            list.fill(Rect::new(area.x, top + focus_h - 1.0, area.w, 1.0), 0.0, line);
         }
 
         // The arc the rows follow, and the mark at the focus point.
@@ -173,15 +187,16 @@ impl Drum {
             let distance = i as f32 - self.position;
             let height = sample(&HEIGHT, distance);
             let cy = center + offset(distance);
-            if cy + height / 2.0 < area.y || cy - height / 2.0 > area.y + area.h {
+            // A row that would run under what is above the list is left out.
+            if cy - height * 0.3 < area.y || cy - height / 2.0 > area.y + area.h {
                 continue;
             }
-            draw_row(list, fonts, style, area, &rows[i], distance, cy);
+            draw_row(list, fonts, style, area, &rows[i], distance, cy, self.beat);
         }
     }
 }
 
-fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, area: Rect, row: &Row, distance: f32, cy: f32) {
+fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, area: Rect, row: &Row, distance: f32, cy: f32, beat: f32) {
     let near = distance.abs() < 0.5;
     let dim = if row.dim { 0.45 } else { 1.0 };
     let fade = sample(&TITLE_ALPHA, distance) * dim;
@@ -215,9 +230,10 @@ fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, area: Rect, r
     match row.mark {
         Mark::None => {}
         Mark::Playing => {
-            for (n, bar) in [6.0f32, 12.0, 9.0].iter().enumerate() {
+            for (n, share) in playing_bars(beat).iter().enumerate() {
+                let bar = (12.0 * share).round();
                 let bx = x + 1.0 + n as f32 * 4.5;
-                list.fill(Rect::new(bx, y + MARK_SIZE - 1.0 - bar, 3.0, *bar), 1.0, style.accent.fade(fade));
+                list.fill(Rect::new(bx, y + MARK_SIZE - 1.0 - bar, 3.0, bar), 1.0, style.accent.fade(fade));
             }
         }
         Mark::Paused => {
@@ -231,7 +247,8 @@ fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, area: Rect, r
         }
         Mark::Checked => {
             list.fill(Rect::new(x, y, MARK_SIZE, MARK_SIZE), 7.0, style.accent.fade(fade));
-            list.fill(Rect::new(x + 4.0, y + 4.0, 6.0, 6.0), 3.0, Color::BLACK.alpha(0.75 * fade));
+            let dot = if crate::style::contrast(Color::BLACK, style.accent) >= crate::style::contrast(Color::WHITE, style.accent) { Color::BLACK } else { Color::WHITE };
+            list.fill(Rect::new(x + 4.0, y + 4.0, 6.0, 6.0), 3.0, dot.alpha(0.75 * fade));
         }
         Mark::Unchecked => {
             list.stroke(Rect::new(x, y, MARK_SIZE, MARK_SIZE), 7.0, 1.4, style.ink.alpha(0.5 * fade));

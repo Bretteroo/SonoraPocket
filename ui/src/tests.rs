@@ -75,7 +75,7 @@ const STUDY: &str = "/api/zones/RINCON_SAMPLE05";
 #[test]
 fn rooms_list_groups_and_starts_on_the_remembered_room() {
     let app = app();
-    assert_eq!(titles(&app), ["Hall", "Gym + 1", "Porch", "Study", "Studio", "Garage", "Den"]);
+    assert_eq!(titles(&app), ["Hall", "Gym + 1", "Porch", "Study", "Studio", "Garage", "Den", "Settings"]);
     let focused = list(&app).focused().unwrap();
     assert_eq!(focused.title, "Study");
     assert_eq!(focused.detail, "Window Seat \u{b7} The Low Tides");
@@ -94,23 +94,31 @@ fn before_any_state_it_says_connecting_and_draws() {
 }
 
 #[test]
-fn select_opens_now_playing_and_the_wheel_sets_the_volume() {
+fn select_opens_now_playing_and_only_the_volume_keys_set_the_volume() {
     let mut app = app();
     keys(&mut app, &[Input::Select]);
     assert!(matches!(app.top(), Screen::Now));
+    // The wheel does nothing to the volume.
     keys(&mut app, &[Input::WheelClockwise, Input::WheelClockwise, Input::WheelCounterclockwise]);
+    assert_eq!(posts(&mut app), []);
+    assert!(app.volume_shown <= 0.0, "no volume bar until the volume is changed");
+    keys(&mut app, &[Input::VolumeUp, Input::VolumeUp, Input::VolumeDown]);
     assert_eq!(
         posts(&mut app),
         [
-            (format!("{STUDY}/volume"), "{\"level\":24}".to_owned()),
             (format!("{STUDY}/volume"), "{\"level\":25}".to_owned()),
-            (format!("{STUDY}/volume"), "{\"level\":24}".to_owned()),
+            (format!("{STUDY}/volume"), "{\"level\":27}".to_owned()),
+            (format!("{STUDY}/volume"), "{\"level\":25}".to_owned()),
         ]
     );
-    assert_eq!(app.volume(), Some((24, false)));
-    // The backend's number takes over again once the wheel has rested.
+    assert_eq!(app.volume(), Some((25, false)));
+    assert!(app.volume_shown > 0.0, "the bar shows while the volume is being changed");
+    // The backend's number takes over again once the keys have rested,
+    // and the bar goes.
+    app.tick(2.0);
     app.tick(2.0);
     assert_eq!(app.volume(), Some((23, false)));
+    assert!(app.volume_shown <= 0.0);
 }
 
 #[test]
@@ -286,7 +294,6 @@ fn a_zone_event_updates_the_rows_in_place() {
 #[test]
 fn settings_change_style_and_language_and_say_so_once() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select]);
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select, Input::Select]);
     assert_eq!(list(&app).kind, Kind::Styles);
@@ -308,7 +315,6 @@ fn settings_change_style_and_language_and_say_so_once() {
 #[test]
 fn alarms_list_and_toggle() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select]);
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Alarms");
@@ -333,9 +339,14 @@ fn the_clock_follows_the_locale() {
 fn now_playing_wakes_once_a_second_and_lists_sleep() {
     let mut app = app();
     app.tick(0.1);
-    assert_eq!(app.wake_in(), None, "a still list has nothing due");
     keys(&mut app, &[Input::Select]);
     let wake = app.wake_in().expect("Now Playing counts seconds");
+    // The menu has no playing row in it.
+    keys(&mut app, &[Input::Select]);
+    for _ in 0..60 {
+        app.tick(1.0 / 60.0);
+    }
+    assert_eq!(app.wake_in(), None, "a still list has nothing due");
     assert!(wake > 0.0 && wake <= 1.0);
 }
 
@@ -388,7 +399,6 @@ fn a_long_spin_through_a_long_list_speeds_up() {
 #[test]
 fn the_time_zone_is_chosen_from_a_list_that_opens_at_utc() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select]);
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Time Zone");
@@ -404,7 +414,6 @@ fn online_updates_checks_offers_and_installs() {
     use crate::app::Update;
     use crate::list::HostAction;
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select]);
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Online Updates");
@@ -502,7 +511,6 @@ mod wifi {
         let mut app = app();
         app.set_wifi(Wifi { connected: Some("Harbor House".into()), networks: networks(), ..Default::default() });
         assert_eq!(list(&app).kind, Kind::Rooms);
-        keys(&mut app, &[Input::Select, Input::Select]);
         focus(&mut app, "Settings");
         keys(&mut app, &[Input::Select]);
         focus(&mut app, "Wi-Fi");
@@ -519,7 +527,6 @@ mod wifi {
 fn another_app_gets_a_settings_row_that_asks_first() {
     use crate::list::HostAction;
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select]);
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
     assert!(!titles(&app).contains(&"Reborn"));
@@ -532,4 +539,49 @@ fn another_app_gets_a_settings_row_that_asks_first() {
     assert!(app.take_host_actions().is_empty());
     keys(&mut app, &[Input::Select, Input::WheelClockwise, Input::Select]);
     assert_eq!(app.take_host_actions(), [HostAction::SwitchApp]);
+}
+
+#[test]
+fn the_playing_bars_move_while_shown_and_rest_otherwise() {
+    use crate::drum::playing_bars;
+    let mut app = app();
+    // Rooms: the sample household has a room that plays.
+    assert!(list(&app).entries.iter().any(|e| e.mark == Mark::Playing));
+    let _ = app.tick(0.0);
+    let wake = app.wake_in().expect("the bars ask for another frame");
+    assert!(wake <= 1.0 / 12.0 + 0.001);
+    let before = playing_bars(app.beat);
+    let mut drawn = 0;
+    for _ in 0..30 {
+        drawn += app.tick(1.0 / 60.0) as u32;
+    }
+    // Half a second at twelve a second, not at sixty.
+    assert!((5..=7).contains(&drawn), "{drawn}");
+    assert_ne!(playing_bars(app.beat), before);
+    assert!(playing_bars(app.beat).iter().all(|h| (0.3..=1.0).contains(h)));
+
+    // A list with nothing playing in it leaves the player idle.
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    for _ in 0..60 {
+        let _ = app.tick(1.0 / 60.0);
+    }
+    assert_eq!(app.tick(0.5), false);
+}
+
+#[test]
+fn the_network_the_player_is_on_opens_its_status() {
+    use crate::wifi::{Link, Network, Security, Wifi};
+    let mut app = app();
+    let link = Link { ip: "192.0.2.9".into(), mac: "02:00:00:00:00:aa".into(), bssid: "02:00:00:00:00:01".into(), frequency: 2437, rssi: -61, speed: 72, security: "WPA2-PSK".into() };
+    let networks = vec![Network { name: "Harbor House".into(), bars: 3, security: Security::Password, saved: true }];
+    app.set_wifi(Wifi { connected: Some("Harbor House".into()), signal: 3, link: Some(link), networks, ..Default::default() });
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Wi-Fi");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    assert_eq!(list(&app).kind, Kind::WifiStatus);
+    assert!(app.take_wifi_requests().iter().all(|r| !matches!(r, crate::wifi::Request::Join { .. })));
+    let rows: Vec<(&str, &str)> = list(&app).entries.iter().map(|e| (e.title.as_str(), e.detail.as_str())).collect();
+    assert_eq!(rows, [("192.0.2.9", "IP Address"), ("02:00:00:00:00:AA", "MAC"), ("6 \u{b7} 2437 MHz", "CH"), ("-61 dBm", "RSSI"), ("72 Mbps", "TX"), ("WPA2-PSK", "KEY"), ("02:00:00:00:00:01", "BSSID")]);
 }

@@ -17,7 +17,9 @@ Direct dependencies. Their own dependencies are recorded in `Cargo.lock`.
 | ureq | client, update | MIT OR Apache-2.0 |
 | ring | update | Apache-2.0 AND ISC |
 | tungstenite | client | MIT OR Apache-2.0 |
-| image | client | MIT OR Apache-2.0 |
+| image | client, and ui's build script | MIT OR Apache-2.0 |
+| zune-jpeg | ui | MIT OR Apache-2.0 OR Zlib |
+| resvg | ui's build script only; not in any binary | Apache-2.0 OR MIT |
 | libc | client, device | MIT OR Apache-2.0 |
 | png | sim, device | MIT OR Apache-2.0 |
 | winit | sim | Apache-2.0 |
@@ -35,4 +37,4 @@ The runtime archive of a release holds CPython 3.13 from python-build-standalone
 
 ## Sonora
 
-The backend and the translations come from Sonora (https://github.com/Bretteroo/Sonora, AGPL-3.0-only, same copyright holder) at the tag in `SONORA_PIN`. The interface's strings are extracted from its i18n files when `ui` is built.
+The backend and the translations come from Sonora (https://github.com/Bretteroo/Sonora, AGPL-3.0-only, same copyright holder) at the tag in `SONORA_PIN`. The interface's strings are extracted from its i18n files when `ui` is built. The 48 screen styles are read out of its CR300 theme the same way (`scripts/make-styles.mjs`), and their backdrops, three photographs among them (Dune, Linen, and the garden behind Rain on Glass), are drawn again for this screen when `ui` is built.

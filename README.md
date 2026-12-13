@@ -11,13 +11,14 @@ It runs on [Y2Linux](https://github.com/SchulzCode/Y2Linux) in place of that sys
 - Queue: jump to a track, remove one, clear it.
 - Music: Sonos favorites, Sonos playlists, the music library, saved radio, the music services in use, line-in. Play now, play next, add to the queue, or replace it.
 - Grouping, a sleep timer, shuffle, repeat and crossfade, mute, and switching alarms on and off.
-- Two styles (Basic Black and City Lights), twenty languages taken from Sonora, a time zone, brightness and a display sleep timer.
+- All 48 of Sonora's CR300 styles, dark and light, their backdrops drawn again for this screen. City Lights moves; the other 23 styles in motion stand still for now. Twenty languages taken from Sonora, a time zone, brightness and a display sleep timer.
+- Signal bars in the status line, and a status screen for the connection (address, channel, signal) behind the network's own row.
 - Wi-Fi: a screen to choose a network and type its password on the wheel, shown by itself whenever the player has no connection.
 - It sleeps with the player and finds the speakers again on waking.
 - Reborn, Y2Linux's own player, stays installed: a Settings row switches to it, and holding both volume keys for three seconds switches back.
 - Updates over Wi-Fi, signed, with a fallback to the version before.
 
-Not there yet: hidden Wi-Fi networks, the ring home screen, more styles, scripts that need text shaping (Arabic, Hebrew, the Indic scripts).
+Not there yet: hidden Wi-Fi networks, the ring home screen, motion for 23 of the styles, scripts that need text shaping (Arabic, Hebrew, the Indic scripts).
 
 ## Installing
 
@@ -52,7 +53,7 @@ cargo run -p sonora-sim -- --backend http://localhost:50205
 Add `--read-only` to look without sending commands. To write one frame to a file without opening a window, after pressing some keys:
 
 ```
-cargo run -p sonora-sim -- --snapshot frame.png --keys s,s,d --style 1
+cargo run -p sonora-sim -- --snapshot frame.png --keys s,s,d --style city-lights
 ```
 
 ## Tests

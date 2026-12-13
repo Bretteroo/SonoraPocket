@@ -20,7 +20,7 @@
 //!                     Sonora when both volume keys are held three seconds
 //!   --wifi            open the Wi-Fi screen at the start
 //!   --update-now      look for a newer version at once and install it
-//!   --style N         start in style N
+//!   --style ID        start in this style (basic-black, city-lights, ...)
 //!   --seconds S       stop after this long and print frame timings
 //!   --snapshot FILE   write the last frame drawn, as the GPU drew it, to a
 //!                     PNG when stopping
@@ -236,7 +236,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings_file = value("--settings").map(PathBuf::from).unwrap_or_else(|| root.join("state/settings.json"));
     let mut settings = host::load_settings(&settings_file);
     if let Some(style) = value("--style") {
-        settings.style = style.parse()?;
+        settings.style = sonora_ui::style::index_of(style).ok_or_else(|| format!("no style {style}"))?;
     }
     let mut app = App::new(settings);
     panel::set_brightness(app.settings().brightness);

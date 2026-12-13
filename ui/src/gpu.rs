@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn quads_match_the_software_picture() {
-        for style in 0..2 {
+        for style in [crate::style::BASIC_BLACK, crate::style::CITY_LIGHTS] {
             let mut app = sample_app(style);
             app.tick(4.0);
             let mut fonts = Fonts::new();

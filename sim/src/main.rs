@@ -14,7 +14,7 @@
 //!   --read-only       with --backend: look, but send no commands
 //!   --no-wifi         start with no Wi-Fi connection and made-up networks
 //!   --settings FILE   keep settings in this file
-//!   --style N         start in style N
+//!   --style ID        start in this style (basic-black, city-lights, ...)
 //!   --locale TAG      start in this language
 //!   --snapshot FILE   write one frame to a PNG and exit, opening no window;
 //!                     sends no commands unless --send is given too
@@ -148,7 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings_file = value("--settings").map(PathBuf::from);
     let mut settings = settings_file.as_deref().map(host::load_settings).unwrap_or_else(|| Settings { room_name: "Study".into(), ..Default::default() });
     if let Some(style) = value("--style") {
-        settings.style = style.parse()?;
+        settings.style = sonora_ui::style::index_of(style).ok_or_else(|| format!("no style {style}"))?;
     }
     if let Some(locale) = value("--locale") {
         settings.locale = locale.clone();
@@ -158,6 +158,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let wifi = Wifi { needed: true, scanning: true, ..Default::default() };
         host.app.set_wifi(wifi.clone());
         host.wifi = Some(wifi);
+    } else {
+        let link = sonora_ui::wifi::Link { ip: "192.0.2.9".into(), mac: "02:00:00:00:00:aa".into(), bssid: "02:00:00:00:00:01".into(), frequency: 2437, rssi: -61, speed: 72, security: "WPA2-PSK".into() };
+        let networks = vec![sonora_ui::wifi::Network { name: "Harbor House".into(), bars: 3, security: sonora_ui::wifi::Security::Password, saved: true }];
+        host.app.set_wifi(Wifi { connected: Some("Harbor House".into()), signal: 3, link: Some(link), networks, ..Default::default() });
     }
     host.app.set_battery(Some(0.8));
     let backend = value("--backend").cloned();

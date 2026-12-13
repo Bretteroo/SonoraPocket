@@ -8,7 +8,7 @@ The player ends up running Y2Linux in place of Innioasis's Android, with Sonora 
 
 - An Innioasis Y2 and its USB cable.
 - A Sonos system on a 2.4 GHz Wi-Fi network without WPA3. The Y2's radio does neither 5 GHz nor WPA3.
-- A computer running Linux on x86-64, with `git`, `curl`, `python3` with `pip`, `openssl` version 3, `tar`, `unzip` and `xxd`. Step 1 can be done on Windows; the rest cannot yet.
+- A computer running Linux on x86-64, with `git`, `curl`, `node` (version 18 or newer), `python3` with `pip`, `openssl` version 3, `tar`, `unzip` and `xxd`. Step 1 can be done on Windows; the rest cannot yet.
 - About 3 GB of free disk space.
 
 ## 1. Install Y2Linux, with your SSH key in it
@@ -152,6 +152,8 @@ This moves `/usr/bin/reborn` aside to `/usr/bin/reborn.orig` and links Sonora in
 ## 7. First things to set
 
 - Wi-Fi, if the player is not on a network: the Wi-Fi screen is already showing. Choose the network and type its password on the wheel. Select takes the character under the mark, Back deletes one, Next and Previous jump between lowercase, capitals, digits and symbols, and Done (one turn back from "a", or a held Select) joins. Networks the radio cannot join are shown dimmed.
+Settings is the last row of the rooms list.
+
 - Settings, Time Zone. The player's clock is UTC until you choose an offset. There is no daylight saving rule; change the offset when the clocks change.
 - Settings, Language.
 - Settings, Display Sleep Timer and Brightness.

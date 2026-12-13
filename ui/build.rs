@@ -3,6 +3,9 @@
 //! Reads the interface's strings out of the pinned Sonora sources, so the
 //! translations live in one place. `strings/keys.txt` says which keys.
 
+#[path = "build_styles.rs"]
+mod styles;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -184,6 +187,7 @@ fn theme_catalogs(path: &Path) -> BTreeMap<String, Catalog> {
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    styles::build(&manifest.join("styles"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
     let keys_file = manifest.join("strings/keys.txt");
     println!("cargo:rerun-if-changed={}", keys_file.display());
     println!("cargo:rerun-if-env-changed=SONORA_SRC");

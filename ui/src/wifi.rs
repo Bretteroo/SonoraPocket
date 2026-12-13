@@ -24,6 +24,10 @@ pub struct Network {
 pub struct Wifi {
     /// The network the player is on.
     pub connected: Option<String>,
+    /// How strong that network is, 1 to 4, or 0 if unknown.
+    pub signal: u8,
+    /// The connection in detail, while there is one.
+    pub link: Option<Link>,
     pub networks: Vec<Network>,
     pub scanning: bool,
     /// The network being joined.
@@ -33,6 +37,38 @@ pub struct Wifi {
     /// There has been no connection for long enough that the owner
     /// should be shown the networks.
     pub needed: bool,
+}
+
+/// What the radio reports about the connection it has. A field the
+/// radio did not report is empty or zero.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Link {
+    /// The player's address on the network.
+    pub ip: String,
+    /// The radio's hardware address.
+    pub mac: String,
+    /// The access point's hardware address.
+    pub bssid: String,
+    /// In MHz.
+    pub frequency: u32,
+    /// In dBm.
+    pub rssi: i32,
+    /// In megabits a second.
+    pub speed: u32,
+    /// How the connection is secured, as wpa_supplicant names it.
+    pub security: String,
+}
+
+impl Link {
+    /// The channel number of a 2.4 or 5 GHz frequency.
+    pub fn channel(&self) -> Option<u32> {
+        match self.frequency {
+            2484 => Some(14),
+            2412..=2472 => Some((self.frequency - 2407) / 5),
+            5180..=5885 => Some((self.frequency - 5000) / 5),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +129,8 @@ pub fn decode_name(printed: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn bars(dbm: i32) -> u8 {
+/// A signal level in dBm as 1 to 4 bars.
+pub fn bars(dbm: i32) -> u8 {
     match dbm {
         -55.. => 4,
         -67.. => 3,
@@ -146,6 +183,25 @@ pub fn parse_saved(text: &str) -> Vec<(u32, String)> {
         .collect()
 }
 
+/// The strength of the current connection from `SIGNAL_POLL`, in bars.
+pub fn parse_signal(text: &str) -> Option<u8> {
+    text.lines().find_map(|l| l.strip_prefix("RSSI=")).and_then(|v| v.trim().parse().ok()).map(bars)
+}
+
+/// The connection in detail, from `STATUS` and `SIGNAL_POLL`.
+pub fn parse_link(status: &str, signal: &str) -> Link {
+    let value = |text: &str, key: &str| text.lines().find_map(|l| l.strip_prefix(key)).unwrap_or("").trim().to_owned();
+    Link {
+        ip: value(status, "ip_address="),
+        mac: value(status, "address="),
+        bssid: value(status, "bssid="),
+        frequency: value(status, "freq=").parse().unwrap_or(0),
+        rssi: value(signal, "RSSI=").parse().unwrap_or(0),
+        speed: value(signal, "LINKSPEED=").parse().unwrap_or(0),
+        security: value(status, "key_mgmt="),
+    }
+}
+
 /// The network `STATUS` says the player is associated with, if it is.
 pub fn parse_status(text: &str) -> Option<String> {
     let value = |key: &str| text.lines().find_map(|l| l.strip_prefix(key));
@@ -182,6 +238,12 @@ mod tests {
         let status = "bssid=02:00:00:00:00:01\nfreq=2412\nssid=Harbor House\nid=0\nwpa_state=COMPLETED\nip_address=192.0.2.9\n";
         assert_eq!(parse_status(status).as_deref(), Some("Harbor House"));
         assert_eq!(parse_status("wpa_state=SCANNING\n"), None);
+        assert_eq!(parse_signal("RSSI=-61\nLINKSPEED=72\nNOISE=9999\nFREQUENCY=2412\n"), Some(3));
+        assert_eq!(parse_signal("FAIL\n"), None);
+        let full = "bssid=02:00:00:00:00:01\nfreq=2437\nssid=Harbor House\nkey_mgmt=WPA2-PSK\nwpa_state=COMPLETED\nip_address=192.0.2.9\naddress=02:00:00:00:00:aa\n";
+        let link = parse_link(full, "RSSI=-61\nLINKSPEED=72\n");
+        assert_eq!((link.ip.as_str(), link.mac.as_str(), link.bssid.as_str()), ("192.0.2.9", "02:00:00:00:00:aa", "02:00:00:00:00:01"));
+        assert_eq!((link.channel(), link.rssi, link.speed, link.security.as_str()), (Some(6), -61, 72, "WPA2-PSK"));
         let saved = "network id / ssid / bssid / flags\n0\tHarbor House\tany\t[CURRENT]\n3\tOld Mill\tany\t[DISABLED]\n";
         assert_eq!(parse_saved(saved), [(0, "Harbor House".to_owned()), (3, "Old Mill".to_owned())]);
     }

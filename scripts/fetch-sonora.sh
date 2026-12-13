@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Unpack the pinned Sonora release into sonora-src/, from a local checkout.
-# The build reads its translations from there, and the player bundle takes
-# the backend from there. Nothing in the checkout is changed.
+# The build reads its translations and screen styles from there, and the
+# player bundle takes the backend from there. Needs node. Nothing in the checkout is changed.
 #
 #   scripts/fetch-sonora.sh /path/to/Sonora
 set -eu
@@ -16,3 +16,5 @@ git -C "$checkout" archive "$pin" app/backend app/themes app/pyproject.toml app/
     | tar -x -C "$root/sonora-src"
 echo "$pin" > "$root/sonora-src/PIN"
 echo "sonora-src/ now holds Sonora $pin"
+# The screen styles are read out of the theme, which takes Node.
+node "$root/scripts/make-styles.mjs"

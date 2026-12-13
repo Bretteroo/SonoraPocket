@@ -10,7 +10,7 @@ use crate::list::{Kind, STATUS_H};
 use crate::model::{format_time, parse_time};
 use crate::picture;
 use crate::strings::Key;
-use crate::style::Style;
+use crate::style::{self, Style};
 use crate::text::{Fonts, TextStyle};
 use crate::{SCREEN_H, SCREEN_W};
 
@@ -19,7 +19,6 @@ const H: f32 = SCREEN_H as f32;
 const STATUS_PAD: f32 = 14.0;
 const STATUS_TEXT: f32 = 12.0;
 const STATUS_BASELINE: f32 = 18.0;
-const DIM: f32 = 0.72;
 const COVER: f32 = 164.0;
 const SHEET_H: f32 = 46.0;
 
@@ -28,37 +27,43 @@ impl App {
         let style = self.style();
         list.clear();
         list.gradient(Rect::new(0.0, 0.0, W, H), style.ground_top, style.ground_bottom);
+        // The style's backdrop: with what is drawn about the arc behind a
+        // list, without it behind anything else.
+        let behind_list = matches!(self.top(), Screen::List(_));
+        let index = self.settings.style;
+        let backdrop = if behind_list { style::wall_id(index) } else { style::calm_id(index) };
+        if self.images.contains(backdrop) {
+            list.image(Rect::new(0.0, 0.0, W, H), backdrop, 1.0);
+        }
         picture::draw(list, style.picture, self.time, W, H);
 
-        // Wi-Fi comes before everything: without it there is nothing else.
-        let wifi_on_top = matches!(self.top(), Screen::Entry(_)) || matches!(self.top(), Screen::List(l) if l.kind == Kind::Wifi);
-        if !wifi_on_top && (!self.have_state || self.state.zones.is_empty()) {
-            let key = if !self.have_state { Key::Connecting } else { Key::NoSpeakers };
-            let text = TextStyle { size: 18.0, weight: 400, color: style.ink.alpha(DIM) };
-            fonts.draw_centered(list, self.t(key), W / 2.0, H / 2.0 + 6.0, text);
-        } else {
-            match self.top() {
-                Screen::Now => self.draw_now(list, fonts, style),
-                Screen::Entry(entry) => entry.draw(list, fonts, style, W, H),
-                Screen::List(screen) => {
-                    let id = |art: &str| App::art_id(&art_path(art, THUMB_ART));
-                    screen.draw(list, fonts, style, &self.images, id, W, H, self.t(Key::Loading));
+        match self.top() {
+            Screen::Now => self.draw_now(list, fonts, style),
+            Screen::Entry(entry) => entry.draw(list, fonts, style, W, H),
+            Screen::List(screen) => {
+                let id = |art: &str| App::art_id(&art_path(art, THUMB_ART));
+                screen.draw(list, fonts, style, &self.images, id, W, H, self.t(Key::Loading));
+                // With no rooms to list, say why above the row that is
+                // always there.
+                if screen.kind == Kind::Rooms && (!self.have_state || self.state.zones.is_empty()) {
+                    let key = if !self.have_state { Key::Connecting } else { Key::NoSpeakers };
+                    let text = TextStyle { size: 18.0, weight: 400, color: style.ink.alpha(style.dim) };
+                    fonts.draw_centered(list, self.t(key), W / 2.0, STATUS_H + 70.0, text);
                 }
             }
         }
         self.draw_status(list, fonts, style);
 
-        let on_now = matches!(self.top(), Screen::Now) && self.have_state;
         if self.toast_left > 0.0 {
             self.draw_toast(list, fonts, style);
-        } else if self.volume_shown > 0.0 && !on_now {
+        } else if self.volume_shown > 0.0 {
             sheet(list, style);
             self.draw_volume(list, fonts, style, H - SHEET_H / 2.0, true);
         }
     }
 
     fn draw_status(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
-        let ink = style.ink.alpha(DIM);
+        let ink = style.ink.alpha(style.dim);
         let text = TextStyle { size: STATUS_TEXT, weight: 400, color: ink };
 
         // A speaker, then the room the keys control.
@@ -76,8 +81,10 @@ impl App {
 
         let right = W - STATUS_PAD;
         let clock_w = fonts.draw_right(list, &self.clock, right, STATUS_BASELINE, text);
+        let mut right = right - clock_w - if clock_w > 0.0 { 7.0 } else { 0.0 };
         if let Some(level) = self.battery {
-            let x = right - clock_w - if clock_w > 0.0 { 7.0 } else { 0.0 } - 22.0;
+            let x = right - 22.0;
+            right = x - 8.0;
             let y = 8.0;
             list.stroke(Rect::new(x, y, 20.0, 11.0), 2.8, 1.2, ink);
             list.fill(Rect::new(x + 21.0, y + 3.0, 1.0, 5.0), 0.0, ink);
@@ -85,6 +92,16 @@ impl App {
             if charge >= 1.0 {
                 let color = if level < 0.15 { Color::rgb(0xff5a4e) } else { style.ink };
                 list.fill(Rect::new(x + 2.5, y + 2.5, charge, 6.0), 1.0, color);
+            }
+        }
+        // Wi-Fi: four bars, as many lit as the signal is strong.
+        if self.wifi.connected.is_some() {
+            let lit = self.wifi.signal.clamp(1, 4) as usize;
+            let (x, foot) = (right - 15.0, 19.0);
+            for n in 0..4 {
+                let tall = 4.0 + 2.5 * n as f32;
+                let color = if n < lit { ink } else { style.ink.alpha(0.24) };
+                list.fill(Rect::new(x + 4.0 * n as f32, foot - tall, 3.0, tall), 0.5, color);
             }
         }
     }
@@ -137,7 +154,7 @@ impl App {
         }
 
         // At the foot of the text: where in the queue, and the play modes.
-        let small = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(DIM) };
+        let small = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(style.dim) };
         let foot = top + COVER - 3.0;
         let mut modes: Vec<String> = Vec::new();
         if t.shuffle() {
@@ -193,21 +210,21 @@ impl App {
         let row = H - 36.0;
         let (mx, my) = (left, row - 7.0);
         if t.is_playing {
-            for (n, bar) in [7.0f32, 14.0, 10.0].iter().enumerate() {
-                list.fill(Rect::new(mx + n as f32 * 5.0, my + 14.0 - bar, 3.0, *bar), 1.0, style.accent);
+            for (n, share) in crate::drum::playing_bars(self.beat).iter().enumerate() {
+                let bar = (14.0 * share).round();
+                list.fill(Rect::new(mx + n as f32 * 5.0, my + 14.0 - bar, 3.0, bar), 1.0, style.accent);
             }
         } else {
-            list.fill(Rect::new(mx + 1.0, my, 4.0, 14.0), 1.0, style.ink.alpha(DIM));
-            list.fill(Rect::new(mx + 9.0, my, 4.0, 14.0), 1.0, style.ink.alpha(DIM));
+            list.fill(Rect::new(mx + 1.0, my, 4.0, 14.0), 1.0, style.ink.alpha(style.dim));
+            list.fill(Rect::new(mx + 9.0, my, 4.0, 14.0), 1.0, style.ink.alpha(style.dim));
         }
-        self.draw_volume(list, fonts, style, row, self.volume_shown > 0.0);
     }
 
     /// The volume bar with its label and number, centered on `cy`.
     fn draw_volume(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, cy: f32, lit: bool) {
         let Some((level, muted)) = self.volume() else { return };
-        let ink = style.ink.alpha(if lit { 1.0 } else { DIM });
-        let label = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(DIM) };
+        let ink = style.ink.alpha(if lit { 1.0 } else { style.dim });
+        let label = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(style.dim) };
         let number = TextStyle { size: 16.0, weight: 500, color: ink };
         let word = self.t(if muted { Key::Mute } else { Key::Volume });
         let x = 52.0;
@@ -231,8 +248,8 @@ impl App {
     }
 }
 
-/// A dark band along the bottom edge for the volume or a message.
+/// A band of the ground along the bottom edge for the volume or a message.
 fn sheet(list: &mut DrawList, style: &Style) {
-    list.fill(Rect::new(0.0, H - SHEET_H, W, SHEET_H), 0.0, Color::BLACK.alpha(0.88));
+    list.fill(Rect::new(0.0, H - SHEET_H, W, SHEET_H), 0.0, style.ground_bottom.alpha(0.92));
     list.fill(Rect::new(0.0, H - SHEET_H, W, 1.0), 0.0, style.accent.alpha(0.3));
 }

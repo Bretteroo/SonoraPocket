@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::drum::Mark;
+use crate::drum::{Mark, BEAT_RATE};
 use crate::entry::{EntryScreen, Outcome};
 use crate::wifi::{self, Security, Wifi};
 use crate::image::{ImageId, Images};
@@ -47,10 +47,32 @@ pub enum Update {
     Failed(String),
 }
 
+/// A style in a settings file: its id. A number, from before styles had
+/// ids, is still read.
+mod style_id {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::style;
+
+    pub fn serialize<S: Serializer>(index: &usize, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(style::ALL[*index % style::ALL.len()].id)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<usize, D::Error> {
+        let name = match serde_json::Value::deserialize(from)? {
+            serde_json::Value::String(id) => id,
+            other => other.to_string(),
+        };
+        Ok(style::index_of(&name).unwrap_or(style::BASIC_BLACK))
+    }
+}
+
 /// What survives a restart. The host stores it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// The style's place in `style::ALL`. Stored by its id.
+    #[serde(with = "style_id")]
     pub style: usize,
     pub locale: String,
     /// The room last controlled, by id and by name.
@@ -115,6 +137,11 @@ pub struct App {
     next_id: u64,
     pending: HashMap<u64, (u64, Fetch)>,
     pub(crate) images: Images,
+    /// The style as worn now: the chosen one, its highlight taken from
+    /// the cover of what plays where the style has it so.
+    worn: Style,
+    /// What `worn` was made from: the style and the cover.
+    worn_from: (usize, Option<ImageId>),
     art: HashMap<ImageId, (Art, u64)>,
     frame: u64,
     /// Seconds into the track, counted locally between reports.
@@ -125,7 +152,7 @@ pub struct App {
     update: Update,
     /// The name of another app the host can hand the player to.
     other_app: Option<String>,
-    wifi: Wifi,
+    pub(crate) wifi: Wifi,
     wifi_requests: Vec<wifi::Request>,
     /// The Wi-Fi screen on the stack was put there unasked, at this depth.
     wifi_shown: Option<usize>,
@@ -136,6 +163,8 @@ pub struct App {
     pub(crate) battery: Option<f32>,
     /// Seconds of picture time. It only runs while a picture is showing.
     pub(crate) time: f32,
+    /// The clock the playing bars move to, running while any are shown.
+    pub(crate) beat: f32,
     dirty: bool,
     shown_second: i64,
 }
@@ -174,6 +203,8 @@ impl App {
             next_id: 1,
             pending: HashMap::new(),
             images: Images::default(),
+            worn: style::ALL[style::BASIC_BLACK],
+            worn_from: (usize::MAX, None),
             art: HashMap::new(),
             frame: 0,
             position: 0.0,
@@ -190,6 +221,7 @@ impl App {
             clock: String::new(),
             battery: None,
             time: 0.0,
+            beat: 0.0,
             dirty: true,
             shown_second: -1,
         };
@@ -197,6 +229,7 @@ impl App {
         app.room = app.settings.room.clone();
         let rooms = app.new_list(Kind::Rooms, String::new());
         app.stack.push(Screen::List(rooms));
+        app.wear();
         app
     }
 
@@ -223,8 +256,39 @@ impl App {
         &self.images
     }
 
-    pub fn style(&self) -> &'static Style {
-        &style::ALL[self.settings.style % style::ALL.len()]
+    pub fn style(&self) -> &Style {
+        &self.worn
+    }
+
+    /// Put on the chosen style: its backdrop among the pictures, and its
+    /// highlight. Nothing happens if neither the style nor the cover has
+    /// changed.
+    fn wear(&mut self) {
+        let index = self.settings.style % style::ALL.len();
+        let chosen = &style::ALL[index];
+        let cover = match self.cover() {
+            Some((id, true)) if chosen.accent_from_cover => Some(id),
+            _ => None,
+        };
+        if self.worn_from == (index, cover) {
+            return;
+        }
+        if self.worn_from.0 != index {
+            for id in [style::wall_id(self.worn_from.0), style::calm_id(self.worn_from.0)] {
+                self.images.remove(id);
+            }
+            for (id, picture) in [(style::wall_id(index), chosen.wall), (style::calm_id(index), chosen.calm)] {
+                if let Some(image) = picture.and_then(style::decode) {
+                    self.images.insert(id, image);
+                }
+            }
+        }
+        self.worn = *chosen;
+        if let Some(accent) = cover.and_then(|id| self.images.get(id)).and_then(|image| style::cover_accent(image, chosen)) {
+            self.worn.accent = accent;
+        }
+        self.worn_from = (index, cover);
+        self.dirty = true;
     }
 
     pub fn locale(&self) -> usize {
@@ -440,6 +504,9 @@ impl App {
                     };
                     Entry::new(self.group_name(lead), Action::Room(lead.uuid.clone())).detail(self.summary(&lead.transport)).mark(mark)
                 })
+                // The player's own settings belong to no room: they come
+                // last, after every room.
+                .chain([Entry::opens(t(Key::Settings), Kind::Settings)])
                 .collect(),
             Kind::NowMenu => {
                 let Some(zone) = self.controlled() else { return Vec::new() };
@@ -467,7 +534,6 @@ impl App {
                 rows.push(Entry::new(t(if muted { Key::Unmute } else { Key::Mute }), Action::Mute));
                 rows.push(Entry::new(t(Key::PauseAll), Action::PauseAll));
                 rows.push(Entry::opens(t(Key::SleepTimer), Kind::Sleep));
-                rows.push(Entry::opens(t(Key::Settings), Kind::Settings));
                 rows
             }
             Kind::QueueRow(n) => vec![
@@ -551,6 +617,31 @@ impl App {
                     Entry::new(title, Action::Sleep(minutes))
                 })
                 .collect(),
+            Kind::WifiStatus => {
+                let Some(link) = &self.wifi.link else { return Vec::new() };
+                // Each row is a value with its name under it. The names
+                // are the ones on any router's own pages.
+                let mut rows = Vec::new();
+                let mut row = |value: String, name: &str| {
+                    if !value.is_empty() {
+                        rows.push(Entry::new(value, Action::None).detail(name));
+                    }
+                };
+                row(link.ip.clone(), t(Key::IpAddress));
+                row(link.mac.to_uppercase(), "MAC");
+                if link.frequency > 0 {
+                    row(link.channel().map(|c| format!("{c} \u{b7} {} MHz", link.frequency)).unwrap_or_else(|| format!("{} MHz", link.frequency)), "CH");
+                }
+                if link.rssi < 0 {
+                    row(format!("{} dBm", link.rssi), "RSSI");
+                }
+                if link.speed > 0 {
+                    row(format!("{} Mbps", link.speed), "TX");
+                }
+                row(link.security.clone(), "KEY");
+                row(link.bssid.to_uppercase(), "BSSID");
+                rows
+            }
             Kind::Wifi => self
                 .wifi
                 .networks
@@ -1044,8 +1135,7 @@ impl App {
         }
         if matches!(self.top(), Screen::Now) {
             match input {
-                Input::WheelClockwise => self.change_volume(1),
-                Input::WheelCounterclockwise => self.change_volume(-1),
+                // The volume belongs to the volume keys alone.
                 Input::Select | Input::Menu => {
                     let title = self.controlled().map(|z| self.group_name(z)).unwrap_or_default();
                     self.push(Kind::NowMenu, title, None);
@@ -1192,6 +1282,7 @@ impl App {
             }
             Action::Style(index) => {
                 self.settings.style = index % style::ALL.len();
+                self.wear();
                 self.changed_settings();
             }
             Action::TimeZone(minutes) => {
@@ -1200,7 +1291,10 @@ impl App {
             }
             Action::Network(at) => {
                 let Some(network) = self.wifi.networks.get(at).cloned() else { return };
+                // The network the player is on opens what is known about
+                // the connection.
                 if self.wifi.connected.as_deref() == Some(network.name.as_str()) {
+                    self.push(Kind::WifiStatus, network.name, None);
                     return;
                 }
                 match network.security {
@@ -1295,6 +1389,16 @@ impl App {
                 dirty |= *timer <= 0.0;
             }
         }
+        // The playing bars move a few times a second while any are shown.
+        if self.bars_shown() {
+            let before = (self.beat * BEAT_RATE) as i64;
+            self.beat += dt;
+            dirty |= (self.beat * BEAT_RATE) as i64 != before;
+            let beat = self.beat;
+            if let Some(Screen::List(list)) = self.stack.last_mut() {
+                list.drum.beat = beat;
+            }
+        }
         let playing = self.controlled().is_some_and(|z| z.transport.is_playing && !z.transport.position_waiting);
         if playing {
             self.position += dt;
@@ -1303,11 +1407,24 @@ impl App {
             }
         }
         if dirty {
+            self.wear();
             self.shown_second = self.position as i64;
             self.frame += 1;
             self.want_art();
         }
         dirty
+    }
+
+    /// True if the screen shows the bars that mean "playing".
+    fn bars_shown(&self) -> bool {
+        if !self.have_state {
+            return false;
+        }
+        match self.top() {
+            Screen::Now => self.controlled().is_some_and(|z| z.transport.is_playing),
+            Screen::List(list) => list.drum.visible(list.entries.len()).any(|i| list.entries[i].mark == Mark::Playing),
+            Screen::Entry(_) => false,
+        }
     }
 
     /// Seconds until `tick` next has something to do without new input or
@@ -1334,6 +1451,9 @@ impl App {
         }
         if matches!(self.top(), Screen::Now) && self.controlled().is_some_and(|z| z.transport.is_playing) {
             sooner(1.0 - self.position.fract());
+        }
+        if self.bars_shown() {
+            sooner((1.0 - (self.beat * BEAT_RATE).fract()) / BEAT_RATE);
         }
         wake.map(|w| w.max(0.01))
     }

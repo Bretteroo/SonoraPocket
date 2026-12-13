@@ -38,6 +38,8 @@ pub enum Kind {
     Alarms,
     Wifi,
     Updates,
+    /// The Wi-Fi connection in detail.
+    WifiStatus,
     /// Asks before handing the player to its other app.
     OtherApp,
     About,
