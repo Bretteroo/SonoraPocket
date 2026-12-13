@@ -117,7 +117,7 @@ impl Host {
                 }
             }
         }
-        let (hour, minute) = host::local_time(self.app.settings().utc_offset);
+        let (hour, minute) = host::local_time(self.app.utc_offset());
         self.app.set_time(hour, minute);
         any
     }
@@ -311,6 +311,7 @@ impl Sim {
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
+        self.host.app.set_clock(sonora_client::host::now_utc());
         if self.host.app.tick(dt) {
             if let Some(window) = &self.window {
                 window.request_redraw();

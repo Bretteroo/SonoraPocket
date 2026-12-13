@@ -199,6 +199,7 @@ fn main() {
         panic!("no Sonora sources at {}. Run scripts/fetch-sonora.sh with the path of a Sonora checkout.", source.display());
     }
     println!("cargo:rerun-if-changed={}", source.join("PIN").display());
+    zones(&source.join("app/frontend/src/lib/timezones.js"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
 
     let mut catalogs: BTreeMap<String, Catalog> = BTreeMap::new();
     for entry in fs::read_dir(&core_dir).unwrap().flatten() {
@@ -263,4 +264,28 @@ fn main() {
 
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("strings.rs");
     fs::write(out, code).unwrap();
+}
+
+/// Sonora's names for the speakers' table of time zones (its
+/// frontend/src/lib/timezones.js): each row is `['name', minutes, dst],`.
+fn zones(file: &std::path::Path, out: &std::path::Path) {
+    println!("cargo:rerun-if-changed={}", file.display());
+    let text = fs::read_to_string(file).unwrap_or_else(|_| panic!("no {}; run scripts/fetch-sonora.sh", file.display()));
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(body) = line.strip_prefix('[').and_then(|l| l.strip_suffix("],")) else { continue };
+        let quote = body.chars().next().unwrap();
+        if quote != '\'' && quote != '"' {
+            continue;
+        }
+        let end = body[1..].find(quote).expect("a closed name") + 1;
+        let name = &body[1..end];
+        let rest: Vec<&str> = body[end + 1..].split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let minutes: i32 = rest[0].parse().expect("minutes");
+        let dst = rest[1] == "true";
+        rows.push(format!("    ({name:?}, {minutes}, {dst}),"));
+    }
+    assert!(rows.len() > 50, "the zone table was not read");
+    fs::write(out.join("zones.rs"), format!("pub static ZONES: [(&str, i32, bool); {}] = [\n{}\n];\n", rows.len(), rows.join("\n"))).unwrap();
 }

@@ -30,12 +30,20 @@ impl App {
         // The style's backdrop: with what is drawn about the arc behind a
         // list, without it behind anything else.
         let behind_list = matches!(self.top(), Screen::List(_));
-        let index = self.settings.style;
-        let backdrop = if behind_list { style::wall_id(index) } else { style::calm_id(index) };
-        if self.images.contains(backdrop) {
-            list.image(Rect::new(0.0, 0.0, W, H), backdrop, 1.0);
+        let backdrop = |index: usize| if behind_list { style::wall_id(index) } else { style::calm_id(index) };
+        let index = self.worn_index();
+        if self.images.contains(backdrop(index)) {
+            list.image(Rect::new(0.0, 0.0, W, H), backdrop(index), 1.0);
         }
         picture::draw(list, style.picture, self.time, W, H);
+        // The style faded out of, going.
+        if let Some((gone, left)) = self.fading() {
+            let was = &style::ALL[gone];
+            list.gradient(Rect::new(0.0, 0.0, W, H), was.ground_top.alpha(left), was.ground_bottom.alpha(left));
+            if self.images.contains(backdrop(gone)) {
+                list.image(Rect::new(0.0, 0.0, W, H), backdrop(gone), left);
+            }
+        }
 
         match self.top() {
             Screen::Now => self.draw_now(list, fonts, style),
@@ -49,6 +57,12 @@ impl App {
                     let key = if !self.have_state { Key::Connecting } else { Key::NoSpeakers };
                     let text = TextStyle { size: 18.0, weight: 400, color: style.ink.alpha(style.dim) };
                     fonts.draw_centered(list, self.t(key), W / 2.0, STATUS_H + 70.0, text);
+                }
+                // Under a style whose highlight comes from the cover, say so.
+                if matches!(screen.kind, Kind::StyleGroup(_)) && style::ALL[self.worn_index()].accent_from_cover {
+                    let text = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(style.dim) };
+                    let line = fonts.fit(self.t(Key::StyleCover), text, W - 32.0);
+                    fonts.draw_centered(list, &line, W / 2.0, H - 10.0, text);
                 }
             }
         }

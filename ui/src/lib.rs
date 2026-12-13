@@ -27,6 +27,7 @@ mod tests;
 pub mod text;
 pub mod view;
 pub mod wifi;
+pub mod zones;
 
 /// The Y2 panel, in pixels.
 pub const SCREEN_W: u32 = 480;

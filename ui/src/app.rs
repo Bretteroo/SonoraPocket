@@ -17,6 +17,7 @@ use crate::model::{self, encode, json_string, Event, Item, Request, State, Trans
 use crate::strings::{self, Key, LOCALES};
 use crate::sound::{Sound, Wanted};
 use crate::style::{self, Picture, Style};
+use crate::zones;
 
 /// Rows asked for at a time.
 const PAGE: usize = 100;
@@ -28,6 +29,10 @@ const VOLUME_SHOWN: f32 = 1.8;
 /// How long the app's own idea of the volume outranks the backend's.
 const VOLUME_HOLD: f32 = 1.5;
 const TOAST_SHOWN: f32 = 2.6;
+/// How long the wheel rests on a style before the screen wears it, and
+/// how long one style takes to fade into the next.
+const STYLE_REST: f32 = 0.14;
+const STYLE_FADE: f32 = 0.25;
 const KEY_VOLUME_STEP: i32 = 2;
 pub const COVER_SIZE: u32 = 164;
 pub const THUMB_ART: u32 = 64;
@@ -86,7 +91,9 @@ pub struct Settings {
     pub brightness: u8,
     pub display_sleep: u32,
     /// Minutes east of UTC for the clock; None is the system's own zone.
-    pub utc_offset: Option<i32>,
+    /// A zone of the speakers' table chosen by hand; with none, the
+    /// player keeps the zone the speakers keep.
+    pub time_zone: Option<usize>,
 }
 
 impl Default for Settings {
@@ -101,7 +108,7 @@ impl Default for Settings {
             sounds: "on".to_owned(),
             brightness: 8,
             display_sleep: 30,
-            utc_offset: None,
+            time_zone: None,
         }
     }
 }
@@ -148,6 +155,16 @@ pub struct App {
     worn: Style,
     /// What `worn` was made from: the style and the cover.
     worn_from: (usize, Option<ImageId>),
+    /// The style the wheel rests on in a kind's list, worn before it is kept.
+    tried: Option<usize>,
+    /// The time now, seconds since 1970 in UTC, as the host last said.
+    now_utc: i64,
+    /// The offset from UTC the speakers keep, once read, and the read out.
+    speaker_offset: Option<i32>,
+    time_token: Option<u64>,
+    time_asked: f32,
+    /// The style faded out of, and how much of it is still showing.
+    fading: Option<(usize, f32)>,
     art: HashMap<ImageId, (Art, u64)>,
     frame: u64,
     /// Seconds into the track, counted locally between reports.
@@ -212,6 +229,12 @@ impl App {
             images: Images::default(),
             worn: style::ALL[style::BASIC_BLACK],
             worn_from: (usize::MAX, None),
+            tried: None,
+            now_utc: 0,
+            speaker_offset: None,
+            time_token: None,
+            time_asked: f32::MAX,
+            fading: None,
             art: HashMap::new(),
             frame: 0,
             position: 0.0,
@@ -256,6 +279,35 @@ impl App {
         std::mem::take(&mut self.requests)
     }
 
+    /// Tell the app the time: seconds since 1970, UTC.
+    pub fn set_clock(&mut self, now_utc: i64) {
+        self.now_utc = now_utc;
+    }
+
+    /// The offset from UTC the player's clock shows, in minutes: the zone
+    /// chosen, or the speakers' own. None until either is known.
+    pub fn utc_offset(&self) -> Option<i32> {
+        match self.settings.time_zone {
+            Some(zone) => Some(zones::offset_at(zone, self.now_utc)),
+            None => self.speaker_offset,
+        }
+    }
+
+    /// Ask the speakers for their time now and then, to keep their zone.
+    fn ask_time(&mut self, dt: f32) {
+        self.time_asked += dt;
+        let due = if self.speaker_offset.is_some() { 3600.0 } else { 30.0 };
+        if self.settings.time_zone.is_some() || self.time_token.is_some() || self.time_asked < due || self.now_utc == 0 {
+            return;
+        }
+        let Some(uuid) = self.state.zones.first().map(|z| z.uuid.clone()) else { return };
+        self.time_asked = 0.0;
+        let token = self.next_id;
+        self.next_id += 1;
+        self.time_token = Some(token);
+        self.requests.push(Request::Get { token, path: format!("/api/time?zone={}", encode(&uuid)) });
+    }
+
     /// Make a sound, if the owner wants that one.
     pub fn sound(&mut self, sound: Sound) {
         if Wanted::from_setting(&self.settings.sounds).allows(sound) {
@@ -283,8 +335,18 @@ impl App {
     /// Put on the chosen style: its backdrop among the pictures, and its
     /// highlight. Nothing happens if neither the style nor the cover has
     /// changed.
+    /// The style on the screen: the one tried, or else the one kept.
+    pub(crate) fn worn_index(&self) -> usize {
+        self.tried.unwrap_or(self.settings.style) % style::ALL.len()
+    }
+
+    /// The style being faded out of, with how much of it shows.
+    pub(crate) fn fading(&self) -> Option<(usize, f32)> {
+        self.fading.map(|(index, left)| (index, (left / STYLE_FADE).clamp(0.0, 1.0)))
+    }
+
     fn wear(&mut self) {
-        let index = self.settings.style % style::ALL.len();
+        let index = self.worn_index();
         let chosen = &style::ALL[index];
         let cover = match self.cover() {
             Some((id, true)) if chosen.accent_from_cover => Some(id),
@@ -294,8 +356,17 @@ impl App {
             return;
         }
         if self.worn_from.0 != index {
-            for id in [style::wall_id(self.worn_from.0), style::calm_id(self.worn_from.0)] {
-                self.images.remove(id);
+            // One style fades into the next. The one before is kept until
+            // it has gone; one faded out of earlier goes now.
+            if let Some((gone, _)) = self.fading.take() {
+                if gone != index {
+                    for id in [style::wall_id(gone), style::calm_id(gone)] {
+                        self.images.remove(id);
+                    }
+                }
+            }
+            if self.worn_from.0 < style::ALL.len() {
+                self.fading = Some((self.worn_from.0, STYLE_FADE));
             }
             for (id, picture) in [(style::wall_id(index), chosen.wall), (style::calm_id(index), chosen.calm)] {
                 if let Some(image) = picture.and_then(style::decode) {
@@ -606,7 +677,7 @@ impl App {
                     .collect()
             }
             Kind::Settings => vec![
-                Entry::opens(t(Key::Style), Kind::Styles).value(self.style().name),
+                Entry::opens(t(Key::Style), Kind::Styles).value(style::ALL[self.settings.style % style::ALL.len()].name),
                 Entry::new(t(Key::Brightness), Action::Host(HostAction::Brightness(self.settings.brightness % 10 + 1))).value(self.settings.brightness.to_string()),
                 Entry::new(t(Key::DisplaySleep), Action::Host(HostAction::DisplaySleep(next_display_sleep(self.settings.display_sleep))))
                     .value(format!("{} s", self.settings.display_sleep)),
@@ -618,7 +689,7 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                                 Entry::new(t(Key::InvertWheel), Action::InvertWheel).value(self.on_off(self.settings.invert_wheel)),
                 Entry::opens(t(Key::Alarms), Kind::Alarms),
                 Entry::opens(t(Key::Language), Kind::Languages).value(self.settings.locale.clone()),
-                Entry::opens(t(Key::TimeZone), Kind::TimeZones).value(self.settings.utc_offset.map(zone_name).unwrap_or_default()),
+                Entry::opens(t(Key::TimeZone), Kind::TimeZones).value(self.utc_offset().map(|m| zones::offset_label(m).trim_matches(['(', ')']).to_owned()).unwrap_or_default()),
                 Entry::opens(t(Key::Wifi), Kind::Wifi).value(self.wifi.connected.clone().unwrap_or_default()),
                 Entry::opens(t(Key::OnlineUpdates), Kind::Updates).value(match &self.update {
                     Update::Available(_) => t(Key::UpdateAvailable),
@@ -632,8 +703,38 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
             .chain(self.other_app.iter().map(|name| Entry::opens(name.clone(), Kind::OtherApp)))
             .collect(),
             Kind::OtherApp => vec![Entry::new(t(Key::Cancel), Action::Cancel), Entry::new(t(Key::Ok), Action::Host(HostAction::SwitchApp))],
-            Kind::Styles => style::ALL.iter().enumerate().map(|(i, s)| Entry::new(s.name, Action::Style(i)).check(i == self.settings.style)).collect(),
-            Kind::TimeZones => UTC_OFFSETS.iter().map(|m| Entry::new(zone_name(*m), Action::TimeZone(*m)).check(Some(*m) == self.settings.utc_offset)).collect(),
+            Kind::Styles => {
+                // A row for each kind; the kind of the style kept names it.
+                let kept = style_group(&style::ALL[self.settings.style % style::ALL.len()]);
+                [Key::AppearanceDark, Key::AppearanceLight, Key::DarkMotion, Key::LightMotion]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(g, key)| {
+                        let entry = Entry::opens(t(key), Kind::StyleGroup(g as u8));
+                        if g as u8 == kept { entry.detail(style::ALL[self.settings.style % style::ALL.len()].name) } else { entry }
+                    })
+                    .collect()
+            }
+            Kind::StyleGroup(g) => style::ALL
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| style_group(s) == *g)
+                .map(|(i, s)| {
+                    let mut entry = Entry::new(s.name, Action::Style(i));
+                    entry.chip = Some(i);
+                    if i == self.settings.style { entry.mark(Mark::Checked) } else { entry }
+                })
+                .collect(),
+            Kind::TimeZones => {
+                // First the speakers' own zone, kept as they keep it; then
+                // their table, each zone named.
+                let own = Entry::new(t(Key::InternetTime), Action::TimeZone(None))
+                    .detail(self.speaker_offset.map(zones::offset_label).unwrap_or_default())
+                    .check(self.settings.time_zone.is_none());
+                std::iter::once(own)
+                    .chain((0..zones::ZONES.len()).map(|i| Entry::new(zones::label(i), Action::TimeZone(Some(i))).check(self.settings.time_zone == Some(i))))
+                    .collect()
+            }
             Kind::Languages => LOCALES.iter().enumerate().map(|(i, tag)| Entry::new(*tag, Action::Locale(i)).check(*tag == self.settings.locale)).collect(),
             Kind::Sleep => [0u32, 15, 30, 45, 60, 90, 120]
                 .into_iter()
@@ -767,6 +868,17 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
     }
 
     fn reply(&mut self, token: u64, result: Result<String, String>) {
+        if self.time_token == Some(token) {
+            self.time_token = None;
+            let local = result.ok().and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok()).and_then(|v| v.get("local").and_then(|l| l.as_str()).map(str::to_owned));
+            if let Some(offset) = local.and_then(|l| zones::offset_from_local(&l, self.now_utc)) {
+                if self.speaker_offset != Some(offset) {
+                    self.speaker_offset = Some(offset);
+                    self.dirty = true;
+                }
+            }
+            return;
+        }
         let Some((screen, fetch)) = self.pending.remove(&token) else { return };
         let Some(at) = self.stack.iter().position(|s| matches!(s, Screen::List(l) if l.id == screen)) else { return };
         let (kind, had) = match &self.stack[at] {
@@ -1086,10 +1198,14 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
             list.subject = subject;
             list.entries = self.static_entries(&list);
         }
-        if matches!(list.kind, Kind::Styles | Kind::Languages | Kind::TimeZones) {
+        if list.kind == Kind::Styles {
+            // At the kind of the style kept.
+            list.drum.jump(style_group(&style::ALL[self.settings.style % style::ALL.len()]) as usize);
+        }
+        if matches!(list.kind, Kind::StyleGroup(_) | Kind::Languages | Kind::TimeZones) {
             // Open a choice at what is chosen; the zones at UTC if none is.
             let chosen = list.entries.iter().position(|e| e.mark == Mark::Checked);
-            let start = chosen.or_else(|| list.entries.iter().position(|e| matches!(e.action, Action::TimeZone(0))));
+            let start = chosen;
             list.drum.jump(start.unwrap_or(0));
         }
         if list.kind == Kind::Queue {
@@ -1104,6 +1220,11 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
     fn pop(&mut self) {
         if self.stack.len() > 1 {
             self.stack.pop();
+        }
+        // Back out of a kind's styles: the screen goes back to the one kept.
+        if self.tried.is_some() && !matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::StyleGroup(_))) {
+            self.tried = None;
+            self.wear();
         }
     }
 
@@ -1315,12 +1436,19 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                 self.pop();
             }
             Action::Style(index) => {
+                // A press keeps the style and closes both pages.
                 self.settings.style = index % style::ALL.len();
+                self.tried = None;
                 self.wear();
                 self.changed_settings();
+                self.pop();
+                self.pop();
             }
-            Action::TimeZone(minutes) => {
-                self.settings.utc_offset = Some(minutes);
+            Action::TimeZone(zone) => {
+                self.settings.time_zone = zone;
+                if zone.is_none() {
+                    self.time_asked = f32::MAX;
+                }
                 self.changed_settings();
             }
             Action::Network(at) => {
@@ -1408,6 +1536,7 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
     pub fn tick(&mut self, dt: f32) -> bool {
         let mut dirty = std::mem::take(&mut self.dirty);
         self.wheel_run.2 += dt;
+        self.ask_time(dt);
         match self.stack.last_mut() {
             Some(Screen::List(list)) => dirty |= list.drum.tick(dt),
             Some(Screen::Entry(entry)) => dirty |= entry.tick(dt),
@@ -1416,6 +1545,32 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
         if self.style().picture != Picture::None {
             self.time += dt;
             dirty = true;
+        }
+        if let Some((_, left)) = &mut self.fading {
+            *left -= dt;
+            dirty = true;
+            if *left <= 0.0 {
+                let (gone, _) = self.fading.take().unwrap_or_default();
+                if gone != self.worn_from.0 {
+                    for id in [style::wall_id(gone), style::calm_id(gone)] {
+                        self.images.remove(id);
+                    }
+                }
+            }
+        }
+        // In a kind's list the screen wears the style the wheel rests on,
+        // a moment after it comes to rest: a turn through the list does
+        // not flash each one by.
+        if let Some(Screen::List(list)) = self.stack.last() {
+            if matches!(list.kind, Kind::StyleGroup(_)) && self.wheel_run.2 >= STYLE_REST {
+                if let Some(Action::Style(i)) = list.focused().map(|e| e.action.clone()) {
+                    let tried = (i != self.settings.style).then_some(i);
+                    if tried != self.tried {
+                        self.tried = tried;
+                        dirty = true;
+                    }
+                }
+            }
         }
         if let Some((_, age)) = &mut self.volume_local {
             *age += dt;
@@ -1476,8 +1631,13 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
             Screen::Entry(e) => e.moving(),
             Screen::Now => false,
         };
-        if self.dirty || moving || self.style().picture != Picture::None {
+        if self.dirty || moving || self.style().picture != Picture::None || self.fading.is_some() {
             return Some(0.0);
+        }
+        if let Screen::List(list) = self.top() {
+            if matches!(list.kind, Kind::StyleGroup(_)) && self.wheel_run.2 < STYLE_REST {
+                return Some((STYLE_REST - self.wheel_run.2).max(0.01));
+            }
         }
         let mut wake: Option<f32> = None;
         let mut sooner = |t: f32| wake = Some(wake.map_or(t, |w: f32| w.min(t)));
@@ -1574,17 +1734,13 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
     }
 }
 
-/// The offsets from UTC in use around the world, in minutes.
-const UTC_OFFSETS: [i32; 38] = [
-    -720, -660, -600, -570, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60, 0, 60, 120, 180, 210, 240, 270, 300, 330, 345, 360, 390, 420, 480, 525,
-    540, 570, 600, 630, 660, 720, 765, 780, 840,
-];
-
-fn zone_name(minutes: i32) -> String {
-    format!("UTC{}{}:{:02}", if minutes < 0 { '\u{2212}' } else { '+' }, minutes.abs() / 60, minutes.abs() % 60)
-}
-
 fn next_display_sleep(seconds: u32) -> u32 {
     const CHOICES: [u32; 5] = [15, 30, 60, 120, 300];
     CHOICES.iter().copied().find(|c| *c > seconds).unwrap_or(CHOICES[0])
+}
+
+/// Which of the four kinds a style is: dark, light, dark in motion, light
+/// in motion.
+fn style_group(style: &Style) -> u8 {
+    style.light as u8 + if style.motion.is_some() { 2 } else { 0 }
 }

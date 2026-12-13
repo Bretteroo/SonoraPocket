@@ -12,7 +12,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 pin=$(cat "$root/SONORA_PIN")
 rm -rf "$root/sonora-src"
 mkdir "$root/sonora-src"
-git -C "$checkout" archive "$pin" app/backend app/themes app/pyproject.toml app/frontend/src/i18n LICENSE \
+git -C "$checkout" archive "$pin" app/backend app/themes app/pyproject.toml app/frontend/src/i18n app/frontend/src/lib/timezones.js LICENSE \
     | tar -x -C "$root/sonora-src"
 echo "$pin" > "$root/sonora-src/PIN"
 echo "sonora-src/ now holds Sonora $pin"

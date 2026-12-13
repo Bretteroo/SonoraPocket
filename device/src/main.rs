@@ -28,6 +28,7 @@
 //!                     stop: d u s m b h p n r + -. Sends no commands
 //!                     unless --send is given too.
 
+mod audio;
 mod backend;
 mod gesture;
 mod gfx;
@@ -327,6 +328,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if update_now {
         updater.check();
     }
+    let audio = audio::Audio::start();
     let mut healthy = false;
 
     let questions = if with_platform {
@@ -370,7 +372,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // The clock, the battery, and the backend's health.
         if now - last_look >= LOOK_EVERY {
             last_look = now;
-            let (hour, minute) = host::local_time(app.settings().utc_offset);
+            let (hour, minute) = host::local_time(app.utc_offset());
             app.set_time(hour, minute);
             app.set_battery(panel::battery());
             if let Some(backend) = &mut backend {
@@ -543,6 +545,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         send(&mut app, &client, read_only);
+        for sound in app.take_sounds() {
+            audio.play(sound);
+        }
         for action in app.take_host_actions() {
             match action {
                 HostAction::Brightness(level) => panel::set_brightness(level),
@@ -562,7 +567,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("settings not saved: {error}");
             }
             // The time zone may be what changed.
-            let (hour, minute) = host::local_time(app.settings().utc_offset);
+            let (hour, minute) = host::local_time(app.utc_offset());
             app.set_time(hour, minute);
         }
 
@@ -583,6 +588,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let dt = (now - last_tick).as_secs_f32().min(0.25);
         last_tick = now;
+        app.set_clock(sonora_client::host::now_utc());
         let draw = app.tick(dt);
         // The tick may have asked for pictures or list pages.
         send(&mut app, &client, read_only);

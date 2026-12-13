@@ -297,12 +297,15 @@ fn settings_change_style_and_language_and_say_so_once() {
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select, Input::Select]);
     assert_eq!(list(&app).kind, Kind::Styles);
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(list(&app).kind, Kind::StyleGroup(_)));
+    let kept = app.settings().style;
     keys(&mut app, &[Input::WheelClockwise, Input::Select]);
-    assert_eq!(app.settings().style, 1);
+    assert_ne!(app.settings().style, kept);
+    assert_eq!(list(&app).kind, Kind::Settings, "keeping a style closes both pages");
     assert!(app.take_settings_changed());
     assert!(!app.take_settings_changed());
 
-    keys(&mut app, &[Input::Back]);
     focus(&mut app, "Language");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "de-DE");
@@ -397,15 +400,28 @@ fn a_long_spin_through_a_long_list_speeds_up() {
 }
 
 #[test]
-fn the_time_zone_is_chosen_from_a_list_that_opens_at_utc() {
+fn the_time_zone_comes_from_the_speakers_unless_one_is_chosen() {
     let mut app = app();
+    app.set_clock(1_782_923_400); // 2026-07-01 16:30 UTC
+    app.tick(31.0);
+    let asked = take_gets(&mut app);
+    let (token, path) = asked.iter().find(|(_, p)| p.starts_with("/api/time?zone=")).cloned().expect("the speakers' time is asked for");
+    assert!(path.contains("RINCON_"));
+    app.event(Event::Reply { token, result: Ok("{\"local\": \"2026-07-01 09:30:00\"}".to_owned()) });
+    assert_eq!(app.utc_offset(), Some(-420));
+
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Time Zone");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).focused().unwrap().title, "UTC+0:00");
-    keys(&mut app, &[Input::WheelCounterclockwise, Input::WheelCounterclockwise, Input::WheelCounterclockwise, Input::WheelCounterclockwise, Input::WheelCounterclockwise, Input::Select]);
-    assert_eq!(app.settings().utc_offset, Some(-240));
+    let rows = &list(&app).entries;
+    assert_eq!(rows[0].title, "Set Time from Internet");
+    assert_eq!(rows[0].mark, Mark::Checked, "the speakers' zone is the default");
+    assert_eq!(rows[0].detail, "(GMT-07:00)");
+    assert!(rows.iter().any(|r| r.title == "(GMT+09:00) Osaka, Sapporo, Tokyo"));
+    focus(&mut app, "(GMT+01:00) Brussels, Copenhagen, Madrid, Paris");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.utc_offset(), Some(120), "a zone chosen by hand keeps its summer time");
     assert!(app.take_settings_changed());
 }
 
@@ -584,4 +600,38 @@ fn the_network_the_player_is_on_opens_its_status() {
     assert!(app.take_wifi_requests().iter().all(|r| !matches!(r, crate::wifi::Request::Join { .. })));
     let rows: Vec<(&str, &str)> = list(&app).entries.iter().map(|e| (e.title.as_str(), e.detail.as_str())).collect();
     assert_eq!(rows, [("192.0.2.9", "IP Address"), ("02:00:00:00:00:AA", "MAC"), ("6 \u{b7} 2437 MHz", "CH"), ("-61 dBm", "RSSI"), ("72 Mbps", "TX"), ("WPA2-PSK", "KEY"), ("02:00:00:00:00:01", "BSSID")]);
+}
+
+#[test]
+fn resting_on_a_style_wears_it_and_back_puts_the_kept_one_back() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select, Input::Select, Input::Select]);
+    assert!(matches!(list(&app).kind, Kind::StyleGroup(_)));
+    let kept = app.settings().style;
+    assert_eq!(app.worn_index(), kept);
+    app.input(Input::WheelClockwise);
+    // Not while the wheel is still turning.
+    app.tick(0.05);
+    assert_eq!(app.worn_index(), kept);
+    app.tick(0.2);
+    app.tick(0.0);
+    let tried = app.worn_index();
+    assert_ne!(tried, kept, "the style the wheel rests on is worn");
+    assert!(app.fading().is_some(), "and the one before fades out");
+    assert_eq!(app.settings().style, kept, "but not kept");
+    keys(&mut app, &[Input::Back]);
+    app.tick(0.0);
+    assert_eq!(app.worn_index(), kept);
+    assert_eq!(app.settings().style, kept);
+}
+
+fn take_gets(app: &mut App) -> Vec<(u64, String)> {
+    app.take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Get { token, path } => Some((token, path)),
+            _ => None,
+        })
+        .collect()
 }

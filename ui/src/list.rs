@@ -31,7 +31,10 @@ pub enum Kind {
     LineIn,
     Grouping,
     Settings,
+    /// The four kinds of style.
     Styles,
+    /// One kind's styles: dark, light, dark in motion, light in motion.
+    StyleGroup(u8),
     Languages,
     TimeZones,
     Sleep,
@@ -92,7 +95,8 @@ pub enum Action {
     /// Join the Wi-Fi network at this place in the host's list.
     Network(usize),
     /// Minutes east of UTC.
-    TimeZone(i32),
+    /// A zone of the speakers' table, or with none the speakers' own.
+    TimeZone(Option<usize>),
     HomeRing(bool),
     InvertWheel,
     Alarm(String, bool),
@@ -127,11 +131,13 @@ pub struct Entry {
     pub art: String,
     pub action: Action,
     pub dim: bool,
+    /// A style's chip before the title: its index.
+    pub chip: Option<usize>,
 }
 
 impl Entry {
     pub fn new(title: impl Into<String>, action: Action) -> Entry {
-        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false }
+        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None }
     }
 
     pub fn opens(title: impl Into<String>, kind: Kind) -> Entry {
@@ -234,6 +240,7 @@ impl ListScreen {
                 value: &e.value,
                 thumb: (self.thumbs).then(|| if e.art.is_empty() { None } else { Some(art_id(&e.art)).filter(|id| images.contains(*id)) }),
                 dim: e.dim,
+                chip: e.chip,
             })
             .collect();
         self.drum.draw(list, fonts, style, area, &rows);

@@ -61,6 +61,8 @@ pub struct Row<'a> {
     pub thumb: Option<Option<ImageId>>,
     /// The row cannot be chosen right now.
     pub dim: bool,
+    /// A style's chip before the title: its ground with its highlight in it.
+    pub chip: Option<usize>,
 }
 
 pub struct Drum {
@@ -221,6 +223,17 @@ fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, area: Rect, r
             Some(id) => list.image(rect, id, fade),
             None => list.fill(rect, 3.0, style.ink.alpha(0.08 * fade)),
         }
+        left += size + GAP;
+    }
+
+    if let Some(index) = row.chip {
+        let chip = &crate::style::ALL[index % crate::style::ALL.len()];
+        let size = (sample(&TITLE_SIZE, distance) * 0.8).round();
+        let rect = Rect::new(left.round(), (cy - size / 2.0).round(), size, size);
+        list.fill(rect, size / 2.0, chip.ground_bottom.fade(fade));
+        list.stroke(rect, size / 2.0, 1.0, style.ink.alpha(0.3 * fade));
+        let mark = (size * 0.4).round();
+        list.fill(Rect::new(rect.x + (size - mark) / 2.0, rect.y + (size - mark) / 2.0, mark, mark), mark / 2.0, chip.accent.fade(fade));
         left += size + GAP;
     }
 
