@@ -172,7 +172,15 @@ An update is installed only if its manifest is signed by the release key and eac
 
 The app looks at the address built into it. To use another, put the address of a `manifest.json` in `/data/apps/sonora/update-url`. To publish an update of your own, raise `version` in `Cargo.toml`, run `scripts/build-release.sh`, and put the three files from `dist/` where that address points.
 
-A Y2Linux system update replaces the system partition and with it the link and the watcher from step 6. Sonora and its settings are on the data partition and survive. Run `scripts/install.sh --boot` again afterward.
+### Y2Linux updates
+
+A Y2Linux system update replaces the system partition and with it the link and the watcher from step 6. The player then starts Reborn. Sonora and its settings are on the data partition and survive. Run `scripts/install.sh --boot` again afterward.
+
+Three things keep a system update from leaving Sonora broken:
+
+- Y2Linux numbers the contract between it and its foreground app (`platform_api_version` in `/etc/y2linux/versions.json`). Each Sonora release names the number it was written for, under the release signature. Sonora does not install a release written for another number, and `--boot` does not put Sonora in front of a Y2Linux with another number.
+- Sonora remembers the Y2Linux release it last ran well on. If the system has changed since and Sonora then fails to start three times, it puts Reborn back in front instead of going back to an older Sonora.
+- `PLATFORM` records the Y2Linux release and commit this version was tested against. Before recommending a new Y2Linux release, run `scripts/check-platform.sh` on a Y2Linux checkout: it lists what changed in the files Sonora depends on.
 
 ## Switching between Sonora and Reborn
 

@@ -83,13 +83,17 @@ tar -C "$runtime" --owner=0 --group=0 --sort=name -czf "$dist/$runtime_file" .
 echo "== the manifest"
 app_sha=$(sha256sum "$dist/$app_file" | cut -d' ' -f1); app_size=$(stat -c %s "$dist/$app_file")
 rt_sha=$(sha256sum "$dist/$runtime_file" | cut -d' ' -f1); rt_size=$(stat -c %s "$dist/$runtime_file")
-printf 'sonora-y2 update v1\n%s\n%s %s\n%s %s %s\n' "$version" "$app_sha" "$app_size" "$RUNTIME_ID" "$rt_sha" "$rt_size" > "$work/signed"
+# The Y2Linux app contract the code was written against.
+platform_api=$(sed -n 's/^pub const API: u64 = \([0-9]*\);$/\1/p' "$here/../update/src/platform.rs")
+[ -n "$platform_api" ] || { echo "no platform contract number in update/src/platform.rs" >&2; exit 1; }
+printf 'sonora-y2 update v1\n%s\n%s %s\n%s %s %s\nplatform %s\n' "$version" "$app_sha" "$app_size" "$RUNTIME_ID" "$rt_sha" "$rt_size" "$platform_api" > "$work/signed"
 signature=$(openssl pkeyutl -sign -inkey "$key" -rawin -in "$work/signed" | xxd -p -c 256)
 cat > "$dist/manifest.json" <<JSON
 {
   "version": "$version",
   "app": {"url": "$app_file", "sha256": "$app_sha", "size": $app_size},
   "runtime": {"id": "$RUNTIME_ID", "url": "$runtime_file", "sha256": "$rt_sha", "size": $rt_size},
+  "platform": {"api": $platform_api},
   "signature": "$signature"
 }
 JSON

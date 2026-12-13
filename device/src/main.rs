@@ -179,7 +179,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let slot = update::foreground::Slot::under(std::path::Path::new("/"));
     if let Some(app) = value("--front") {
         match app.as_str() {
-            "sonora" => slot.to_sonora()?,
+            "sonora" => {
+                // Not in front of a Y2Linux whose app contract is another.
+                if let Some(system) = update::platform::here().filter(|s| !s.runs(update::platform::API)) {
+                    return Err(format!("Y2Linux {} has app contract {}; this Sonora was written for {}", system.release, system.api, update::platform::API).into());
+                }
+                slot.to_sonora()?
+            }
             "reborn" => slot.to_reborn()?,
             other => return Err(format!("--front takes sonora or reborn, not {other}").into()),
         }
@@ -210,9 +216,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let root = PathBuf::from(value("--root").map_or(DEFAULT_ROOT, |s| s.as_str()));
-    if with_platform && update::guard_start(&root) {
-        // The version before is back in place; the supervisor starts it.
-        std::process::exit(1);
+    let system = update::platform::here();
+    if with_platform {
+        match update::guard_start(&root, system.as_ref()) {
+            update::Start::Go => {}
+            // The version before is back in place; the supervisor starts it.
+            update::Start::RolledBack => std::process::exit(1),
+            // Better Reborn than a player that shows nothing.
+            update::Start::GiveUp => {
+                if slot.to_reborn().is_ok() {
+                    unsafe {
+                        libc::sync();
+                    }
+                    std::process::exit(1);
+                }
+            }
+        }
     }
     let settings_file = value("--settings").map(PathBuf::from).unwrap_or_else(|| root.join("state/settings.json"));
     let mut settings = host::load_settings(&settings_file);
@@ -472,7 +491,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // A minute of running is taken as running well.
         if with_platform && !healthy && now - started > Duration::from_secs(60) {
             healthy = true;
-            update::mark_healthy(&root);
+            update::mark_healthy(&root, system.as_ref());
         }
 
         // The backend.

@@ -17,6 +17,7 @@
 //!   <root>/updates/       downloads in progress
 
 pub mod foreground;
+pub mod platform;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -65,6 +66,8 @@ struct Manifest {
     app: Part,
     runtime_id: String,
     runtime: Part,
+    /// The Y2Linux app contract this version was written against.
+    platform_api: u64,
 }
 
 pub struct Updater {
@@ -73,6 +76,8 @@ pub struct Updater {
     wake: Arc<dyn Fn() + Send + Sync>,
     found: Arc<Mutex<Option<Manifest>>>,
     busy: Arc<AtomicBool>,
+    /// The Y2Linux this player runs, where it says.
+    platform: Option<platform::Platform>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -110,7 +115,8 @@ fn parse_manifest(text: &str, base: &str, key: &str) -> Result<Manifest, String>
     };
     let app = value.get("app").ok_or("the manifest lacks app")?;
     let runtime = value.get("runtime").ok_or("the manifest lacks runtime")?;
-    let manifest = Manifest { version: string(&value, "version")?, app: part(app)?, runtime_id: string(runtime, "id")?, runtime: part(runtime)? };
+    let platform_api = value.get("platform").and_then(|p| p.get("api")).and_then(Value::as_u64).ok_or("the manifest lacks platform")?;
+    let manifest = Manifest { version: string(&value, "version")?, app: part(app)?, runtime_id: string(runtime, "id")?, runtime: part(runtime)?, platform_api };
     if !plain_name(&manifest.version) || !plain_name(&manifest.runtime_id) {
         return Err("the manifest names a version that cannot be a folder".into());
     }
@@ -120,10 +126,15 @@ fn parse_manifest(text: &str, base: &str, key: &str) -> Result<Manifest, String>
     Ok(manifest)
 }
 
+/// True if this player's Y2Linux can run the version in `manifest`.
+fn offered_here(manifest: &Manifest, platform: Option<&platform::Platform>) -> bool {
+    platform.is_none_or(|p| p.runs(manifest.platform_api))
+}
+
 /// The words the release key signs. `scripts/build-release.sh` writes the
 /// same ones.
 fn signed_text(m: &Manifest) -> String {
-    format!("sonora-y2 update v1\n{}\n{} {}\n{} {} {}\n", m.version, m.app.sha256, m.app.size, m.runtime_id, m.runtime.sha256, m.runtime.size)
+    format!("sonora-y2 update v1\n{}\n{} {}\n{} {} {}\nplatform {}\n", m.version, m.app.sha256, m.app.size, m.runtime_id, m.runtime.sha256, m.runtime.size, m.platform_api)
 }
 
 fn agent() -> ureq::Agent {
@@ -270,7 +281,7 @@ fn prune(root: &Path) {
 
 impl Updater {
     pub fn new(root: &Path, news: Sender<News>, wake: impl Fn() + Send + Sync + 'static) -> Updater {
-        Updater { root: root.to_owned(), news, wake: Arc::new(wake), found: Arc::default(), busy: Arc::default() }
+        Updater { root: root.to_owned(), news, wake: Arc::new(wake), found: Arc::default(), busy: Arc::default(), platform: platform::here() }
     }
 
     fn url(&self) -> String {
@@ -283,6 +294,7 @@ impl Updater {
             return;
         }
         let (url, news, wake, found, busy) = (self.url(), self.news.clone(), self.wake.clone(), self.found.clone(), self.busy.clone());
+        let platform = self.platform.clone();
         let refused = fs::read_to_string(self.root.join("state/refused")).ok().map(|s| s.trim().to_owned());
         thread::spawn(move || {
             let result = agent()
@@ -298,6 +310,12 @@ impl Updater {
                 // A version that was installed and failed is not offered again.
                 Ok(manifest) if refused.as_deref() == Some(manifest.version.as_str()) => {
                     let _ = manifest;
+                    Update::UpToDate
+                }
+                // A version written for another Y2Linux contract is not for
+                // this player until its system is updated too.
+                Ok(manifest) if !offered_here(&manifest, platform.as_ref()) => {
+                    eprintln!("update: version {} is for platform contract {}, not this player's", manifest.version, manifest.platform_api);
                     Update::UpToDate
                 }
                 Ok(manifest) if version_key(&manifest.version) > version_key(VERSION) => {
@@ -340,12 +358,31 @@ impl Updater {
     }
 }
 
-/// Count this start. If this version has now started several times
-/// without ever running well, put the version before back and return
-/// true: the caller exits and the next start runs the old one.
-pub fn guard_start(root: &Path) -> bool {
+/// What to do with this start.
+#[derive(Debug, PartialEq)]
+pub enum Start {
+    /// Run.
+    Go,
+    /// The version before is back in place; exit, and the next start
+    /// runs it.
+    RolledBack,
+    /// This player cannot run Sonora as things are; hand it to its
+    /// other app.
+    GiveUp,
+}
+
+fn healthy_platform(root: &Path) -> Option<String> {
+    fs::read_to_string(root.join("state/platform")).ok().map(|s| s.trim().to_owned())
+}
+
+/// Count this start, and decide what to do if this version has now
+/// started several times without ever running well. After a Sonora update
+/// the version before goes back. After a system update, or with no version
+/// to go back to, the caller is told to give up. `platform` is the
+/// Y2Linux release this player runs.
+pub fn guard_start(root: &Path, platform: Option<&platform::Platform>) -> Start {
     if pointed(root, "current").as_deref() != Some(VERSION) {
-        return false;
+        return Start::Go;
     }
     let marker = root.join("state/starting");
     let text = fs::read_to_string(&marker).unwrap_or_default();
@@ -354,24 +391,45 @@ pub fn guard_start(root: &Path) -> bool {
         _ => 0u32,
     };
     if count >= START_LIMIT {
-        if let Some(previous) = pointed(root, "previous").filter(|p| p != VERSION && root.join("versions").join(p).join("sonora-y2").exists()) {
-            eprintln!("version {VERSION} did not run well; going back to {previous}");
-            if point(root, "current", &Path::new("versions").join(&previous)).is_ok() {
-                let _ = fs::remove_file(root.join("previous"));
-                let _ = fs::remove_file(&marker);
-                let _ = fs::write(root.join("state/refused"), VERSION);
-                return true;
-            }
+        let _ = fs::remove_file(&marker);
+        // The system changed since Sonora last ran well: an older Sonora
+        // would fare no better.
+        let system_changed = match (platform, healthy_platform(root)) {
+            (Some(now), Some(then)) => now.release != then,
+            _ => false,
+        };
+        if system_changed {
+            eprintln!("version {VERSION} did not run well after a system update");
+            return Start::GiveUp;
         }
+        let previous = pointed(root, "previous").filter(|p| p != VERSION && root.join("versions").join(p).join("sonora-y2").exists());
+        let Some(previous) = previous else {
+            eprintln!("version {VERSION} did not run well and there is none before it");
+            return Start::GiveUp;
+        };
+        eprintln!("version {VERSION} did not run well; going back to {previous}");
+        if point(root, "current", &Path::new("versions").join(&previous)).is_ok() {
+            let _ = fs::remove_file(root.join("previous"));
+            let _ = fs::write(root.join("state/refused"), VERSION);
+            return Start::RolledBack;
+        }
+        return Start::GiveUp;
     }
     let _ = fs::create_dir_all(root.join("state"));
     let _ = fs::write(&marker, format!("{VERSION} {}", count + 1));
-    false
+    Start::Go
 }
 
-/// This version has run well: forget the count of its starts.
-pub fn mark_healthy(root: &Path) {
+/// This version has run well on this system: forget the count of its
+/// starts and remember the system.
+pub fn mark_healthy(root: &Path, platform: Option<&platform::Platform>) {
     let _ = fs::remove_file(root.join("state/starting"));
+    if let Some(platform) = platform {
+        if healthy_platform(root).as_deref() != Some(platform.release.as_str()) {
+            let _ = fs::create_dir_all(root.join("state"));
+            let _ = fs::write(root.join("state/platform"), &platform.release);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -442,5 +500,73 @@ mod install_tests {
         assert!(unpack(&archive, &root.join("versions/0.0.5")).is_err());
         assert!(!root.join("versions/0.0.5").exists() && !root.join("versions/0.0.5.new").exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    const TEST_KEY: &str = include_str!("../tests/update/key.pub");
+    const TEST_MANIFEST: &str = include_str!("../tests/update/manifest.json");
+
+    #[test]
+    fn a_version_for_another_platform_contract_is_not_offered() {
+        let m = parse_manifest(TEST_MANIFEST, "https://example.com/m.json", TEST_KEY).unwrap();
+        assert_eq!(m.platform_api, 1);
+        let here = |api| platform::Platform { api, release: "1.0.0-test.1".into() };
+        assert!(offered_here(&m, Some(&here(1))));
+        assert!(!offered_here(&m, Some(&here(2))));
+        assert!(offered_here(&m, None));
+        // The contract number is under the signature.
+        let changed = TEST_MANIFEST.replace("\"api\": 1", "\"api\": 2");
+        assert_ne!(changed, TEST_MANIFEST);
+        assert!(parse_manifest(&changed, "https://example.com/m.json", TEST_KEY).is_err());
+    }
+
+    fn installed(name: &str, with_previous: bool) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("sonora-guard-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for version in [VERSION, "0.0.1"] {
+            fs::create_dir_all(root.join("versions").join(version)).unwrap();
+            fs::write(root.join("versions").join(version).join("sonora-y2"), "").unwrap();
+        }
+        point(&root, "current", &Path::new("versions").join(VERSION)).unwrap();
+        if with_previous {
+            point(&root, "previous", Path::new("versions/0.0.1")).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn starts_that_never_run_well_end_in_the_version_before_or_in_giving_up() {
+        let on = |release: &str| platform::Platform { api: 1, release: release.into() };
+
+        // After a Sonora update: the version before comes back.
+        let root = installed("back", true);
+        mark_healthy(&root, Some(&on("1.0.0-test.1")));
+        for _ in 0..START_LIMIT {
+            assert_eq!(guard_start(&root, Some(&on("1.0.0-test.1"))), Start::Go);
+        }
+        assert_eq!(guard_start(&root, Some(&on("1.0.0-test.1"))), Start::RolledBack);
+        assert_eq!(pointed(&root, "current").as_deref(), Some("0.0.1"));
+        fs::remove_dir_all(root).unwrap();
+
+        // After a system update: an older Sonora would not help.
+        let root = installed("system", true);
+        mark_healthy(&root, Some(&on("1.0.0-test.1")));
+        for _ in 0..START_LIMIT {
+            assert_eq!(guard_start(&root, Some(&on("1.0.0-test.2"))), Start::Go);
+        }
+        assert_eq!(guard_start(&root, Some(&on("1.0.0-test.2"))), Start::GiveUp);
+        assert_eq!(pointed(&root, "current").as_deref(), Some(VERSION));
+        // A start that then runs well is remembered with the new system.
+        assert_eq!(guard_start(&root, Some(&on("1.0.0-test.2"))), Start::Go);
+        mark_healthy(&root, Some(&on("1.0.0-test.2")));
+        assert_eq!(healthy_platform(&root).as_deref(), Some("1.0.0-test.2"));
+        fs::remove_dir_all(root).unwrap();
+
+        // Nothing to go back to.
+        let root = installed("alone", false);
+        for _ in 0..START_LIMIT {
+            assert_eq!(guard_start(&root, None), Start::Go);
+        }
+        assert_eq!(guard_start(&root, None), Start::GiveUp);
+        fs::remove_dir_all(root).unwrap();
     }
 }

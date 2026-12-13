@@ -71,7 +71,8 @@ pub fn watch() -> Result<(), Box<dyn std::error::Error>> {
         if both_since.is_some_and(|since| since.elapsed() >= HOLD) {
             both_since = None;
             (down, up) = (false, false);
-            if !slot.sonora_in_front() {
+            let fits = sonora_update::platform::here().is_none_or(|s| s.runs(sonora_update::platform::API));
+            if fits && !slot.sonora_in_front() {
                 match slot.to_sonora() {
                     Ok(()) => restart_app(),
                     Err(error) => eprintln!("switch to Sonora: {error}"),
