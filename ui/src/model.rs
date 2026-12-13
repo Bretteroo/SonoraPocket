@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! What the backend says, and what the app asks of its host.
+//!
+//! The shapes follow Sonora's HTTP API. Nothing here talks to a network:
+//! the host carries `Request`s out and brings `Event`s back.
+
+use serde::Deserialize;
+
+use crate::image::{Image, ImageId};
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub households: Vec<Household>,
+    pub zones: Vec<Zone>,
+    pub groups: Vec<Group>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Household {
+    pub id: String,
+    pub generation: String,
+    pub zone_uuids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Group {
+    pub id: String,
+    pub household: String,
+    pub coordinator: String,
+    pub members: Vec<String>,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Zone {
+    pub uuid: String,
+    pub name: String,
+    pub host: String,
+    pub online: bool,
+    pub volume: i32,
+    pub muted: bool,
+    pub fixed_output: bool,
+    pub supports_line_in: bool,
+    pub is_coordinator: bool,
+    pub group_members: Vec<String>,
+    pub group_volume: i32,
+    pub group_muted: bool,
+    pub transport: Transport,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Transport {
+    pub state: String,
+    pub is_playing: bool,
+    pub source: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_art_uri: String,
+    pub provider_art_uri: String,
+    pub rel_time: String,
+    pub position_age: f32,
+    pub position_waiting: bool,
+    pub track_duration: String,
+    pub track_number: u32,
+    pub queue_length: u32,
+    pub media_uri: String,
+    pub play_mode: String,
+    pub crossfade: bool,
+    pub can_pause: bool,
+    pub can_seek: bool,
+    pub can_next: bool,
+    pub can_previous: bool,
+    pub can_shuffle: bool,
+    pub can_repeat: bool,
+    pub can_crossfade: bool,
+    pub service_name: String,
+    pub container_title: String,
+    pub stream_content: String,
+    pub tv_signal_text: String,
+}
+
+impl Transport {
+    /// True when the room's own queue is what plays.
+    pub fn on_queue(&self) -> bool {
+        self.media_uri.starts_with("x-rincon-queue:") && !self.media_uri.ends_with("#vli")
+    }
+
+    pub fn shuffle(&self) -> bool {
+        self.play_mode.starts_with("SHUFFLE")
+    }
+
+    /// 0 off, 1 all, 2 one.
+    pub fn repeat(&self) -> u8 {
+        match self.play_mode.as_str() {
+            "REPEAT_ALL" | "SHUFFLE" => 1,
+            "REPEAT_ONE" | "SHUFFLE_REPEAT_ONE" => 2,
+            _ => 0,
+        }
+    }
+}
+
+/// The play mode name for a shuffle flag and a repeat setting.
+pub fn play_mode(shuffle: bool, repeat: u8) -> &'static str {
+    match (shuffle, repeat) {
+        (false, 0) => "NORMAL",
+        (false, 1) => "REPEAT_ALL",
+        (false, _) => "REPEAT_ONE",
+        (true, 0) => "SHUFFLE_NOREPEAT",
+        (true, 1) => "SHUFFLE",
+        (true, _) => "SHUFFLE_REPEAT_ONE",
+    }
+}
+
+/// A row of a queue or a browse list.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Item {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    pub is_container: bool,
+    pub uri: String,
+    pub art: String,
+    pub artist: String,
+    pub album: String,
+    pub metadata: String,
+    // Rows from a music service name these differently.
+    pub item_type: String,
+    pub can_play: Option<bool>,
+    pub can_enumerate: Option<bool>,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Page {
+    pub start: usize,
+    pub index: usize,
+    pub total: usize,
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Service {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ServiceHousehold {
+    pub in_use: Vec<Service>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Services {
+    pub households: Vec<ServiceHousehold>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct Alarm {
+    #[serde(rename = "ID")]
+    pub id: String,
+    pub start_time: String,
+    pub recurrence: String,
+    pub enabled: serde_json::Value,
+    #[serde(rename = "RoomUUID")]
+    pub room_uuid: String,
+    #[serde(rename = "room")]
+    pub room: String,
+}
+
+impl Alarm {
+    pub fn is_enabled(&self) -> bool {
+        match &self.enabled {
+            serde_json::Value::Bool(b) => *b,
+            serde_json::Value::String(s) => s == "1",
+            serde_json::Value::Number(n) => n.as_i64() == Some(1),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Alarms {
+    pub alarms: Vec<Alarm>,
+}
+
+/// Something for the host to carry to the backend.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// A command. `body` is JSON, or empty for none.
+    Post { path: String, body: String },
+    Delete { path: String },
+    /// A read whose JSON answer comes back as `Event::Reply` with `token`.
+    Get { token: u64, path: String },
+    /// A picture, wanted no larger than `size` pixels a side. `path` is a
+    /// backend path.
+    Art { id: ImageId, path: String, size: u32 },
+}
+
+pub enum Event {
+    /// The event stream connected or dropped.
+    Online(bool),
+    Snapshot(Box<State>),
+    Zone(Box<Zone>),
+    /// A list changed on the speakers: "queue", "favorites", "alarms"...
+    Notice { kind: String, zone: String },
+    /// A speaker could not play something.
+    PlaybackError(String),
+    Reply { token: u64, result: Result<String, String> },
+    CommandFailed(String),
+    Art { id: ImageId, image: Option<Image> },
+}
+
+/// Seconds in an "H:MM:SS" string, if it is one.
+pub fn parse_time(text: &str) -> Option<f32> {
+    let mut seconds = 0u32;
+    let mut parts = 0;
+    for part in text.split(':') {
+        seconds = seconds * 60 + part.parse::<u32>().ok()?;
+        parts += 1;
+    }
+    (parts >= 2).then_some(seconds as f32)
+}
+
+/// Seconds as "M:SS", or "H:MM:SS" from an hour up.
+pub fn format_time(seconds: f32) -> String {
+    let s = seconds.max(0.0) as u32;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Percent-encode a string for use as one query value.
+pub fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 3);
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// A JSON string literal for `text`.
+pub fn json_string(text: &str) -> String {
+    serde_json::Value::String(text.to_owned()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_parse_and_format() {
+        assert_eq!(parse_time("0:03:27"), Some(207.0));
+        assert_eq!(parse_time("NOT_IMPLEMENTED"), None);
+        assert_eq!(parse_time(""), None);
+        assert_eq!(format_time(207.9), "3:27");
+        assert_eq!(format_time(3725.0), "1:02:05");
+    }
+
+    #[test]
+    fn play_modes_round_trip() {
+        for mode in ["NORMAL", "REPEAT_ALL", "REPEAT_ONE", "SHUFFLE_NOREPEAT", "SHUFFLE", "SHUFFLE_REPEAT_ONE"] {
+            let t = Transport { play_mode: mode.to_owned(), ..Transport::default() };
+            assert_eq!(play_mode(t.shuffle(), t.repeat()), mode);
+        }
+    }
+
+    #[test]
+    fn encoding_keeps_only_safe_characters() {
+        assert_eq!(encode("http://a/b?c=d e"), "http%3A%2F%2Fa%2Fb%3Fc%3Dd%20e");
+    }
+
+    #[test]
+    fn a_zone_parses_with_fields_missing() {
+        let zone: Zone = serde_json::from_str(r#"{"uuid":"RINCON_X","name":"Den","volume":12,"transport":{"state":"PLAYING","is_playing":true,"play_mode":"SHUFFLE","extra":1}}"#).unwrap();
+        assert_eq!(zone.volume, 12);
+        assert!(zone.transport.shuffle() && zone.transport.repeat() == 1);
+    }
+
+    #[test]
+    fn alarms_read_their_enabled_flag_in_any_form() {
+        let list: Alarms = serde_json::from_str(r#"{"alarms":[{"ID":"1","StartTime":"07:00:00","Enabled":"1","room":"Den"},{"ID":"2","Enabled":false}]}"#).unwrap();
+        assert!(list.alarms[0].is_enabled() && !list.alarms[1].is_enabled());
+        assert_eq!(list.alarms[0].room, "Den");
+    }
+}

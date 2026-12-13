@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The Y2 interface in a desktop window.
+//!
+//! With no arguments it shows a made-up household and sends nothing
+//! anywhere. With `--backend URL` it controls a real Sonora backend, and
+//! every key press that plays, pauses or changes volume is a real command.
+//!
+//! Keys: Up and Down turn the wheel, Enter is Select (Shift+Enter holds
+//! it), Escape is Back (Shift+Escape holds it), Space is play/pause, Left
+//! and Right are previous and next, + and - are the volume keys, Q quits.
+//!
+//!   --backend URL     talk to a backend, such as http://localhost:50205
+//!   --read-only       with --backend: look, but send no commands
+//!   --no-wifi         start with no Wi-Fi connection and made-up networks
+//!   --settings FILE   keep settings in this file
+//!   --style N         start in style N
+//!   --locale TAG      start in this language
+//!   --snapshot FILE   write one frame to a PNG and exit, opening no window;
+//!                     sends no commands unless --send is given too
+//!   --keys LIST       with --snapshot: press these first, comma separated:
+//!                     d u (wheel) s m (select, held) b h (back, held)
+//!                     p n r (play/pause, next, previous) + - (volume)
+//!   --settle SECONDS  with --snapshot: how long to wait for the backend
+//!                     after each key (default 1.5)
+
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use sonora_client::{host, Client};
+use sonora_ui::app::{App, Settings};
+use sonora_ui::draw::DrawList;
+use sonora_ui::input::Input;
+use sonora_ui::model::{Event, Request};
+use sonora_ui::raster::Canvas;
+use sonora_ui::sample;
+use sonora_ui::text::Fonts;
+use sonora_ui::wifi::{self, Network, Security, Wifi};
+use sonora_ui::{SCREEN_H, SCREEN_W};
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Window, WindowId};
+
+/// The player redraws at about this rate while something moves.
+const FRAME: Duration = Duration::from_millis(33);
+const WINDOW_SCALE: u32 = 2;
+
+/// The app and where its requests go.
+struct Host {
+    app: App,
+    client: Option<Client>,
+    read_only: bool,
+    settings_file: Option<PathBuf>,
+    /// The made-up Wi-Fi, when the simulator starts without a connection.
+    wifi: Option<Wifi>,
+}
+
+impl Host {
+    /// Move events in and requests out. Returns true if anything arrived.
+    fn pump(&mut self) -> bool {
+        let mut any = false;
+        if let Some(client) = &self.client {
+            for event in client.events.try_iter() {
+                self.app.event(event);
+                any = true;
+            }
+        }
+        for request in self.app.take_requests() {
+            match (&self.client, request) {
+                (Some(_), Request::Post { path, body }) if self.read_only => eprintln!("not sent: POST {path} {body}"),
+                (Some(_), Request::Delete { path }) if self.read_only => eprintln!("not sent: DELETE {path}"),
+                (Some(client), request) => client.send(request),
+                // The made-up household answers reads and ignores the rest.
+                (None, Request::Get { token, path }) => {
+                    self.app.event(Event::Reply { token, result: sample::reply(&path) });
+                    any = true;
+                }
+                (None, Request::Art { id, .. }) => self.app.event(Event::Art { id, image: None }),
+                (None, _) => {}
+            }
+        }
+        for request in self.app.take_wifi_requests() {
+            let Some(wifi) = &mut self.wifi else { continue };
+            match request {
+                wifi::Request::Scan => {
+                    wifi.networks = vec![
+                        Network { name: "Harbor House".into(), bars: 4, security: Security::Password, saved: false },
+                        Network { name: "Lighthouse Guest".into(), bars: 3, security: Security::Open, saved: false },
+                        Network { name: "Old Mill".into(), bars: 2, security: Security::Password, saved: true },
+                        Network { name: "Dockside Office".into(), bars: 1, security: Security::Unsupported, saved: false },
+                    ];
+                }
+                wifi::Request::Join { name, .. } => {
+                    wifi.connected = Some(name);
+                    wifi.needed = false;
+                }
+            }
+            self.app.set_wifi(wifi.clone());
+            any = true;
+        }
+        for action in self.app.take_host_actions() {
+            eprintln!("host action: {action:?}");
+            if action == sonora_ui::list::HostAction::CheckUpdate {
+                // The simulator has nothing to update.
+                self.app.set_update(sonora_ui::app::Update::UpToDate);
+            }
+        }
+        if self.app.take_settings_changed() {
+            if let Some(path) = &self.settings_file {
+                if let Err(error) = host::save_settings(path, self.app.settings()) {
+                    eprintln!("settings not saved: {error}");
+                }
+            }
+        }
+        let (hour, minute) = host::local_time(self.app.settings().utc_offset);
+        self.app.set_time(hour, minute);
+        any
+    }
+}
+
+fn key_for(letter: &str) -> Option<Input> {
+    Some(match letter {
+        "d" => Input::WheelClockwise,
+        "u" => Input::WheelCounterclockwise,
+        "s" => Input::Select,
+        "m" => Input::Menu,
+        "b" => Input::Back,
+        "h" => Input::Home,
+        "p" => Input::PlayPause,
+        "n" => Input::Next,
+        "r" => Input::Previous,
+        "+" => Input::VolumeUp,
+        "-" => Input::VolumeDown,
+        _ => return None,
+    })
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+    let flag = |flag: &str| args.iter().any(|a| a == flag);
+
+    let settings_file = value("--settings").map(PathBuf::from);
+    let mut settings = settings_file.as_deref().map(host::load_settings).unwrap_or_else(|| Settings { room_name: "Study".into(), ..Default::default() });
+    if let Some(style) = value("--style") {
+        settings.style = style.parse()?;
+    }
+    if let Some(locale) = value("--locale") {
+        settings.locale = locale.clone();
+    }
+    let mut host = Host { app: App::new(settings), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None };
+    if flag("--no-wifi") {
+        let wifi = Wifi { needed: true, scanning: true, ..Default::default() };
+        host.app.set_wifi(wifi.clone());
+        host.wifi = Some(wifi);
+    }
+    host.app.set_battery(Some(0.8));
+    let backend = value("--backend").cloned();
+
+    if let Some(path) = value("--snapshot") {
+        let settle: f32 = value("--settle").map(|v| v.parse()).transpose()?.unwrap_or(1.5);
+        let wait = |host: &mut Host, seconds: f32| {
+            // With a backend, real time has to pass; without one, none does.
+            let until = Instant::now() + Duration::from_secs_f32(if host.client.is_some() { seconds } else { 0.0 });
+            loop {
+                host.pump();
+                host.app.tick(1.0 / 30.0);
+                if Instant::now() >= until {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            for _ in 0..60 {
+                host.pump();
+                host.app.tick(1.0 / 30.0);
+            }
+        };
+        match &backend {
+            Some(url) => host.client = Some(Client::start(url, || {})),
+            None => {
+                host.app.event(Event::Online(true));
+                host.app.event(Event::Snapshot(Box::new(sample::state())));
+            }
+        }
+        wait(&mut host, settle * 2.0);
+        for letter in value("--keys").map(|k| k.split(',').collect::<Vec<_>>()).unwrap_or_default() {
+            let input = key_for(letter.trim()).ok_or_else(|| format!("unknown key {letter:?}"))?;
+            host.app.input(input);
+            wait(&mut host, settle);
+        }
+        if !backend.is_some() {
+            host.app.set_time(21, 41);
+        }
+        host.app.tick(0.0);
+        return snapshot(&host.app, path);
+    }
+
+    let event_loop = EventLoop::<()>::with_user_event().build()?;
+    match &backend {
+        Some(url) => {
+            let proxy = event_loop.create_proxy();
+            host.client = Some(Client::start(url, move || {
+                let _ = proxy.send_event(());
+            }));
+        }
+        None => {
+            host.app.event(Event::Online(true));
+            host.app.event(Event::Snapshot(Box::new(sample::state())));
+        }
+    }
+    let mut fonts = Fonts::new();
+    host::add_fallback_fonts(&mut fonts);
+    let mut sim = Sim {
+        host,
+        fonts,
+        list: DrawList::default(),
+        canvas: Canvas::new(SCREEN_W, SCREEN_H),
+        window: None,
+        surface: None,
+        last_tick: Instant::now(),
+        modifiers: ModifiersState::empty(),
+    };
+    event_loop.run_app(&mut sim)?;
+    Ok(())
+}
+
+fn snapshot(app: &App, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut fonts = Fonts::new();
+    host::add_fallback_fonts(&mut fonts);
+    let mut list = DrawList::default();
+    app.draw(&mut list, &mut fonts);
+    let mut canvas = Canvas::new(SCREEN_W, SCREEN_H);
+    canvas.draw(&list, &fonts, app.images());
+
+    let mut bytes = Vec::with_capacity((SCREEN_W * SCREEN_H * 3) as usize);
+    for y in 0..SCREEN_H {
+        for x in 0..SCREEN_W {
+            let rgb = canvas.rgb(x, y);
+            bytes.extend_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
+        }
+    }
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, SCREEN_W, SCREEN_H);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(&bytes)?;
+    Ok(())
+}
+
+type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
+
+struct Sim {
+    host: Host,
+    fonts: Fonts,
+    list: DrawList,
+    canvas: Canvas,
+    window: Option<Rc<Window>>,
+    surface: Option<Surface>,
+    last_tick: Instant,
+    modifiers: ModifiersState,
+}
+
+impl Sim {
+    fn redraw(&mut self) {
+        let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else {
+            return;
+        };
+        let size = window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            return;
+        };
+
+        self.fonts.trim();
+        self.host.app.draw(&mut self.list, &mut self.fonts);
+        self.canvas.draw(&self.list, &self.fonts, self.host.app.images());
+
+        if surface.resize(w, h).is_err() {
+            return;
+        }
+        let Ok(mut buffer) = surface.buffer_mut() else {
+            return;
+        };
+        // Whole-number scaling, centered, so every panel pixel stays square.
+        let scale = (size.width / SCREEN_W).min(size.height / SCREEN_H).max(1);
+        let left = (size.width.saturating_sub(SCREEN_W * scale)) / 2;
+        let top = (size.height.saturating_sub(SCREEN_H * scale)) / 2;
+        for y in 0..size.height {
+            let row = &mut buffer[(y * size.width) as usize..((y + 1) * size.width) as usize];
+            let sy = y.wrapping_sub(top) / scale;
+            for (x, out) in row.iter_mut().enumerate() {
+                let sx = (x as u32).wrapping_sub(left) / scale;
+                *out = if y >= top && x as u32 >= left && sx < SCREEN_W && sy < SCREEN_H { self.canvas.rgb(sx, sy) } else { 0x101010 };
+            }
+        }
+        window.pre_present_notify();
+        let _ = buffer.present();
+    }
+
+    /// Advance the app and decide when to wake next.
+    fn step(&mut self, event_loop: &ActiveEventLoop) {
+        self.host.pump();
+        let now = Instant::now();
+        let dt = (now - self.last_tick).as_secs_f32().min(0.25);
+        self.last_tick = now;
+        if self.host.app.tick(dt) {
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+        self.host.pump();
+        event_loop.set_control_flow(match self.host.app.wake_in() {
+            Some(seconds) => ControlFlow::WaitUntil(now + Duration::from_secs_f32(seconds).max(FRAME)),
+            // Nothing is due: sleep until input or an event, as the player
+            // does, waking each half minute for the clock.
+            None => ControlFlow::WaitUntil(now + Duration::from_secs(30)),
+        });
+    }
+}
+
+impl ApplicationHandler for Sim {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attributes = Window::default_attributes()
+            .with_title("Sonora for the Y2 (simulator)")
+            .with_inner_size(PhysicalSize::new(SCREEN_W * WINDOW_SCALE, SCREEN_H * WINDOW_SCALE));
+        let window = Rc::new(event_loop.create_window(attributes).expect("a window"));
+        let context = softbuffer::Context::new(window.clone()).expect("a display connection");
+        self.surface = Some(softbuffer::Surface::new(&context, window.clone()).expect("a window surface"));
+        self.window = Some(window);
+        self.last_tick = Instant::now();
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
+        self.step(event_loop);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let input = match event {
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+                return;
+            }
+            WindowEvent::RedrawRequested => {
+                self.redraw();
+                return;
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                return;
+            }
+            WindowEvent::Resized(_) => {
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+                return;
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                };
+                if lines < 0.0 {
+                    Input::WheelClockwise
+                } else if lines > 0.0 {
+                    Input::WheelCounterclockwise
+                } else {
+                    return;
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let held = self.modifiers.shift_key();
+                match event.logical_key.as_ref() {
+                    Key::Named(NamedKey::ArrowDown) => Input::WheelClockwise,
+                    Key::Named(NamedKey::ArrowUp) => Input::WheelCounterclockwise,
+                    Key::Named(NamedKey::Enter) if held => Input::Menu,
+                    Key::Named(NamedKey::Enter) => Input::Select,
+                    Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) if held => Input::Home,
+                    Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) => Input::Back,
+                    Key::Named(NamedKey::Space) => Input::PlayPause,
+                    Key::Named(NamedKey::ArrowRight) => Input::Next,
+                    Key::Named(NamedKey::ArrowLeft) => Input::Previous,
+                    Key::Character("+") | Key::Character("=") => Input::VolumeUp,
+                    Key::Character("-") => Input::VolumeDown,
+                    Key::Character("q") | Key::Character("Q") => {
+                        event_loop.exit();
+                        return;
+                    }
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        self.host.app.input(input);
+        self.step(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.last_tick.elapsed() >= FRAME {
+            self.step(event_loop);
+        }
+    }
+}

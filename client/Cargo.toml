@@ -1,0 +1,15 @@
+[package]
+name = "sonora-client"
+description = "Carries the Y2 interface's requests to a Sonora backend and brings its events back."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sonora-ui = { path = "../ui" }
+libc = "0.2"
+serde_json = "1"
+ureq = { version = "2", default-features = false }
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }

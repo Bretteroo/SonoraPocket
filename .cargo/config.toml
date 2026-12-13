@@ -1,0 +1,4 @@
+[env]
+# Where the pinned Sonora sources are unpacked (see scripts/fetch-sonora.sh).
+# The UI's strings are read from there at build time.
+SONORA_SRC = { value = "sonora-src", relative = true }

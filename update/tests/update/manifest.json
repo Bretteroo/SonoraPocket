@@ -1,0 +1,6 @@
+{
+  "version": "9.9.9",
+  "app": {"url": "sonora-y2-app-9.9.9.tar.gz", "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", "size": 1},
+  "runtime": {"id": "py3.13-1", "url": "sonora-y2-runtime-py3.13-1.tar.gz", "sha256": "454349e422f05297191ead13e21d3db520e5abef52055e4964b82fb213f593a1", "size": 1},
+  "signature": "dd67dab296773b87737b18475b9570c4cd02388e8e289b731f0bc202268c3361592cefca856fd33fbb7c57385d132c9423ad5a0cb1ed7a05803c1abd69ab190b"
+}

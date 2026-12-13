@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! A software rasterizer for the draw list. The simulator and the snapshot
+//! tests use it; the player draws the same list on its GPU.
+
+use crate::color::Color;
+use crate::draw::{Cmd, DrawList, Rect};
+use crate::shape;
+use crate::image::{Image, Images};
+use crate::text::Fonts;
+
+/// An opaque picture, three floats per pixel in display (gamma) space.
+pub struct Canvas {
+    pub w: u32,
+    pub h: u32,
+    px: Vec<[f32; 3]>,
+}
+
+impl Canvas {
+    pub fn new(w: u32, h: u32) -> Canvas {
+        Canvas { w, h, px: vec![[0.0; 3]; (w * h) as usize] }
+    }
+
+    pub fn draw(&mut self, list: &DrawList, fonts: &Fonts, images: &Images) {
+        for cmd in &list.cmds {
+            match *cmd {
+                Cmd::Fill { rect, radius, color } => self.rounded(rect, radius, None, color),
+                Cmd::Stroke { rect, radius, width, color } => self.rounded(rect, radius, Some(width), color),
+                Cmd::Gradient { rect, top, bottom } => self.gradient(rect, top, bottom),
+                Cmd::Disc { cx, cy, radius, color } => self.disc(cx, cy, radius, color),
+                Cmd::Image { rect, id, alpha } => {
+                    if let Some(image) = images.get(id) {
+                        self.image(rect, image, alpha);
+                    }
+                }
+                Cmd::Glyph { x, y, key, color } => {
+                    if let Some(bitmap) = fonts.bitmap(key) {
+                        self.glyph(x, y, bitmap.w, bitmap.h, &bitmap.data, color);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The pixel at (x, y) as 0x00RRGGBB.
+    pub fn rgb(&self, x: u32, y: u32) -> u32 {
+        let p = self.px[(y * self.w + x) as usize];
+        let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        (c(p[0]) << 16) | (c(p[1]) << 8) | c(p[2])
+    }
+
+    fn blend(&mut self, x: u32, y: u32, color: Color, coverage: f32) {
+        let a = color.a * coverage;
+        if a <= 0.0 {
+            return;
+        }
+        let p = &mut self.px[(y * self.w + x) as usize];
+        p[0] += (color.r - p[0]) * a;
+        p[1] += (color.g - p[1]) * a;
+        p[2] += (color.b - p[2]) * a;
+    }
+
+    /// The pixel range a box touches, clipped to the canvas.
+    fn span(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<(u32, u32, u32, u32)> {
+        let left = x0.floor().max(0.0);
+        let top = y0.floor().max(0.0);
+        let right = x1.ceil().min(self.w as f32);
+        let bottom = y1.ceil().min(self.h as f32);
+        if left >= right || top >= bottom {
+            return None;
+        }
+        Some((left as u32, top as u32, right as u32, bottom as u32))
+    }
+
+    fn rounded(&mut self, rect: Rect, radius: f32, stroke: Option<f32>, color: Color) {
+        let Some((left, top, right, bottom)) = self.span(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h) else {
+            return;
+        };
+        for y in top..bottom {
+            for x in left..right {
+                let coverage = shape::rounded(x as f32 + 0.5, y as f32 + 0.5, rect, radius, stroke);
+                if coverage > 0.0 {
+                    self.blend(x, y, color, coverage);
+                }
+            }
+        }
+    }
+
+    fn gradient(&mut self, rect: Rect, top_color: Color, bottom_color: Color) {
+        let Some((left, top, right, bottom)) = self.span(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h) else {
+            return;
+        };
+        for y in top..bottom {
+            let t = ((y as f32 + 0.5 - rect.y) / rect.h).clamp(0.0, 1.0);
+            let color = top_color.lerp(bottom_color, t);
+            for x in left..right {
+                self.blend(x, y, color, 1.0);
+            }
+        }
+    }
+
+    fn disc(&mut self, cx: f32, cy: f32, radius: f32, color: Color) {
+        let Some((left, top, right, bottom)) = self.span(cx - radius, cy - radius, cx + radius, cy + radius) else {
+            return;
+        };
+        for y in top..bottom {
+            for x in left..right {
+                let dx = x as f32 + 0.5 - cx;
+                let dy = y as f32 + 0.5 - cy;
+                let coverage = shape::disc((dx * dx + dy * dy).sqrt() / radius);
+                if coverage > 0.0 {
+                    self.blend(x, y, color, coverage);
+                }
+            }
+        }
+    }
+
+    fn image(&mut self, rect: Rect, image: &Image, alpha: f32) {
+        let Some((left, top, right, bottom)) = self.span(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h) else {
+            return;
+        };
+        for y in top..bottom {
+            let v = ((y as f32 + 0.5 - rect.y) / rect.h * image.h as f32) as u32;
+            for x in left..right {
+                let u = ((x as f32 + 0.5 - rect.x) / rect.w * image.w as f32) as u32;
+                let i = ((v.min(image.h - 1) * image.w + u.min(image.w - 1)) * 4) as usize;
+                let color = Color {
+                    r: image.rgba[i] as f32 / 255.0,
+                    g: image.rgba[i + 1] as f32 / 255.0,
+                    b: image.rgba[i + 2] as f32 / 255.0,
+                    a: alpha,
+                };
+                self.blend(x, y, color, 1.0);
+            }
+        }
+    }
+
+    fn glyph(&mut self, x: i32, y: i32, w: u32, h: u32, data: &[u8], color: Color) {
+        for gy in 0..h {
+            let py = y + gy as i32;
+            if py < 0 || py >= self.h as i32 {
+                continue;
+            }
+            for gx in 0..w {
+                let px = x + gx as i32;
+                if px < 0 || px >= self.w as i32 {
+                    continue;
+                }
+                let coverage = data[(gy * w + gx) as usize];
+                if coverage != 0 {
+                    self.blend(px as u32, py as u32, color, coverage as f32 / 255.0);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_covers_its_inside_and_nothing_else() {
+        let mut canvas = Canvas::new(20, 20);
+        let mut list = DrawList::default();
+        list.fill(Rect::new(4.0, 4.0, 10.0, 10.0), 0.0, Color::WHITE);
+        canvas.draw(&list, &Fonts::new(), &Images::default());
+        assert_eq!(canvas.rgb(8, 8), 0xffffff);
+        assert_eq!(canvas.rgb(4, 4), 0xffffff);
+        assert_eq!(canvas.rgb(3, 8), 0x000000);
+        assert_eq!(canvas.rgb(14, 8), 0x000000);
+    }
+
+    #[test]
+    fn rounded_corner_is_cut() {
+        let mut canvas = Canvas::new(20, 20);
+        let mut list = DrawList::default();
+        list.fill(Rect::new(0.0, 0.0, 20.0, 20.0), 10.0, Color::WHITE);
+        canvas.draw(&list, &Fonts::new(), &Images::default());
+        assert_eq!(canvas.rgb(0, 0), 0x000000);
+        assert_eq!(canvas.rgb(10, 10), 0xffffff);
+    }
+
+    #[test]
+    fn stroke_leaves_the_middle_empty() {
+        let mut canvas = Canvas::new(20, 20);
+        let mut list = DrawList::default();
+        list.stroke(Rect::new(2.0, 2.0, 16.0, 16.0), 0.0, 2.0, Color::WHITE);
+        canvas.draw(&list, &Fonts::new(), &Images::default());
+        assert_eq!(canvas.rgb(2, 10), 0xffffff);
+        assert_eq!(canvas.rgb(10, 10), 0x000000);
+    }
+
+    #[test]
+    fn shapes_off_the_canvas_are_ignored() {
+        let mut canvas = Canvas::new(8, 8);
+        let mut list = DrawList::default();
+        list.fill(Rect::new(-50.0, -50.0, 10.0, 10.0), 2.0, Color::WHITE);
+        list.disc(100.0, 100.0, 10.0, Color::WHITE);
+        canvas.draw(&list, &Fonts::new(), &Images::default());
+        assert_eq!(canvas.rgb(0, 0), 0x000000);
+    }
+}

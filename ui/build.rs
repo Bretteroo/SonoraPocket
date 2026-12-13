@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Reads the interface's strings out of the pinned Sonora sources, so the
+//! translations live in one place. `strings/keys.txt` says which keys.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+
+type Catalog = BTreeMap<String, String>;
+
+#[derive(Debug, PartialEq)]
+enum Token {
+    Text(String),
+    Word(String),
+    Mark(char),
+}
+
+/// Enough of JavaScript's lexical rules to read a file of string maps.
+fn tokens(source: &str) -> Vec<Token> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+        } else if c == '\'' || c == '"' || c == '`' {
+            let mut text = String::new();
+            i += 1;
+            while i < chars.len() && chars[i] != c {
+                if chars[i] != '\\' {
+                    text.push(chars[i]);
+                    i += 1;
+                    continue;
+                }
+                i += 1;
+                let escape = chars[i];
+                i += 1;
+                match escape {
+                    'n' => text.push('\n'),
+                    't' => text.push('\t'),
+                    '\n' => {}
+                    'x' => {
+                        let hex: String = chars[i..i + 2].iter().collect();
+                        text.push(char::from_u32(u32::from_str_radix(&hex, 16).unwrap()).unwrap());
+                        i += 2;
+                    }
+                    'u' => {
+                        let hex: String = if chars[i] == '{' {
+                            let end = (i..chars.len()).find(|&j| chars[j] == '}').unwrap();
+                            let hex = chars[i + 1..end].iter().collect();
+                            i = end + 1;
+                            hex
+                        } else {
+                            i += 4;
+                            chars[i - 4..i].iter().collect()
+                        };
+                        text.push(char::from_u32(u32::from_str_radix(&hex, 16).unwrap()).unwrap_or('\u{fffd}'));
+                    }
+                    other => text.push(other),
+                }
+            }
+            i += 1;
+            out.push(Token::Text(text));
+        } else if c.is_alphanumeric() || c == '_' || c == '$' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
+                i += 1;
+            }
+            out.push(Token::Word(chars[start..i].iter().collect()));
+        } else {
+            out.push(Token::Mark(c));
+            i += 1;
+        }
+    }
+    out
+}
+
+enum Value {
+    Text(String),
+    Name(String),
+}
+
+/// The object literal that opens at `tokens[at]` (a `{`): its entries, and
+/// the index just past its `}`.
+fn object(tokens: &[Token], mut at: usize) -> (Vec<(String, Value)>, usize) {
+    let mut entries = Vec::new();
+    at += 1;
+    loop {
+        let key = match &tokens[at] {
+            Token::Mark('}') => return (entries, at + 1),
+            Token::Mark(',') => {
+                at += 1;
+                continue;
+            }
+            Token::Text(key) | Token::Word(key) => key.clone(),
+            other => panic!("unexpected {other:?} where a key should be"),
+        };
+        assert_eq!(tokens[at + 1], Token::Mark(':'), "after key {key}");
+        at += 2;
+        let value = match &tokens[at] {
+            Token::Word(name) => {
+                at += 1;
+                Value::Name(name.clone())
+            }
+            Token::Text(first) => {
+                let mut text = first.clone();
+                at += 1;
+                // Long strings are written as 'a' + 'b'.
+                while tokens[at] == Token::Mark('+') {
+                    let Token::Text(more) = &tokens[at + 1] else { panic!("after + in {key}") };
+                    text.push_str(more);
+                    at += 2;
+                }
+                Value::Text(text)
+            }
+            other => panic!("unexpected {other:?} as the value of {key}"),
+        };
+        entries.push((key, value));
+    }
+}
+
+fn texts(entries: Vec<(String, Value)>) -> Catalog {
+    entries
+        .into_iter()
+        .filter_map(|(key, value)| match value {
+            Value::Text(text) => Some((key, text)),
+            Value::Name(_) => None,
+        })
+        .collect()
+}
+
+/// A core catalog: `export default { 'key': 'text', ... }`.
+fn core_catalog(path: &Path) -> Catalog {
+    let tokens = tokens(&fs::read_to_string(path).unwrap());
+    let at = (0..tokens.len())
+        .find(|&i| tokens[i] == Token::Word("default".into()) && tokens[i + 1] == Token::Mark('{'))
+        .unwrap_or_else(|| panic!("no export default in {}", path.display()));
+    texts(object(&tokens, at + 1).0)
+}
+
+/// A theme's strings: one `const name = {...}` per locale, then
+/// `export default { 'tag': name, ... }`.
+fn theme_catalogs(path: &Path) -> BTreeMap<String, Catalog> {
+    let tokens = tokens(&fs::read_to_string(path).unwrap());
+    let mut named: BTreeMap<String, Catalog> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    let mut i = 0;
+    while i + 3 < tokens.len() {
+        if let (Token::Word(word), Token::Word(name), Token::Mark('='), Token::Mark('{')) = (&tokens[i], &tokens[i + 1], &tokens[i + 2], &tokens[i + 3]) {
+            if word == "const" {
+                let (entries, next) = object(&tokens, i + 3);
+                named.insert(name.clone(), texts(entries));
+                i = next;
+                continue;
+            }
+        }
+        if tokens[i] == Token::Word("default".into()) && tokens[i + 1] == Token::Mark('{') {
+            let (entries, next) = object(&tokens, i + 1);
+            for (tag, value) in entries {
+                if let Value::Name(name) = value {
+                    out.insert(tag, named.get(&name).cloned().unwrap_or_default());
+                }
+            }
+            i = next;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn main() {
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let keys_file = manifest.join("strings/keys.txt");
+    println!("cargo:rerun-if-changed={}", keys_file.display());
+    println!("cargo:rerun-if-env-changed=SONORA_SRC");
+
+    let source = PathBuf::from(env::var("SONORA_SRC").expect("SONORA_SRC is not set"));
+    let core_dir = source.join("app/frontend/src/i18n");
+    let theme_file = source.join("app/themes/cr300/strings.js");
+    if !core_dir.is_dir() {
+        panic!("no Sonora sources at {}. Run scripts/fetch-sonora.sh with the path of a Sonora checkout.", source.display());
+    }
+    println!("cargo:rerun-if-changed={}", source.join("PIN").display());
+
+    let mut catalogs: BTreeMap<String, Catalog> = BTreeMap::new();
+    for entry in fs::read_dir(&core_dir).unwrap().flatten() {
+        let path = entry.path();
+        let stem = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        // Locale files are named for their tag; the rest are code.
+        let is_locale = stem.len() == 5 && stem.as_bytes()[2] == b'-';
+        if is_locale && path.extension().is_some_and(|e| e == "js") {
+            catalogs.insert(stem, core_catalog(&path));
+        }
+    }
+    for (tag, strings) in theme_catalogs(&theme_file) {
+        catalogs.entry(tag).or_default().extend(strings);
+    }
+    let reference = catalogs.get("en-US").expect("an en-US catalog").clone();
+
+    let mut names = Vec::new();
+    let mut keys = Vec::new();
+    for line in fs::read_to_string(&keys_file).unwrap().lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (name, key) = line.split_once('=').unwrap_or_else(|| panic!("bad line in keys.txt: {line}"));
+        let (name, key) = (name.trim(), key.trim());
+        if !reference.contains_key(key) {
+            panic!("keys.txt names {key}, which the pinned Sonora en-US catalog does not have");
+        }
+        names.push(name.to_owned());
+        keys.push(key.to_owned());
+    }
+
+    // en-US first, then the rest in order.
+    let mut tags: Vec<String> = vec!["en-US".into()];
+    tags.extend(catalogs.keys().filter(|t| *t != "en-US").cloned());
+
+    let mut code = String::new();
+    writeln!(code, "/// Locale tags, the reference first.").unwrap();
+    writeln!(code, "pub const LOCALES: [&str; {}] = {:?};", tags.len(), tags).unwrap();
+    writeln!(code, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n#[repr(usize)]\npub enum Key {{").unwrap();
+    for name in &names {
+        writeln!(code, "    {name},").unwrap();
+    }
+    writeln!(code, "}}").unwrap();
+    writeln!(code, "static TEXT: [[&str; {}]; {}] = [", names.len(), tags.len()).unwrap();
+    for tag in &tags {
+        // Brazilian Portuguese falls back to European Portuguese; every
+        // chain ends at the reference.
+        let chain: Vec<&Catalog> = [Some(tag.as_str()), (tag == "pt-BR").then_some("pt-PT"), Some("en-US")]
+            .into_iter()
+            .flatten()
+            .filter_map(|t| catalogs.get(t))
+            .collect();
+        writeln!(code, "    [").unwrap();
+        for key in &keys {
+            let text = chain.iter().find_map(|c| c.get(key)).unwrap();
+            writeln!(code, "        {text:?},").unwrap();
+        }
+        writeln!(code, "    ],").unwrap();
+    }
+    writeln!(code, "];").unwrap();
+
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("strings.rs");
+    fs::write(out, code).unwrap();
+}

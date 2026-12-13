@@ -1,0 +1,97 @@
+# The strings the Y2 interface uses, each named for the code and tied to a
+# key in Sonora's catalogs. The text itself is read from the pinned Sonora
+# sources at build time; no translation is kept here.
+#
+#   Name = sonora.key
+
+Rooms = desk.rooms.title
+NowPlaying = desk.now.title
+Queue = desk.queue.title
+Settings = common.settings
+Music = desk.browse.music
+Volume = c3.volume
+Group = c3.mixerGroup
+GroupRooms = desk.grouping.title
+RoomAndCount = common.groupLabel
+PauseAll = desk.rooms.pauseAll
+Offline = desk.rooms.offline
+Connecting = desk.now.zp.connecting
+NoSpeakers = splash.empty.title
+NotConnected = splash.notConnected
+NoMusic = common.noMusicSelected
+QueueEmpty = common.queueIsEmpty
+Loading = desk.browse.loading
+Empty = desk.browse.empty
+
+Play = common.play
+Pause = common.pause
+PlayNow = desk.actions.playNow
+PlayNext = desk.actions.playNext
+AddToQueue = desk.actions.addToQueue
+ReplaceQueue = desk.actions.replaceQueue
+ClearQueue = desk.queue.clear
+Remove = win.alarms.remove
+Cancel = common.cancel
+Shuffle = common.shuffle
+Repeat = common.repeat
+Crossfade = desk.transport.crossfade
+On = desk.prefs.on
+Off = desk.sleep.off
+Mute = common.mute
+Unmute = common.unmute
+
+Favorites = desk.browse.favorites
+Playlists = desk.browse.playlists
+Library = desk.browse.library
+Radio = source.radio
+LineIn = desk.browse.lineIn
+Sources = c3.sources
+Artists = desk.library.artists
+Albums = desk.library.albums
+Songs = desk.library.songs
+Genres = desk.library.genres
+Composers = desk.library.composers
+ImportedPlaylists = desk.library.importedPlaylists
+Folders = desk.library.folders
+
+Alarms = desk.browse.alarms
+SleepTimer = desk.browse.sleepTimer
+SleepMinutes = scenes.sleepFor
+SleepRemaining = desk.sleep.remaining
+AlarmDaily = desk.alarms.recurrence.DAILY
+AlarmWeekdays = desk.alarms.recurrence.WEEKDAYS
+AlarmWeekends = desk.alarms.recurrence.WEEKENDS
+AlarmOnce = desk.alarms.recurrence.ONCE
+
+Style = c3.set.style
+Home = c3.home
+Language = common.language
+TimeZone = desk.time.timeZone
+About = win.about.title
+Version = desk.about.version
+DisplaySleep = c3.displaySleep
+Brightness = c3.set.brightness
+InvertWheel = c3.set.invertWheel
+TurnOff = c3.set.turnOff
+Restart = c3.set.restart
+
+PlayingNow = c3.playingNow
+QueuedNext = c3.queuedNext
+AddedToQueue = c3.addedToQueue
+ReplacedQueue = c3.replacedQueue
+
+SourceLineIn = source.line_in
+SourceTv = source.tv
+SourceRadio = source.radio
+SourceIdle = source.idle
+SourceExternal = source.external_session
+SourceStream = source.http_stream
+OnlineUpdates = c3.set.onlineUpdates
+UpToDate = c3.set.statusOk
+UpdateAvailable = c3.set.statusDue
+UpdateStart = desk.update.start
+VersionOf = desk.update.version
+Wifi = net.onWifi
+Password = account.password
+Done = common.done
+Delete = desk.menu.delete
