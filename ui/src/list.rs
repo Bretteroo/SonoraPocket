@@ -66,6 +66,8 @@ pub enum How {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     None,
+    /// Step the controller's sounds to their next choice.
+    Sounds,
     /// Go back without doing anything.
     Cancel,
     /// Take control of the group this room leads.

@@ -97,3 +97,5 @@ Done = common.done
 Delete = desk.menu.delete
 Ok = common.ok
 IpAddress = desk.about.ip
+ControllerSounds = c3.set.sounds
+KeyboardOnly = c3.set.keyboardOnly

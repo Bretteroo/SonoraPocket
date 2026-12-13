@@ -26,6 +26,11 @@ PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$
 RUNTIME_ID=py3.13.18-1
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$top/Cargo.toml" | head -1)
+# A build sent to a player being worked on (scripts/push-wifi.sh) carries the
+# time it was made, so that each is newer than the last and every one older
+# than the next real release: 0.1.0+20261213153000 comes after 0.1.0 and
+# before 0.1.1.
+[ -z "${DEV_BUILD:-}" ] || version="$version+$(date -u +%Y%m%d%H%M%S)"
 [ -d "$top/sonora-src/app/backend" ] || { echo "run scripts/fetch-sonora.sh first" >&2; exit 1; }
 [ -f "$key" ] || { echo "no release key at $key" >&2; exit 1; }
 have=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | xxd -p -c 64)

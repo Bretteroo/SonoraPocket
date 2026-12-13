@@ -88,6 +88,10 @@ extern "C" fn on_signal(_signal: libc::c_int) {
 }
 
 /// A pipe other threads write to so the main loop's `poll` returns.
+/// Where a following player listens for the nudge, and what it is.
+const NUDGE_PORT: u16 = 50207;
+const NUDGE: &[u8] = b"sonora-y2 look";
+
 fn wake_pipe() -> (RawFd, RawFd) {
     let mut ends = [0; 2];
     unsafe {
@@ -290,8 +294,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.set_other_app(Some("Reborn".to_owned()));
     }
     let update_now = flag("--update-now");
-    // Look for an update soon after starting and once a day after that.
-    let mut update_look = Instant::now() + Duration::from_secs(120);
+    // Look for an update soon after starting and once a day after that. A
+    // player being worked on can be told to follow a computer on its
+    // network: `update-every` beside `update-url` names how many seconds
+    // apart to look, and what it finds is installed without asking (it is
+    // still checked against the release key).
+    let follow = std::fs::read_to_string(root.join("update-every")).ok().and_then(|s| s.trim().parse::<u64>().ok()).map(|s| Duration::from_secs(s.max(15)));
+    let update_every = follow.unwrap_or(Duration::from_secs(24 * 3600));
+    // A player that follows a computer also listens for that computer's
+    // nudge (scripts/push-wifi.sh), so a new build arrives at once. The
+    // nudge only says "look now": where to look stays what update-url
+    // says, and what is found is still checked against the release key.
+    let nudged = std::sync::Arc::new(AtomicBool::new(false));
+    if follow.is_some() {
+        match std::net::UdpSocket::bind(("0.0.0.0", NUDGE_PORT)) {
+            Ok(socket) => {
+                let (nudged, wake) = (nudged.clone(), wake.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 64];
+                    while let Ok((n, _)) = socket.recv_from(&mut buf) {
+                        if &buf[..n] == NUDGE {
+                            nudged.store(true, Ordering::SeqCst);
+                            wake();
+                        }
+                    }
+                });
+            }
+            Err(err) => eprintln!("update: cannot listen for nudges: {err}"),
+        }
+    }
+    let mut update_look = Instant::now() + follow.unwrap_or(Duration::from_secs(120));
     if update_now {
         updater.check();
     }
@@ -465,13 +497,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         // The updater.
+        if nudged.swap(false, Ordering::SeqCst) {
+            eprintln!("update: nudged");
+            update_look = now;
+        }
         if with_platform && screen.prepared.is_none() && now >= update_look {
-            update_look = now + Duration::from_secs(24 * 3600);
+            update_look = now + update_every;
             updater.check();
         }
         for item in news.try_iter() {
             match item {
                 update::News::State(state) => {
+                    if follow.is_some() && !update_now {
+                        if let sonora_ui::app::Update::Available(version) = &state {
+                            eprintln!("update: following, installing {version}");
+                            updater.install();
+                        }
+                    }
                     if update_now {
                         eprintln!("update: {state:?}");
                         match state {

@@ -15,6 +15,7 @@ use crate::input::Input;
 use crate::list::{Action, Entry, HostAction, How, Kind, ListScreen};
 use crate::model::{self, encode, json_string, Event, Item, Request, State, Transport, Zone};
 use crate::strings::{self, Key, LOCALES};
+use crate::sound::{Sound, Wanted};
 use crate::style::{self, Picture, Style};
 
 /// Rows asked for at a time.
@@ -80,6 +81,8 @@ pub struct Settings {
     pub room_name: String,
     pub home_ring: bool,
     pub invert_wheel: bool,
+    /// The controller's sounds: "on", "keyboard" or "off", as Sonora stores it.
+    pub sounds: String,
     pub brightness: u8,
     pub display_sleep: u32,
     /// Minutes east of UTC for the clock; None is the system's own zone.
@@ -95,6 +98,7 @@ impl Default for Settings {
             room_name: String::new(),
             home_ring: false,
             invert_wheel: false,
+            sounds: "on".to_owned(),
             brightness: 8,
             display_sleep: 30,
             utc_offset: None,
@@ -136,6 +140,8 @@ pub struct App {
     host_actions: Vec<HostAction>,
     next_id: u64,
     pending: HashMap<u64, (u64, Fetch)>,
+    /// Sounds made since the host last took them.
+    sounds: Vec<Sound>,
     pub(crate) images: Images,
     /// The style as worn now: the chosen one, its highlight taken from
     /// the cover of what plays where the style has it so.
@@ -202,6 +208,7 @@ impl App {
             host_actions: Vec::new(),
             next_id: 1,
             pending: HashMap::new(),
+            sounds: Vec::new(),
             images: Images::default(),
             worn: style::ALL[style::BASIC_BLACK],
             worn_from: (usize::MAX, None),
@@ -230,6 +237,7 @@ impl App {
         let rooms = app.new_list(Kind::Rooms, String::new());
         app.stack.push(Screen::List(rooms));
         app.wear();
+        app.sound(Sound::Boot);
         app
     }
 
@@ -246,6 +254,18 @@ impl App {
 
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.requests)
+    }
+
+    /// Make a sound, if the owner wants that one.
+    pub fn sound(&mut self, sound: Sound) {
+        if Wanted::from_setting(&self.settings.sounds).allows(sound) {
+            self.sounds.push(sound);
+        }
+    }
+
+    /// The sounds to play, in order.
+    pub fn take_sounds(&mut self) -> Vec<Sound> {
+        std::mem::take(&mut self.sounds)
     }
 
     pub fn take_host_actions(&mut self) -> Vec<HostAction> {
@@ -590,7 +610,12 @@ impl App {
                 Entry::new(t(Key::Brightness), Action::Host(HostAction::Brightness(self.settings.brightness % 10 + 1))).value(self.settings.brightness.to_string()),
                 Entry::new(t(Key::DisplaySleep), Action::Host(HostAction::DisplaySleep(next_display_sleep(self.settings.display_sleep))))
                     .value(format!("{} s", self.settings.display_sleep)),
-                Entry::new(t(Key::InvertWheel), Action::InvertWheel).value(self.on_off(self.settings.invert_wheel)),
+Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_setting(&self.settings.sounds) {
+                    Wanted::On => t(Key::On),
+                    Wanted::KeyboardOnly => t(Key::KeyboardOnly),
+                    Wanted::Off => t(Key::Off),
+                }),
+                                Entry::new(t(Key::InvertWheel), Action::InvertWheel).value(self.on_off(self.settings.invert_wheel)),
                 Entry::opens(t(Key::Alarms), Kind::Alarms),
                 Entry::opens(t(Key::Language), Kind::Languages).value(self.settings.locale.clone()),
                 Entry::opens(t(Key::TimeZone), Kind::TimeZones).value(self.settings.utc_offset.map(zone_name).unwrap_or_default()),
@@ -1089,6 +1114,14 @@ impl App {
             Input::WheelCounterclockwise if self.settings.invert_wheel => Input::WheelClockwise,
             other => other,
         };
+        // Every detent ticks, whether or not anything moves for it; every
+        // key but the volume's and the power key clicks.
+        match input {
+            Input::WheelClockwise | Input::WheelCounterclockwise => self.sound(Sound::Detent { soft: self.wheel_run.2 < 0.045 }),
+            Input::Select if matches!(self.top(), Screen::Entry(_)) => self.sound(Sound::Typed),
+            Input::VolumeUp | Input::VolumeDown | Input::Power => {}
+            _ => self.sound(Sound::Key),
+        }
         if let Some(Screen::Entry(entry)) = self.stack.last_mut() {
             let outcome = match input {
                 Input::WheelClockwise => {
@@ -1240,6 +1273,7 @@ impl App {
                 }
             }
             Action::RemoveTrack(n) => {
+                self.sound(Sound::Delete);
                 if let Some(uuid) = self.controlled().map(|z| z.uuid.clone()) {
                     self.requests.push(Request::Delete { path: format!("/api/queue/{}/{n}", encode(&uuid)) });
                 }
@@ -1322,6 +1356,13 @@ impl App {
             }
             Action::HomeRing(ring) => {
                 self.settings.home_ring = ring;
+                self.changed_settings();
+            }
+            Action::Sounds => {
+                let next = Wanted::from_setting(&self.settings.sounds).next();
+                self.settings.sounds = next.setting().to_owned();
+                // The new choice is heard, as Sonora lets it be.
+                self.sound(if next == Wanted::KeyboardOnly { Sound::Typed } else { Sound::Key });
                 self.changed_settings();
             }
             Action::InvertWheel => {

@@ -20,6 +20,7 @@ pub mod raster;
 pub mod sample;
 pub mod shape;
 pub mod strings;
+pub mod sound;
 pub mod style;
 #[cfg(test)]
 mod tests;
