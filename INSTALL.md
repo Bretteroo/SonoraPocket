@@ -147,7 +147,7 @@ Then make Sonora the app the player starts:
 scripts/install.sh --boot
 ```
 
-This moves `/usr/bin/reborn` aside to `/usr/bin/reborn.orig` and links Sonora in its place, so Y2Linux's own supervisor starts and restarts it, and its sleep, shutdown and update checks keep working.
+This moves `/usr/bin/reborn` aside to `/usr/bin/reborn.orig` and links Sonora in its place, so Y2Linux's own supervisor starts and restarts it, and its sleep, shutdown and update checks keep working. It also installs `/etc/init.d/S91sonora-keys`, the watcher described under "Switching between Sonora and Reborn".
 
 ## 7. First things to set
 
@@ -172,20 +172,23 @@ An update is installed only if its manifest is signed by the release key and eac
 
 The app looks at the address built into it. To use another, put the address of a `manifest.json` in `/data/apps/sonora/update-url`. To publish an update of your own, raise `version` in `Cargo.toml`, run `scripts/build-release.sh`, and put the three files from `dist/` where that address points.
 
-A Y2Linux system update replaces the system partition and with it the link from step 6. Sonora and its settings are on the data partition and survive. Run `scripts/install.sh --boot` again afterward.
+A Y2Linux system update replaces the system partition and with it the link and the watcher from step 6. Sonora and its settings are on the data partition and survive. Run `scripts/install.sh --boot` again afterward.
+
+## Switching between Sonora and Reborn
+
+Both stay installed, and the player starts whichever was chosen last.
+
+- From Sonora to Reborn: Settings, Reborn (the last row), OK.
+- From Reborn to Sonora: hold both volume keys together for three seconds. Reborn has no menu for other apps, so a small watcher installed by `--boot` listens for this. The volume may move a step or two while the keys are held.
+
+From the computer, `scripts/install.sh --unboot` and `scripts/install.sh --boot` do the same.
 
 ## Going back
 
-To Reborn:
+To remove Sonora and its watcher and leave the player with Reborn:
 
 ```
-scripts/install.sh --unboot
-```
-
-To remove Sonora as well:
-
-```
-$Y2_SSH 'rm -rf /data/apps/sonora'
+scripts/install.sh --remove
 ```
 
 To stock Android: flash the Innioasis firmware package with SP Flash Tool, as Y2Linux's guide describes.

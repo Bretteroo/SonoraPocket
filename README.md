@@ -14,6 +14,7 @@ It runs on [Y2Linux](https://github.com/SchulzCode/Y2Linux) in place of that sys
 - Two styles (Basic Black and City Lights), twenty languages taken from Sonora, a time zone, brightness and a display sleep timer.
 - Wi-Fi: a screen to choose a network and type its password on the wheel, shown by itself whenever the player has no connection.
 - It sleeps with the player and finds the speakers again on waking.
+- Reborn, Y2Linux's own player, stays installed: a Settings row switches to it, and holding both volume keys for three seconds switches back.
 - Updates over Wi-Fi, signed, with a fallback to the version before.
 
 Not there yet: hidden Wi-Fi networks, the ring home screen, more styles, scripts that need text shaping (Arabic, Hebrew, the Indic scripts).

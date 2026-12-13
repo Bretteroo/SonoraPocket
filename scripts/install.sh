@@ -5,12 +5,15 @@
 #   scripts/install.sh            copy the release to /data/apps/sonora
 #   scripts/install.sh --boot     also make Sonora the app the player starts
 #   scripts/install.sh --unboot   give the player back to Reborn
+#   scripts/install.sh --remove   give it back and delete Sonora
 #
 #   Y2_SSH   how to reach the player (default: ssh root@10.42.0.1)
 #
 # --boot moves /usr/bin/reborn aside to /usr/bin/reborn.orig and links Sonora
-# in its place, so the platform's own supervisor starts it. A Y2Linux system
-# update puts Reborn back; run --boot again afterward.
+# in its place, so the platform's own supervisor starts it. It also installs
+# /etc/init.d/S91sonora-keys, a watcher that switches from Reborn back to
+# Sonora when both volume keys are held for three seconds. A Y2Linux system
+# update undoes both; run --boot again afterward.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dist="$(dirname "$here")/dist"
@@ -22,29 +25,33 @@ boot() {
         [ -x $root/current/sonora-y2 ] || { echo 'Sonora is not installed'; exit 1; }
         /etc/init.d/S90reborn stop >/dev/null 2>&1 || true
         sleep 3
-        if [ ! -L /usr/bin/reborn ]; then mv /usr/bin/reborn /usr/bin/reborn.orig; fi
-        ln -sfn $root/current/sonora-y2 /usr/bin/reborn
-        sync
+        $root/current/sonora-y2 --front sonora
         /etc/init.d/S90reborn start
-        echo 'Sonora is now the foreground app.'"
+        echo 'Sonora is now the app the player starts.'"
+    # The watcher that brings Sonora back from Reborn.
+    $ssh 'cat > /etc/init.d/S91sonora-keys && chmod 755 /etc/init.d/S91sonora-keys && /etc/init.d/S91sonora-keys restart' < "$here/S91sonora-keys"
+}
+
+remove() {
+    unboot
+    $ssh "/etc/init.d/S91sonora-keys stop 2>/dev/null; rm -f /etc/init.d/S91sonora-keys; rm -rf $root; sync; echo 'Sonora is removed.'"
 }
 
 unboot() {
     $ssh "set -e
-        [ -f /usr/bin/reborn.orig ] || { echo 'Reborn was not moved aside; nothing to do'; exit 0; }
+        [ -f /usr/bin/reborn.orig ] || { echo 'Reborn is already the app the player starts'; exit 0; }
         /etc/init.d/S90reborn stop >/dev/null 2>&1 || true
         sleep 3
-        rm -f /usr/bin/reborn
-        mv /usr/bin/reborn.orig /usr/bin/reborn
-        sync
+        $root/current/sonora-y2 --front reborn
         /etc/init.d/S90reborn start
-        echo 'Reborn is the foreground app again.'"
+        echo 'Reborn is the app the player starts again.'"
 }
 
 case "${1:-}" in
     --unboot) unboot; exit 0 ;;
+    --remove) remove; exit 0 ;;
     --boot | "") ;;
-    *) echo "usage: install.sh [--boot | --unboot]" >&2; exit 2 ;;
+    *) echo "usage: install.sh [--boot | --unboot | --remove]" >&2; exit 2 ;;
 esac
 
 [ -f "$dist/manifest.json" ] || { echo "no release in dist/: run scripts/build-release.sh" >&2; exit 1; }

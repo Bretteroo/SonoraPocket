@@ -95,3 +95,4 @@ Wifi = net.onWifi
 Password = account.password
 Done = common.done
 Delete = desk.menu.delete
+Ok = common.ok

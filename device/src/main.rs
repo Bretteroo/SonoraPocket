@@ -14,6 +14,10 @@
 //!   --no-platform     take no platform duties (for a run beside tests)
 //!   --root DIR        where the app is installed (default /data/apps/sonora)
 //!   --settings FILE   where settings are kept
+//!   --front APP       make `sonora` or `reborn` the app the player starts,
+//!                     and exit; the supervisor is not restarted
+//!   --watch-keys      run only the watcher that switches from Reborn to
+//!                     Sonora when both volume keys are held three seconds
 //!   --wifi            open the Wi-Fi screen at the start
 //!   --update-now      look for a newer version at once and install it
 //!   --style N         start in style N
@@ -25,6 +29,7 @@
 //!                     unless --send is given too.
 
 mod backend;
+mod gesture;
 mod gfx;
 mod keys;
 mod panel;
@@ -168,6 +173,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // defaults. This app keeps its settings in its own file.
         return Ok(());
     }
+    if flag("--watch-keys") {
+        return gesture::watch();
+    }
+    let slot = update::foreground::Slot::under(std::path::Path::new("/"));
+    if let Some(app) = value("--front") {
+        match app.as_str() {
+            "sonora" => slot.to_sonora()?,
+            "reborn" => slot.to_reborn()?,
+            other => return Err(format!("--front takes sonora or reborn, not {other}").into()),
+        }
+        unsafe {
+            libc::sync();
+        }
+        return Ok(());
+    }
     let seconds: Option<f32> = value("--seconds").map(|v| v.parse()).transpose()?;
     let settle: f32 = value("--settle").map(|v| v.parse()).transpose()?.unwrap_or(1.5);
     let snapshot = value("--snapshot").cloned();
@@ -245,6 +265,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (news_in, news) = std::sync::mpsc::channel();
     let updater = update::Updater::new(&root, news_in, wake);
     let mut installed = false;
+    let mut switching = false;
+    // Offer Reborn only when this run is the one the player started.
+    if with_platform && slot.sonora_in_front() {
+        app.set_other_app(Some("Reborn".to_owned()));
+    }
     let update_now = flag("--update-now");
     // Look for an update soon after starting and once a day after that.
     let mut update_look = Instant::now() + Duration::from_secs(120);
@@ -441,7 +466,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 update::News::Installed => installed = true,
             }
         }
-        if installed {
+        if installed || switching {
             break;
         }
         // A minute of running is taken as running well.
@@ -463,6 +488,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 HostAction::DisplaySleep(_) => {}
                 HostAction::PowerOff => platform::request_shutdown(false),
                 HostAction::Restart => platform::request_shutdown(true),
+                HostAction::SwitchApp => match slot.to_reborn() {
+                    Ok(()) => switching = true,
+                    Err(error) => eprintln!("switch to Reborn: {error}"),
+                },
                 HostAction::CheckUpdate => updater.check(),
                 HostAction::InstallUpdate => updater.install(),
             }
@@ -578,9 +607,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(id) = shutdown {
         platform::acknowledge_shutdown(&id);
     }
-    if installed {
-        // Anything but success, so the supervisor starts the app again,
-        // and this time it is the new version.
+    if installed || switching {
+        // Anything but success, so the supervisor starts the app again:
+        // the new version, or Reborn now that it is back in front.
+        unsafe {
+            libc::sync();
+        }
         std::process::exit(75);
     }
     Ok(())

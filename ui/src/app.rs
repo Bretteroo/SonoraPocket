@@ -123,6 +123,8 @@ pub struct App {
     volume_local: Option<(i32, f32)>,
     pub(crate) toast: String,
     update: Update,
+    /// The name of another app the host can hand the player to.
+    other_app: Option<String>,
     wifi: Wifi,
     wifi_requests: Vec<wifi::Request>,
     /// The Wi-Fi screen on the stack was put there unasked, at this depth.
@@ -179,6 +181,7 @@ impl App {
             volume_local: None,
             toast: String::new(),
             update: Update::Unknown,
+            other_app: None,
             wifi: Wifi::default(),
             wifi_requests: Vec::new(),
             wifi_shown: None,
@@ -302,6 +305,15 @@ impl App {
     /// when the host should keep looking for networks.
     pub fn wants_networks(&self) -> bool {
         matches!(self.top(), Screen::List(l) if l.kind == Kind::Wifi) || matches!(self.top(), Screen::Entry(_))
+    }
+
+    /// Name another app the host can hand the player to, or none. It gets
+    /// a row at the end of Settings.
+    pub fn set_other_app(&mut self, name: Option<String>) {
+        if name != self.other_app {
+            self.other_app = name;
+            self.refresh(|_| false);
+        }
     }
 
     /// The host's news about updating the app.
@@ -524,7 +536,11 @@ impl App {
                 Entry::opens(t(Key::About), Kind::About),
                 Entry::new(t(Key::Restart), Action::Host(HostAction::Restart)),
                 Entry::new(t(Key::TurnOff), Action::Host(HostAction::PowerOff)),
-            ],
+            ]
+            .into_iter()
+            .chain(self.other_app.iter().map(|name| Entry::opens(name.clone(), Kind::OtherApp)))
+            .collect(),
+            Kind::OtherApp => vec![Entry::new(t(Key::Cancel), Action::Cancel), Entry::new(t(Key::Ok), Action::Host(HostAction::SwitchApp))],
             Kind::Styles => style::ALL.iter().enumerate().map(|(i, s)| Entry::new(s.name, Action::Style(i)).check(i == self.settings.style)).collect(),
             Kind::TimeZones => UTC_OFFSETS.iter().map(|m| Entry::new(zone_name(*m), Action::TimeZone(*m)).check(Some(*m) == self.settings.utc_offset)).collect(),
             Kind::Languages => LOCALES.iter().enumerate().map(|(i, tag)| Entry::new(*tag, Action::Locale(i)).check(*tag == self.settings.locale)).collect(),
@@ -1077,6 +1093,7 @@ impl App {
     fn act(&mut self, action: Action, from: Kind, held: bool) {
         match action {
             Action::None => {}
+            Action::Cancel => self.pop(),
             Action::Room(uuid) => {
                 self.set_room(uuid);
                 if held {

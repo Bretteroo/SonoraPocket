@@ -514,3 +514,22 @@ mod wifi {
         assert!(app.take_wifi_requests().is_empty(), "already on it");
     }
 }
+
+#[test]
+fn another_app_gets_a_settings_row_that_asks_first() {
+    use crate::list::HostAction;
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    assert!(!titles(&app).contains(&"Reborn"));
+    app.set_other_app(Some("Reborn".into()));
+    focus(&mut app, "Reborn");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Cancel", "OK"]);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Settings);
+    assert!(app.take_host_actions().is_empty());
+    keys(&mut app, &[Input::Select, Input::WheelClockwise, Input::Select]);
+    assert_eq!(app.take_host_actions(), [HostAction::SwitchApp]);
+}

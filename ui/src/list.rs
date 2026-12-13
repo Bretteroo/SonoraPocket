@@ -38,6 +38,8 @@ pub enum Kind {
     Alarms,
     Wifi,
     Updates,
+    /// Asks before handing the player to its other app.
+    OtherApp,
     About,
 }
 
@@ -62,6 +64,8 @@ pub enum How {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     None,
+    /// Go back without doing anything.
+    Cancel,
     /// Take control of the group this room leads.
     Room(String),
     Open(Kind, String),
@@ -105,6 +109,8 @@ pub enum HostAction {
     CheckUpdate,
     /// Download and install the version that was found.
     InstallUpdate,
+    /// Make the player's other app the one that runs, and stop.
+    SwitchApp,
 }
 
 #[derive(Clone, Debug)]

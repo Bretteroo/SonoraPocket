@@ -16,6 +16,8 @@
 //!   <root>/runtimes/<id>/ python/, site/
 //!   <root>/updates/       downloads in progress
 
+pub mod foreground;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
