@@ -8,6 +8,7 @@ use crate::drum::Mark;
 use crate::gpu::Tessellator;
 use crate::input::Input;
 use crate::list::Kind;
+use crate::entry::Purpose;
 use crate::model::{Event, Request, Zone};
 use crate::sample;
 use crate::text::Fonts;
@@ -166,9 +167,10 @@ fn the_queue_loads_marks_the_playing_track_and_jumps() {
 
     keys(&mut app, &[Input::WheelCounterclockwise, Input::Select]);
     assert_eq!(posts(&mut app), [(format!("{STUDY}/seek"), "{\"track\":2}".to_owned())]);
+    assert!(matches!(app.top(), Screen::Now), "the song chosen, on to Now Playing");
 
-    // A held Select offers removal.
-    keys(&mut app, &[Input::Menu]);
+    // Back to the queue, where a held Select offers removal.
+    keys(&mut app, &[Input::Back, Input::Menu]);
     assert_eq!(list(&app).kind, Kind::QueueRow(2));
     focus(&mut app, "Remove");
     keys(&mut app, &[Input::Select]);
@@ -195,7 +197,7 @@ fn a_queue_notice_fetches_the_queue_again() {
 }
 
 #[test]
-fn a_favorite_plays_at_once_and_a_held_select_offers_the_ways() {
+fn a_favorite_offers_the_ways_to_play_and_a_whole_one_goes_on_to_now_playing() {
     let mut app = app();
     keys(&mut app, &[Input::Select, Input::Select]);
     focus(&mut app, "Music");
@@ -204,13 +206,16 @@ fn a_favorite_plays_at_once_and_a_held_select_offers_the_ways() {
     serve(&mut app);
     assert_eq!(titles(&app), ["Morning Coffee", "Harbor FM", "Glass Harbor"]);
     keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Play Now", "Play Next", "Add to End of Queue", "Replace Queue", "Info & Options"]);
+    keys(&mut app, &[Input::Select]);
     let sent = posts(&mut app);
     assert_eq!(sent[0].0, format!("{STUDY}/source"));
     assert_eq!(sent[0].1, r#"{"uri":"x-sample:fav1","metadata":"<DIDL-Lite/>","title":"Morning Coffee","kind":"playlist"}"#);
     assert_eq!(app.toast, "Playing Morning Coffee");
+    assert!(matches!(app.top(), Screen::Now), "a whole playlist is a queue already");
 
-    keys(&mut app, &[Input::Menu]);
-    assert_eq!(titles(&app), ["Play Now", "Play Next", "Add to End of Queue", "Replace Queue"]);
+    keys(&mut app, &[Input::Back, Input::Select]);
+    assert_eq!(list(&app).kind, Kind::ItemMenu);
     focus(&mut app, "Play Next");
     keys(&mut app, &[Input::Select]);
     assert!(posts(&mut app)[0].1.ends_with(r#""kind":"playlist","enqueue":true,"next":true}"#));
@@ -232,7 +237,11 @@ fn library_albums_open_and_their_tracks_offer_the_ways_to_play() {
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Browse("A:ALBUM/Field%20Notes".into()));
     serve(&mut app);
+    assert!(titles(&app)[0].starts_with("Complete Album ("), "the album's own row comes first: {:?}", titles(&app));
     keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::ItemMenu);
+    assert_eq!(list(&app).subject.as_ref().unwrap().uri, "x-sample:album1");
+    keys(&mut app, &[Input::Back, Input::WheelClockwise, Input::Select]);
     assert_eq!(list(&app).kind, Kind::ItemMenu);
 }
 
@@ -295,38 +304,126 @@ fn a_zone_event_updates_the_rows_in_place() {
 fn settings_change_style_and_language_and_say_so_once() {
     let mut app = app();
     focus(&mut app, "Settings");
-    keys(&mut app, &[Input::Select, Input::Select]);
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Controller Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Style");
+    keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Styles);
     keys(&mut app, &[Input::Select]);
     assert!(matches!(list(&app).kind, Kind::StyleGroup(_)));
     let kept = app.settings().style;
     keys(&mut app, &[Input::WheelClockwise, Input::Select]);
     assert_ne!(app.settings().style, kept);
-    assert_eq!(list(&app).kind, Kind::Settings, "keeping a style closes both pages");
+    assert_eq!(list(&app).kind, Kind::Controller, "keeping a style closes both pages");
     assert!(app.take_settings_changed());
     assert!(!app.take_settings_changed());
 
-    focus(&mut app, "Language");
+    focus(&mut app, "Advanced Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Language (English (US))");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Deutsch");
-    keys(&mut app, &[Input::Select, Input::Back]);
+    keys(&mut app, &[Input::Select, Input::Back, Input::Back, Input::Back]);
     assert_eq!(list(&app).title, "Einstellungen");
     keys(&mut app, &[Input::Home]);
     assert_eq!(list(&app).kind, Kind::Rooms);
 }
 
 #[test]
-fn alarms_list_and_toggle() {
+fn alarms_open_to_be_changed_and_a_new_one_is_saved_whole() {
     let mut app = app();
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Alarms & Timers");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
     focus(&mut app, "Alarms");
     keys(&mut app, &[Input::Select]);
     serve(&mut app);
     let row = list(&app).focused().unwrap();
-    assert_eq!((row.title.as_str(), row.detail.as_str(), row.value.as_str()), ("07:00", "Study \u{b7} Weekdays", "On"));
+    assert_eq!((row.title.as_str(), row.detail.as_str()), ("07:00 (On)", "Study - Weekdays"));
+    assert_eq!(titles(&app).last().copied(), Some("New Alarm"));
+
+    // An alarm opens to be changed: turned off, then saved whole.
     keys(&mut app, &[Input::Select]);
-    assert_eq!(posts(&mut app), [("/api/alarms/3".to_owned(), "{\"zone\":\"RINCON_SAMPLE05\",\"enabled\":false}".to_owned())]);
+    assert_eq!(list(&app).kind, Kind::AlarmEdit);
+    assert_eq!(list(&app).title, "Alarm: 07:00");
+    focus(&mut app, "Alarm");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Save Alarm");
+    keys(&mut app, &[Input::Select]);
+    let sent = app.take_requests();
+    match &sent[0] {
+        Request::Put { path, body } => {
+            assert_eq!(path, "/api/alarms/3");
+            assert!(body.contains("\"start_time\":\"07:00:00\"") && body.contains("\"recurrence\":\"WEEKDAYS\"") && body.contains("\"enabled\":false"), "{body}");
+        }
+        other => panic!("not a put: {other:?}"),
+    }
+    assert_eq!(list(&app).kind, Kind::Alarms);
+    serve(&mut app);
+
+    // A new alarm: its time from the hour and minute pages, its days from
+    // the frequency page, then Back asks before anything is lost.
+    focus(&mut app, "New Alarm");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Time (07:00)");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).drum.focus(), 7, "the hour opens at the alarm's");
+    keys(&mut app, &[Input::WheelCounterclockwise]);
+    assert_eq!(list(&app).focused().unwrap().title, "06");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "30");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "Alarm: 06:30");
+    focus(&mut app, "Frequency (Daily)");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Sunday");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Saturday");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Done");
+    keys(&mut app, &[Input::Select]);
+    assert!(titles(&app).contains(&"Frequency (Mon, Tue, Wed, Thu, Fri)"), "{:?}", titles(&app));
+    keys(&mut app, &[Input::Back]);
+    assert_eq!(list(&app).kind, Kind::AlarmLeave);
+    focus(&mut app, "Save Alarm");
+    keys(&mut app, &[Input::Select]);
+    let sent = posts(&mut app);
+    assert_eq!(sent[0].0, "/api/alarms");
+    assert!(sent[0].1.contains("\"start_time\":\"06:30:00\"") && sent[0].1.contains("\"recurrence\":\"WEEKDAYS\"") && sent[0].1.contains("\"room_uuid\":\"RINCON_SAMPLE05\""), "{}", sent[0].1);
+}
+
+#[test]
+fn alarm_music_is_chosen_from_the_chime_or_the_music_and_asked_first() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Alarms & Timers");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    focus(&mut app, "Alarms");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Music (Sonos Chime)");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Music Library");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Albums");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    focus(&mut app, "Field Notes");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::AlarmUseMusic, "the whole album, asked about");
+    focus(&mut app, "Yes");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::AlarmEdit);
+    assert!(titles(&app).contains(&"Music (Field Notes)"), "{:?}", titles(&app));
+    assert!(app.take_requests().iter().all(|r| !matches!(r, Request::Post { .. } | Request::Put { .. })), "nothing is saved until Save");
 }
 
 #[test]
@@ -412,6 +509,10 @@ fn the_time_zone_comes_from_the_speakers_unless_one_is_chosen() {
 
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Controller Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Advanced Settings");
+    keys(&mut app, &[Input::Select]);
     focus(&mut app, "Time Zone");
     keys(&mut app, &[Input::Select]);
     let rows = &list(&app).entries;
@@ -435,9 +536,9 @@ fn online_updates_checks_offers_and_installs() {
     focus(&mut app, "Online Updates");
     keys(&mut app, &[Input::Select]);
     assert_eq!(app.take_host_actions(), [HostAction::CheckUpdate]);
-    assert_eq!(titles(&app), ["Version", "Loading\u{2026}"]);
+    assert_eq!(titles(&app)[..2], ["Version", "Loading\u{2026}"]);
     app.set_update(Update::UpToDate);
-    assert_eq!(titles(&app), ["Version", "Up to date"]);
+    assert_eq!(titles(&app)[..2], ["Version", "Up to date"]);
     app.set_update(Update::Available("9.9.9".into()));
     focus(&mut app, "Update");
     assert_eq!(list(&app).focused().unwrap().detail, "Version 9.9.9");
@@ -606,7 +707,11 @@ fn the_network_the_player_is_on_opens_its_status() {
 fn resting_on_a_style_wears_it_and_back_puts_the_kept_one_back() {
     let mut app = app();
     focus(&mut app, "Settings");
-    keys(&mut app, &[Input::Select, Input::Select, Input::Select]);
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Controller Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Style");
+    keys(&mut app, &[Input::Select, Input::Select]);
     assert!(matches!(list(&app).kind, Kind::StyleGroup(_)));
     let kept = app.settings().style;
     assert_eq!(app.worn_index(), kept);
@@ -703,4 +808,583 @@ fn a_station_offers_only_play_now_and_dead_or_unavailable_rows_do_nothing() {
     let radio = Transport { state: "PLAYING".into(), is_playing: true, source: "radio".into(), media_uri: "x-sonosapi-stream:s1".into(), ..Default::default() };
     assert_eq!(radio.next_press(), Some("stop"));
     assert!(!radio.can_go_next() && !radio.can_go_previous());
+}
+
+#[test]
+fn clearing_the_queue_and_stopping_the_last_room_ask_first() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select, Input::Select]);
+    serve(&mut app);
+    keys(&mut app, &[Input::Menu]);
+    focus(&mut app, "Clear Queue");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::ConfirmClear);
+    assert!(app.take_requests().is_empty(), "nothing is cleared before the answer");
+    focus(&mut app, "Clear");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.take_requests(), [Request::Delete { path: "/api/queue/RINCON_SAMPLE05".into() }]);
+    assert_eq!(list(&app).kind, Kind::Queue);
+
+    // The room in hand plays alone: unticking it asks to stop the music.
+    keys(&mut app, &[Input::Back]);
+    focus(&mut app, "Group Rooms");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app).last().copied(), Some("All Rooms - Party Mode"));
+    let me = app.controlled().unwrap().name.clone();
+    focus(&mut app, &me);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::ConfirmStop);
+    focus(&mut app, "Yes");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app), [(format!("{STUDY}/transport/stop"), String::new())]);
+}
+
+#[test]
+fn the_same_press_again_while_starting_is_not_sent_twice() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    serve(&mut app);
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Play Next");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Play Next");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app).len(), 1);
+    app.tick(4.0);
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Play Next");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app).len(), 1, "later, it is a new request");
+}
+
+#[test]
+fn a_queue_row_moves_and_the_queue_is_saved_by_name() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select, Input::Select]);
+    serve(&mut app);
+    keys(&mut app, &[Input::Menu]);
+    focus(&mut app, "Move Up");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app), [("/api/queue/RINCON_SAMPLE05/reorder".to_owned(), "{\"start\":3,\"count\":1,\"insert_before\":2}".to_owned())]);
+    keys(&mut app, &[Input::Menu]);
+    focus(&mut app, "Save Queue");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Enter a new name", "Save over an existing playlist"]);
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Entry(_)));
+    keys(&mut app, &[Input::Select, Input::Menu]);
+    let sent = posts(&mut app);
+    assert_eq!(sent[0].0, "/api/queue/RINCON_SAMPLE05/save");
+    assert_eq!(sent[0].1, "{\"title\":\"a\"}");
+
+    // Over a playlist already kept, once asked.
+    keys(&mut app, &[Input::Menu]);
+    focus(&mut app, "Save Queue");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Save over an existing playlist");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    let first = titles(&app)[0].to_owned();
+    keys(&mut app, &[Input::Select]);
+    assert!(app.prose(list(&app)).contains(&first));
+    focus(&mut app, "Save");
+    keys(&mut app, &[Input::Select]);
+    let sent = posts(&mut app);
+    assert_eq!(sent.len(), 1);
+    let body: serde_json::Value = serde_json::from_str(&sent[0].1).unwrap();
+    assert_eq!(body["title"], first.as_str());
+    assert!(!body["object_id"].as_str().unwrap().is_empty());
+    assert!(matches!(app.top(), Screen::List(l) if l.kind == Kind::Queue), "back on the queue");
+}
+
+#[test]
+fn a_service_and_the_library_are_searched_by_category_from_the_wheel_keyboard() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Music Sources");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    focus(&mut app, "Example Radio");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(titles(&app)[0], "Search", "a source's list begins with Search");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(titles(&app), ["Stations", "Podcasts & Shows"], "Sonora's own words for the categories");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Entry(_)));
+    keys(&mut app, &[Input::Select, Input::Menu]);
+    let asked = serve(&mut app);
+    assert!(matches!(&asked[0], Request::Get { path, .. } if path.contains("/search?") && path.contains("term=a&category=stations")));
+    assert_eq!(titles(&app), ["Harbor FM", "Lighthouse Talk"]);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Play Now", "Info & Options"], "a station found plays and nothing else");
+
+    // Back to the words, and on to the library's own search.
+    keys(&mut app, &[Input::Back, Input::Back]);
+    assert!(matches!(app.top(), Screen::Entry(_)));
+}
+
+#[test]
+fn info_and_options_says_what_it_is_and_offers_the_favorite() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    serve(&mut app);
+    focus(&mut app, "Harbor FM");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Info & Options");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Info);
+    assert!(list(&app).loading, "the rows wait for every answer");
+    serve(&mut app);
+    assert!(!list(&app).loading);
+    let prose = app.prose(list(&app));
+    assert!(prose.starts_with("Station: Harbor FM"), "{prose}");
+    // Harbor FM is a favorite already: the row takes it out.
+    assert!(titles(&app).contains(&"Remove from Sonos Favorites"), "{:?}", titles(&app));
+    focus(&mut app, "Remove from Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
+    let sent = posts(&mut app);
+    assert_eq!(sent[0].0, "/api/favorites/remove");
+}
+
+#[test]
+fn scenes_list_those_on_first_and_ask_before_one_is_deleted() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Scenes");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(titles(&app), ["Evening", "Morning", "Add Scene"]);
+    let rows = &list(&app).entries;
+    assert_eq!(rows[0].detail, "Den, Studio: Current music \u{b7} Kitchen: Silence");
+    assert_eq!(rows[1].detail, "Kitchen \u{b7} Sonos Radio: Harbor FM \u{b7} 30 min");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["End", "Edit", "Delete"], "a scene that is on can be ended");
+    keys(&mut app, &[Input::Back]);
+    focus(&mut app, "Morning");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Set", "Edit", "Delete"]);
+    focus(&mut app, "Delete");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.prose(list(&app)).contains("Morning"));
+    focus(&mut app, "Delete");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.take_requests().iter().any(|r| matches!(r, Request::Delete { path } if path == "/api/scenes/sc1")));
+}
+
+#[test]
+fn alarms_and_timers_show_the_clock_and_the_sleep_timer_left() {
+    let mut app = app();
+    app.set_clock(1_797_198_090);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Alarms & Timers");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(titles(&app)[0], "View Clock (9:41 PM)");
+    assert_eq!(titles(&app)[1], "Sleep Timer (Off)");
+    focus(&mut app, "Sleep Timer (Off)");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Off", "15 minutes", "30 minutes", "45 minutes", "1 hour", "2 hours"]);
+    focus(&mut app, "15 minutes");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app)[1], "Sleep Timer (15:00)");
+    app.set_clock(1_797_198_090 + 61);
+    assert_eq!(titles(&app)[1], "Sleep Timer (13:59)", "the timer counts down between readings");
+    keys(&mut app, &[Input::WheelCounterclockwise]);
+    focus(&mut app, "View Clock (9:42 PM)");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Clock));
+    assert_eq!(app.clock_face(), ("9:42".to_owned(), "PM".to_owned(), "Sunday, 12/13".to_owned()));
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::List(_)), "a press leaves the clock when no alarm sounds");
+}
+
+#[test]
+fn room_settings_show_what_the_room_reports_and_change_it() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Room Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Study");
+    keys(&mut app, &[Input::Select]);
+    assert!(list(&app).loading, "the page waits for the room's answer");
+    serve(&mut app);
+    assert_eq!(
+        titles(&app),
+        ["Room Name (Study)", "Room Icon", "White Status Light", "Music Equalization", "Line-In Source Name (Turntable)", "Line-In Source Level", "Create Stereo Pair"]
+    );
+    assert_eq!(list(&app).entries[1].value, "Office");
+    focus(&mut app, "White Status Light");
+    keys(&mut app, &[Input::Select]);
+    let sent: Vec<_> = app.take_requests().into_iter().filter_map(|r| match r { Request::PostFor { path, body, .. } => Some((path, body)), _ => None }).collect();
+    assert_eq!(sent, [("/api/zones/RINCON_SAMPLE05/settings".to_owned(), r#"{"status_light":false}"#.to_owned())]);
+    focus(&mut app, "Music Equalization");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Bass", "Treble", "Balance", "Loudness", "Sub Level", "Night Sound", "Reset All"]);
+    assert_eq!(list(&app).entries[0].value, "+2");
+    keys(&mut app, &[Input::Select]);
+    let Some(Screen::Slider(slider)) = app.stack_top_mut() else { panic!("a slider") };
+    assert_eq!((slider.value, slider.text().as_str()), (2, "+2"), "the slider opens at the value set");
+    keys(&mut app, &[Input::WheelClockwise, Input::WheelClockwise]);
+    assert!(posts(&mut app).is_empty(), "nothing is sent while the wheel turns");
+    keys(&mut app, &[Input::Back]);
+    assert!(posts(&mut app).is_empty(), "Back keeps the bass as it was");
+    keys(&mut app, &[Input::Select, Input::WheelClockwise, Input::Select]);
+    assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE05/tone".to_owned(), r#"{"bass":3}"#.to_owned())]);
+    assert!(matches!(list(&app).kind, Kind::RoomEq(_)), "OK keeps it and goes back to the page");
+}
+
+#[test]
+fn online_updates_list_the_speakers_and_ask_before_updating_one() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Online Updates");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    let rows = titles(&app);
+    assert!(rows.contains(&"Updates are available."), "{rows:?}");
+    assert!(rows.contains(&"Update All"), "{rows:?}");
+    assert!(rows.ends_with(&["Studio (L)", "Studio (R)", "Study"]), "{rows:?}");
+    let study = list(&app).entries.iter().find(|e| e.title == "Study").unwrap();
+    assert_eq!(study.value, "16.4 (86.1-61010)");
+    assert_eq!(study.detail, "Update Available: 16.5 (86.2-62030)");
+    focus(&mut app, "Study");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Not Now", "Update"]);
+    focus(&mut app, "Update");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app), [("/api/households/Sonos_SAMPLE/software-update".to_owned(), r#"{"player":"RINCON_SAMPLE05"}"#.to_owned())]);
+}
+
+#[test]
+fn a_music_service_is_added_with_the_code_shown_and_removed_once_asked() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Manage Music Sources");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Manage Music Library", "Manage Music Services"]);
+    focus(&mut app, "Manage Music Services");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["My Services", "Available Services"]);
+    focus(&mut app, "Available Services");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(titles(&app), ["Cove Podcasts", "Reef Sounds", "Tidewater Music"], "a service with no account to add is left out once in use");
+    assert_eq!(list(&app).entries[1].detail, "Sonos app only");
+    assert_eq!(list(&app).entries[2].detail, "Another account");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Set up Cove Podcasts"]);
+    keys(&mut app, &[Input::Select]);
+    let token = app.take_requests().into_iter().find_map(|r| match r {
+        Request::PostFor { token, path, body } if path == "/api/services/33/link" => {
+            assert_eq!(body, r#"{"zone":"RINCON_SAMPLE01","account_id":""}"#);
+            Some(token)
+        }
+        _ => None,
+    });
+    let token = token.expect("the service is asked for a link");
+    app.event(Event::Reply { token, result: Ok(r#"{"linked": false, "show_link_code": true, "link_code": "QX7P", "reg_url": "https://example.com/link", "device_id": "d1"}"#.into()) });
+    let prose = app.prose(list(&app));
+    assert!(prose.contains("QX7P") && prose.contains("https://example.com/link"), "{prose}");
+    for _ in 0..8 {
+        app.tick(0.5);
+    }
+    let token = app.take_requests().into_iter().find_map(|r| match r {
+        Request::PostFor { token, path, body } if path == "/api/services/33/link/complete" => {
+            assert!(body.contains(r#""link_code":"QX7P""#) && body.contains(r#""device_id":"d1""#), "{body}");
+            Some(token)
+        }
+        _ => None,
+    });
+    app.event(Event::Reply { token: token.expect("the service is asked again"), result: Ok(r#"{"linked": true, "registered": true}"#.into()) });
+    assert!(app.prose(list(&app)).starts_with("Cove Podcasts has been added"), "{}", app.prose(list(&app)));
+    assert_eq!(titles(&app), ["Done"]);
+
+    keys(&mut app, &[Input::Select, Input::Back, Input::WheelCounterclockwise]);
+    focus(&mut app, "My Services");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(titles(&app), ["Harbor Radio", "Tidewater Music"]);
+    focus(&mut app, "Tidewater Music");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Reauthorize Account", "Delete Account"]);
+    focus(&mut app, "Delete Account");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Sonora + Sonos S2", "Sonora", "Sonos S2"], "linked in both places, it asks where from");
+    keys(&mut app, &[Input::WheelClockwise, Input::Select]);
+    let removed = app.take_requests().into_iter().any(|r| matches!(r, Request::DeleteFor { path, body, .. } if path == "/api/services/9" && body.contains(r#""account_id":"3""#) && body.contains(r#""from_sonora":true,"from_system":false"#)));
+    assert!(removed);
+}
+
+#[test]
+#[ignore]
+fn a_saved_state_parses() {
+    let path = std::env::var("STATE_FILE").expect("STATE_FILE");
+    let text = std::fs::read_to_string(path).unwrap();
+    let parsed: Result<crate::model::State, _> = serde_json::from_str(&text);
+    if let Err(e) = &parsed {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn a_snapshot_with_unread_settings_still_parses() {
+    let zone: Zone = serde_json::from_str(r#"{"uuid": "RINCON_X", "name": "Den", "bass": null, "treble": null, "balance": null, "loudness": null, "features": null, "model": null, "room_icon": null, "paired": null}"#).unwrap();
+    assert_eq!((zone.bass, zone.loudness, zone.features.len()), (0, false, 0));
+}
+
+#[test]
+fn the_music_library_shows_its_settings_and_adds_a_share_typed_in() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Manage Music Sources");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Manage Music Library");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(titles(&app), ["Music Library Setup", "Update Music Index Now", "Schedule Music Index Updates", "Music Index Update Time (2:00 AM)", "Compilation Albums", "View Contributing Artists", "Sort Folders By"]);
+    assert_eq!(list(&app).entries[4].value, "iTunes\u{ae} Compilations");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["//nas.example/music", "Add New Share"]);
+    focus(&mut app, "Add New Share");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    for (word, purpose) in [("//nas.example/more", Purpose::SharePath), ("", Purpose::ShareUser), ("", Purpose::SharePass)] {
+        let Screen::Entry(entry) = app.top() else { panic!("a field to type in") };
+        assert_eq!(entry.purpose, purpose);
+        if let Some(Screen::Entry(entry)) = app.stack_top_mut() {
+            entry.text = word.to_owned();
+        }
+        keys(&mut app, &[Input::PlayPause]);
+    }
+    let sent = app.take_requests().into_iter().find_map(|r| match r { Request::PostFor { path, body, .. } if path == "/api/library" => Some(body), _ => None });
+    assert_eq!(sent.as_deref(), Some(r#"{"zone":"RINCON_SAMPLE01","add_path":"//nas.example/more","add_username":"","add_password":""}"#));
+    assert!(app.prose(list(&app)).starts_with("Your new share will be added"));
+}
+
+#[test]
+fn a_systems_date_and_time_are_shown_and_set_by_hand() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Date and Time Settings");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(
+        titles(&app),
+        ["Time Zone ((GMT-08:00) Pacific Time (US & Canada); Tijuana)", "Adjust For Daylight Saving", "Set Time from Internet", "Date (12/13/2026)", "Time (9:41 PM)", "Date Format", "Time Format"]
+    );
+    focus(&mut app, "Time (9:41 PM)");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("9 PM"));
+    keys(&mut app, &[Input::WheelClockwise, Input::Select]);
+    assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("10:41 PM"));
+    keys(&mut app, &[Input::Select]);
+    let sent = app.take_requests().into_iter().find_map(|r| match r { Request::PostFor { path, body, .. } if path == "/api/time" => Some(body), _ => None });
+    assert_eq!(sent.as_deref(), Some(r#"{"zone":"RINCON_SAMPLE01","desired_time":"2026-12-13 22:41:00"}"#));
+    assert!(matches!(&list(&app).kind, Kind::SysTime(_)), "back on the settings once the time is chosen");
+}
+
+#[test]
+fn search_all_services_asks_each_and_lists_what_each_found() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Search All Services");
+    keys(&mut app, &[Input::Select]);
+    let Some(Screen::Entry(entry)) = app.stack_top_mut() else { panic!("the keyboard") };
+    entry.text = "harbor".into();
+    keys(&mut app, &[Input::PlayPause]);
+    assert!(matches!(&list(&app).kind, Kind::SearchAll(term) if term == "harbor"));
+    serve(&mut app);
+    serve(&mut app);
+    let rows = titles(&app);
+    assert!(rows.starts_with(&["Example Radio", "Harbor FM", "Lighthouse Talk", "More from Example Radio"]), "{rows:?}");
+    focus(&mut app, "More from Example Radio");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "Search Example Radio");
+}
+
+#[test]
+fn the_controllers_sounds_are_chosen_and_their_volume_set() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Controller Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Controller Sounds");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["On", "Keyboard Only", "Off", "Volume"]);
+    assert_eq!(app.sound_gain(), 1.0);
+    focus(&mut app, "Volume");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.stack_top_mut(), Some(Screen::Slider(_))), "OK on the number opens a slider");
+    app.take_sounds();
+    keys(&mut app, &[Input::WheelCounterclockwise, Input::WheelCounterclockwise]);
+    assert_eq!(app.settings().sounds_volume, 8, "the level is tried as the wheel turns");
+    assert!(!app.take_sounds().is_empty(), "and heard at it");
+    assert!(!app.take_settings_changed(), "nothing is saved yet");
+    keys(&mut app, &[Input::Back]);
+    assert_eq!(app.settings().sounds_volume, 10, "Back puts the level back");
+    keys(&mut app, &[Input::Select]);
+    for _ in 0..7 {
+        keys(&mut app, &[Input::WheelCounterclockwise]);
+    }
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.settings().sounds_volume, 3);
+    assert!(app.take_settings_changed(), "OK saves it");
+    assert!((app.sound_gain() - 0.09).abs() < 1e-6);
+    assert_eq!(list(&app).focused().map(|e| e.value.as_str()), Some("3"));
+    keys(&mut app, &[Input::WheelCounterclockwise, Input::Select]);
+    assert_eq!(app.settings().sounds, "off");
+    app.take_sounds();
+    keys(&mut app, &[Input::WheelClockwise]);
+    assert!(app.take_sounds().is_empty(), "off is silent");
+}
+
+fn open_scenes(app: &mut App) {
+    focus(app, "Settings");
+    keys(app, &[Input::Select]);
+    focus(app, "Scenes");
+    keys(app, &[Input::Select]);
+    serve(app);
+}
+
+#[test]
+fn a_new_scene_is_named_given_rooms_and_music_and_saved() {
+    let mut app = app();
+    open_scenes(&mut app);
+    assert_eq!(titles(&app).last().copied(), Some("Add Scene"));
+    focus(&mut app, "Add Scene");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "New Scene");
+    let save = list(&app).entries.last().unwrap();
+    assert_eq!((save.title.as_str(), save.detail.as_str(), save.dim), ("Save", "Give the Scene a name and tick at least one room before saving.", true));
+
+    focus(&mut app, "Name (\u{2026})");
+    keys(&mut app, &[Input::Select]);
+    let Some(Screen::Entry(entry)) = app.stack_top_mut() else { panic!("the keyboard") };
+    entry.text = "Dinner".into();
+    keys(&mut app, &[Input::PlayPause]);
+    assert_eq!(titles(&app)[0], "Name (Dinner)");
+
+    focus(&mut app, "Rooms (0)");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Kitchen", "Study", "Den"]);
+    focus(&mut app, "Study");
+    keys(&mut app, &[Input::Select, Input::WheelCounterclockwise, Input::Select, Input::Back]);
+    let rooms = list(&app).entries.iter().find(|e| e.title == "Rooms (2)").expect("two rooms ticked");
+    assert_eq!(rooms.detail, "Kitchen, Study", "in the system's order");
+
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Leave what is playing alone", "A Sonos Favorite", "A Sonos Playlist", "Line-In", "Silence"]);
+    focus(&mut app, "A Sonos Favorite");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "Choose Music");
+    serve(&mut app);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::SceneEdit);
+
+    focus(&mut app, "Save");
+    assert!(!list(&app).focused().unwrap().dim, "a name, rooms and music: it can be saved");
+    keys(&mut app, &[Input::Select]);
+    let sent = app.take_requests().into_iter().find_map(|r| match r { Request::Post { path, body } if path == "/api/scenes" => Some(body), _ => None }).expect("the scene is sent");
+    let body: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(body["name"], "Dinner");
+    assert_eq!(body["groups"][0]["rooms"].as_array().unwrap().len(), 2);
+    assert_eq!(body["groups"][0]["play"]["kind"], "item");
+    assert!(!body["groups"][0]["play"]["uri"].as_str().unwrap().is_empty());
+    assert_eq!(list(&app).kind, Kind::Scenes, "back on the list of scenes");
+}
+
+#[test]
+fn a_saved_scene_is_edited_with_sliders_and_put_back() {
+    let mut app = app();
+    open_scenes(&mut app);
+    focus(&mut app, "Morning");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Edit");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "Edit Scene");
+    focus(&mut app, "Don\u{2019}t change volume or tone");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Kitchen");
+    assert_eq!(list(&app).focused().unwrap().value, "20");
+    keys(&mut app, &[Input::Select, Input::WheelClockwise, Input::WheelClockwise, Input::Select]);
+    assert_eq!(list(&app).focused().unwrap().value, "24", "a level moves two points a detent");
+    focus(&mut app, "Save");
+    keys(&mut app, &[Input::Select]);
+    let sent = app.take_requests().into_iter().find_map(|r| match r { Request::Put { path, body } if path == "/api/scenes/sc1" => Some(body), _ => None }).expect("the scene is put back");
+    let body: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!((body["groups"][0]["keep_levels"].as_bool(), body["groups"][0]["rooms"][0]["volume"].as_i64()), (Some(false), Some(24)));
+}
+
+#[test]
+fn a_system_that_arrives_late_is_asked_for_its_updates() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Online Updates");
+    keys(&mut app, &[Input::Select]);
+    let asked: Vec<String> = take_gets(&mut app).into_iter().map(|(_, p)| p).filter(|p| p.contains("software-update")).collect();
+    assert_eq!(asked.len(), 1);
+    let mut state = app.state.clone();
+    state.households.push(crate::model::Household { id: "Sonos_LATE".into(), generation: "S1".into(), ..Default::default() });
+    app.event(Event::Snapshot(Box::new(state)));
+    let asked: Vec<String> = take_gets(&mut app).into_iter().map(|(_, p)| p).filter(|p| p.contains("software-update")).collect();
+    assert_eq!(asked, ["/api/households/Sonos_LATE/software-update"], "only the new system is asked");
+}
+
+#[test]
+fn the_library_root_lists_contributing_artists_only_when_asked() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Music Library");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Search", "Artists", "Albums", "Composers", "Genres", "Songs", "Imported Playlists", "Folders"]);
+    assert_eq!(list(&app).entries[1].action, crate::list::Action::Open(Kind::Browse("A:ALBUMARTIST".into()), "Artists".into()));
+
+    keys(&mut app, &[Input::Home]);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Manage Music Sources");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Manage Music Library");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    focus(&mut app, "View Contributing Artists");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.settings().library_contributing);
+    focus(&mut app, "Sort Folders By");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "File Name");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.settings().folder_sort, "fileName");
+
+    keys(&mut app, &[Input::Home]);
+    while list(&app).focused().map(|e| e.title.as_str()) != Some("Study") {
+        keys(&mut app, &[Input::WheelCounterclockwise]);
+    }
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Music Library");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app)[2], "Contributing Artists");
 }

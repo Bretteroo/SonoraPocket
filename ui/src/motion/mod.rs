@@ -18,6 +18,7 @@
 
 pub mod glsl;
 mod pictures;
+pub mod worker;
 
 use glsl::*;
 
@@ -114,6 +115,7 @@ impl Pose {
 }
 
 /// A frame being drawn a few rows at a time.
+#[derive(Clone)]
 struct Drawing {
     w: u32,
     h: u32,
@@ -281,6 +283,7 @@ pub struct Want {
 /// What is read of a cover: its colors as a soft field, the hues that
 /// stand out in it, how light the lightest of the field is, and the cover
 /// itself at 128 points a side.
+#[derive(Clone)]
 struct Read {
     field: Vec<V3>,
     hues: Vec<(f32, f32)>,
@@ -445,6 +448,7 @@ fn sleeved(art: Option<f32>) -> f32 {
 }
 
 /// One style in motion, running.
+#[derive(Clone)]
 pub struct Engine {
     drawing: Option<Drawing>,
     motion: &'static Motion,
@@ -696,9 +700,14 @@ impl Engine {
     /// The picture as it stands, `w` by `h` points, covering a screen of
     /// `screen_w` by `screen_h` (the Y2's pixels).
     pub fn render(&self, w: u32, h: u32, screen_w: f32, screen_h: f32, quiet: bool) -> Image {
+        self.render_on(w, h, screen_w, screen_h, quiet, CORES)
+    }
+
+    /// The same, shared among `threads` threads.
+    pub fn render_on(&self, w: u32, h: u32, screen_w: f32, screen_h: f32, quiet: bool, threads: usize) -> Image {
         let stage = self.stage(quiet);
         let mut rgba = vec![255u8; (w * h * 4) as usize];
-        self.draw_rows(&stage, &mut rgba, 0, w, h, screen_w, screen_h);
+        self.draw_rows(&stage, &mut rgba, 0, w, h, screen_w, screen_h, threads);
         Image { w, h, rgba }
     }
 
@@ -716,7 +725,7 @@ impl Engine {
         drawing.pose.put(&mut stage);
         let end = (drawing.row + rows.max(1)).min(h);
         let (from, to) = ((drawing.row * w * 4) as usize, (end * w * 4) as usize);
-        self.draw_rows(&stage, &mut drawing.rgba[from..to], drawing.row, w, h, screen_w, screen_h);
+        self.draw_rows(&stage, &mut drawing.rgba[from..to], drawing.row, w, h, screen_w, screen_h, CORES);
         drawing.row = end;
         if end < h {
             self.drawing = Some(drawing);
@@ -725,13 +734,15 @@ impl Engine {
         Some(Image { w, h, rgba: drawing.rgba })
     }
 
-    /// Rows `y0` on of a frame `w` by `h`, into `rgba`, shared among the cores.
+    /// Rows `y0` on of a frame `w` by `h`, into `rgba`, shared among as
+    /// many as `threads` of the cores.
     #[allow(clippy::too_many_arguments)]
-    fn draw_rows(&self, stage: &Stage, rgba: &mut [u8], y0: u32, w: u32, h: u32, screen_w: f32, screen_h: f32) {
+    fn draw_rows(&self, stage: &Stage, rgba: &mut [u8], y0: u32, w: u32, h: u32, screen_w: f32, screen_h: f32, threads: usize) {
         let picture = self.picture;
         let spacing = screen_w / w as f32 / 0.8;
         let rows = rgba.len() / (w as usize * 4);
-        let rows_per = rows.div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get()).min(4)).max(1);
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let rows_per = rows.div_ceil(threads.min(cores).max(1)).max(1);
         std::thread::scope(|scope| {
             for (band, chunk) in rgba.chunks_mut(rows_per * w as usize * 4).enumerate() {
                 scope.spawn(move || {
@@ -749,6 +760,9 @@ impl Engine {
         });
     }
 }
+
+/// The most cores a frame drawn in the tick is shared among.
+const CORES: usize = 4;
 
 /// Every picture this build can draw.
 pub fn names() -> &'static [&'static str] {

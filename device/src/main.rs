@@ -27,6 +27,11 @@
 //!   --keys LIST       press these keys, one each `--settle` seconds, then
 //!                     stop: d u s m b h p n r + -. Sends no commands
 //!                     unless --send is given too.
+//!                     A step `=Title` turns to the row of that title, and
+//!                     stops the run if there is none.
+//!   --room NAME       take the room of this name in hand before the first
+//!                     scripted key; a command that names another room is
+//!                     not sent. A scripted --send needs it.
 
 mod audio;
 mod backend;
@@ -125,11 +130,25 @@ fn key_for(letter: &str) -> Option<Input> {
 
 /// Pass on what the app wants sent. Without a backend, the made-up
 /// household answers reads and everything else is dropped.
-fn send(app: &mut App, client: &Option<Client>, read_only: bool) {
+fn send(app: &mut App, client: &Option<Client>, read_only: bool, only: Option<&str>) {
     for request in app.take_requests() {
+        // Held to one room: a command whose path names another is dropped.
+        let elsewhere = match (&request, only) {
+            (Request::Post { path, .. } | Request::Delete { path } | Request::Put { path, .. } | Request::PostFor { path, .. } | Request::DeleteFor { path, .. }, Some(uuid)) => !path.contains(uuid),
+            _ => false,
+        };
+        if elsewhere {
+            if let Request::Post { path, .. } | Request::Delete { path } | Request::Put { path, .. } | Request::PostFor { path, .. } | Request::DeleteFor { path, .. } = &request {
+                eprintln!("not sent, another room: {path}");
+            }
+            continue;
+        }
         match (client, request) {
             (Some(_), Request::Post { path, body }) if read_only => eprintln!("not sent: POST {path} {body}"),
             (Some(_), Request::Delete { path }) if read_only => eprintln!("not sent: DELETE {path}"),
+            (Some(_), Request::Put { path, body }) if read_only => eprintln!("not sent: PUT {path} {body}"),
+            (Some(_), Request::PostFor { path, body, .. }) if read_only => eprintln!("not sent: POST {path} {body}"),
+            (Some(_), Request::DeleteFor { path, body, .. }) if read_only => eprintln!("not sent: DELETE {path} {body}"),
             (Some(client), request) => client.send(request),
             (None, Request::Get { token, path }) => app.event(Event::Reply { token, result: sample::reply(&path) }),
             (None, Request::Art { id, .. }) => app.event(Event::Art { id, image: None }),
@@ -210,12 +229,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Scripted keys send nothing unless told to: a script that lands on
     // the wrong row would otherwise play something.
     let read_only = flag("--read-only") || (value("--keys").is_some() && !flag("--send"));
-    let mut script: Vec<Input> = match value("--keys") {
-        Some(list) => list.split(',').map(|k| key_for(k.trim()).ok_or(format!("unknown key {k:?}"))).collect::<Result<_, _>>()?,
+    // A step is a key, or `=Title`: turn to the row of that title.
+    let mut script: Vec<Result<Input, String>> = match value("--keys") {
+        Some(list) => list
+            .split(',')
+            .map(|k| match k.trim().strip_prefix('=') {
+                Some(title) => Ok(Err(title.to_owned())),
+                None => key_for(k.trim()).map(Ok).ok_or(format!("unknown key {k:?}")),
+            })
+            .collect::<Result<_, _>>()?,
         None => Vec::new(),
     };
     script.reverse();
     let scripted = !script.is_empty();
+    let room_wanted = value("--room").cloned();
+    if scripted && flag("--send") && room_wanted.is_none() {
+        return Err("a scripted --send needs --room NAME".into());
+    }
+    // The room's id once it is in hand; until then no scripted key is pressed.
+    let mut room_held: Option<String> = None;
     let with_platform = !flag("--no-platform") && platform::present();
 
     let on_signal = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -249,6 +281,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings.style = sonora_ui::style::index_of(style).ok_or_else(|| format!("no style {style}"))?;
     }
     let mut app = App::new(settings);
+    // The moving pictures on three of the four cores, leaving one for the
+    // screen, the wheel and the backend.
+    app.draw_motion_apart(3);
     panel::set_brightness(app.settings().brightness);
 
     let (wake_read, wake_write) = wake_pipe();
@@ -396,9 +431,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Input: the scripted keys if there are any, then the real ones.
         inputs.clear();
-        if scripted && now >= next_key {
+        if let (Some(name), None) = (&room_wanted, &room_held) {
+            room_held = app.choose_room_named(name);
+            if let Some(uuid) = &room_held {
+                eprintln!("room in hand: {name} ({uuid})");
+                next_key = now + Duration::from_secs_f32(settle);
+            } else if now - started > Duration::from_secs(60) {
+                eprintln!("no room named {name:?}");
+                break;
+            }
+        }
+        let room_ready = room_wanted.is_none() || room_held.is_some();
+        if scripted && room_ready && now >= next_key {
             match script.pop() {
-                Some(input) => inputs.push(input),
+                Some(Ok(input)) => inputs.push(input),
+                Some(Err(title)) => {
+                    // A row that is not there stops the run: the keys after
+                    // it would land somewhere else.
+                    if !app.focus_named(&title) {
+                        eprintln!("no row titled {title:?}; stopping (rows: {:?})", app.row_titles());
+                        break;
+                    }
+                }
                 None => break,
             }
             next_key = now + Duration::from_secs_f32(settle);
@@ -551,9 +605,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 app.event(event);
             }
         }
-        send(&mut app, &client, read_only);
+        send(&mut app, &client, read_only, room_wanted.as_ref().map(|_| room_held.as_deref().unwrap_or("\u{0}")));
+        let gain = app.sound_gain();
         for sound in app.take_sounds() {
-            audio.play(sound);
+            audio.play(sound, gain);
         }
         for action in app.take_host_actions() {
             match action {
@@ -570,8 +625,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if app.take_settings_changed() {
-            if let Err(error) = host::save_settings(&settings_file, app.settings()) {
-                eprintln!("settings not saved: {error}");
+            // A scripted run tries the screens and leaves the owner's
+            // settings as they were.
+            if !scripted {
+                if let Err(error) = host::save_settings(&settings_file, app.settings()) {
+                    eprintln!("settings not saved: {error}");
+                }
             }
             // The time zone may be what changed.
             let (hour, minute) = host::local_time(app.utc_offset());
@@ -604,7 +663,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.set_clock(sonora_client::host::now_utc());
         let draw = app.tick(dt);
         // The tick may have asked for pictures or list pages.
-        send(&mut app, &client, read_only);
+        send(&mut app, &client, read_only, room_wanted.as_ref().map(|_| room_held.as_deref().unwrap_or("\u{0}")));
         if draw && screen.lit {
             let t0 = Instant::now();
             fonts.trim();
@@ -678,7 +737,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Leave the panel dark and the socket gone, and take the backend along.
-    let _ = host::save_settings(&settings_file, app.settings());
+    if !scripted {
+        let _ = host::save_settings(&settings_file, app.settings());
+    }
     if with_platform {
         panel::set_backlight(false);
         display.sleep();

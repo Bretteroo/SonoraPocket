@@ -8,6 +8,9 @@
 #   Y2_RELEASE_KEY   the Ed25519 private key that signs the manifest
 #                    (default ~/.config/sonora-y2/release-key.pem). Its public
 #                    half must be the one in update/release-key.pub.
+#   Y2LINUX_RELEASE  Y2Linux's first-install release (folder or zip). When
+#                    set, dist/ also gets the package owners flash to go from
+#                    a stock player to Sonora (scripts/make-firmware.py).
 #
 # Needs: cargo with the armv7-unknown-linux-gnueabihf target, python3 with pip,
 # curl, openssl 3, tar, unzip, sha256sum, xxd. Run scripts/fetch-sonora.sh first.
@@ -103,4 +106,8 @@ cat > "$dist/manifest.json" <<JSON
 }
 JSON
 rm -rf "$work"
+if [ -n "${Y2LINUX_RELEASE:-}" ] && [ -z "${DEV_BUILD:-}" ]; then
+    echo "== the package for a stock player"
+    python3 "$here/make-firmware.py" "$Y2LINUX_RELEASE"
+fi
 ls -l "$dist"

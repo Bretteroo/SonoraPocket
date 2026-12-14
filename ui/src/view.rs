@@ -57,6 +57,8 @@ impl App {
 
         match self.top() {
             Screen::Now => self.draw_now(list, fonts, style),
+            Screen::Clock => self.draw_clock(list, fonts, style),
+            Screen::Slider(slider) => slider.draw(list, fonts, style, STATUS_H, crate::list::HEADING_H, W, H),
             Screen::Entry(entry) => entry.draw(list, fonts, style, W, H),
             Screen::List(screen) => {
                 let id = |art: &str| App::art_id(&art_path(art, THUMB_ART));
@@ -104,7 +106,11 @@ impl App {
         fonts.draw(list, &name, x + 19.0, STATUS_BASELINE, text);
         // With Debug on, the frames drawn in the last second, in the middle.
         if self.settings.debug {
-            let fps = format!("{:.0} fps", self.fps);
+            // And with a style in motion, how long its last frame took.
+            let fps = match self.motion_period() {
+                Some(period) => format!("{:.0} fps \u{b7} {period:.2} s", self.fps),
+                None => format!("{:.0} fps", self.fps),
+            };
             let w = fonts.width(&fps, text);
             fonts.draw(list, &fps, ((W - w) / 2.0).round(), STATUS_BASELINE, TextStyle { color: style.accent, ..text });
         }
@@ -133,6 +139,67 @@ impl App {
                 let color = if n < lit { ink } else { style.ink.alpha(0.24) };
                 list.fill(Rect::new(x + 4.0 * n as f32, foot - tall, 3.0, tall), 0.5, color);
             }
+        }
+    }
+
+    /// The clock (CR300's ClockFace): the time large and thin, its half of
+    /// the day small beside it, the day under it, and a ring of sixty dots
+    /// that fills a dot a second.
+    fn draw_clock(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
+        let (time, half, date) = self.clock_face();
+        let (armed, snoozed) = self.clock_marks();
+        let (cx, cy) = (W / 2.0, STATUS_H + (H - STATUS_H) / 2.0);
+        let (rx, ry) = (204.0, 138.0);
+        let second = self.local_now().rem_euclid(60) as usize;
+        for i in 0..60 {
+            let a = ((i as f32) * 6.0 - 90.0).to_radians();
+            let r = if i % 5 == 0 { 2.2 } else { 1.3 };
+            let (x, y) = (cx + rx * a.cos(), cy + ry * a.sin());
+            if i == second {
+                list.disc(x, y, r + 3.0, style.accent.alpha(0.25));
+            }
+            list.disc(x, y, r, if i <= second { style.accent } else { style.ink.alpha(0.14) });
+        }
+        let big = TextStyle { size: 96.0, weight: 140, color: style.ink };
+        let small = TextStyle { size: 19.0, weight: 300, color: style.ink.alpha(style.dim) };
+        let width = fonts.width(&time, big) + if half.is_empty() { 0.0 } else { 7.0 + fonts.width(&half, small) };
+        let x = cx - width / 2.0;
+        let baseline = cy + 22.0;
+        fonts.draw(list, &time, x, baseline, big);
+        if !half.is_empty() {
+            let after = x + fonts.width(&time, big) + 7.0;
+            fonts.draw(list, &half, after, baseline, small);
+        }
+        let line = TextStyle { size: 15.0, weight: 350, color: style.ink.alpha(style.dim) };
+        // A bell when an alarm is set, "Zz" while one is put off, before
+        // the day.
+        let zz = TextStyle { size: 13.0, weight: 600, color: style.accent };
+        let mut lead = 0.0;
+        if armed {
+            lead += 16.0;
+        }
+        if snoozed {
+            lead += fonts.width("Zz", zz) + 6.0;
+        }
+        let date_w = fonts.width(&date, line);
+        let mut x = cx - (lead + date_w) / 2.0;
+        let date_base = baseline + 34.0;
+        if armed {
+            list.fill(Rect::new(x + 1.0, date_base - 12.0, 10.0, 10.0), 5.0, style.accent);
+            list.fill(Rect::new(x - 1.0, date_base - 5.0, 14.0, 3.0), 1.5, style.accent);
+            list.disc(x + 6.0, date_base - 0.5, 1.8, style.accent);
+            x += 16.0;
+        }
+        if snoozed {
+            x += fonts.draw(list, "Zz", x, date_base, zz) + 6.0;
+        }
+        fonts.draw(list, &date, x, date_base, line);
+        if self.controlled().is_some_and(|z| z.transport.alarm_running) {
+            let label = self.t(Key::Snooze);
+            let chip = TextStyle { size: 15.0, weight: 500, color: style.ink };
+            let w = fonts.width(label, chip) + 40.0;
+            list.fill(Rect::new(cx - w / 2.0, baseline + 50.0, w, 32.0), 16.0, style.accent.alpha(0.3));
+            fonts.draw_centered(list, label, cx, baseline + 71.0, chip);
         }
     }
 

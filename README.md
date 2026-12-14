@@ -22,7 +22,7 @@ Not there yet: hidden Wi-Fi networks, the ring home screen, motion for 23 of the
 
 ## Installing
 
-[INSTALL.md](INSTALL.md) goes step by step from a stock Y2 to one that starts Sonora when switched on.
+[INSTALL.md](INSTALL.md) takes a stock Y2 to Sonora in three steps. [docs/DEVELOPING.md](docs/DEVELOPING.md) covers SSH to the player, building, and installing builds by hand.
 
 ## What is here
 

@@ -73,7 +73,7 @@ impl Alsa {
 
 /// Plays sounds on a thread of its own.
 pub struct Audio {
-    tx: Sender<Sound>,
+    tx: Sender<(Sound, f32)>,
 }
 
 impl Audio {
@@ -83,8 +83,9 @@ impl Audio {
         Audio { tx }
     }
 
-    pub fn play(&self, sound: Sound) {
-        let _ = self.tx.send(sound);
+    /// Play a sound scaled by `gain` (1.0 as made).
+    pub fn play(&self, sound: Sound, gain: f32) {
+        let _ = self.tx.send((sound, gain));
     }
 }
 
@@ -123,7 +124,7 @@ fn lease() -> Option<std::fs::File> {
     (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0).then_some(file)
 }
 
-fn run(rx: Receiver<Sound>) {
+fn run(rx: Receiver<(Sound, f32)>) {
     let mut alsa = None;
     let mut cache: Vec<(Sound, Vec<i16>)> = Vec::new();
     let samples = |sound: Sound, cache: &mut Vec<(Sound, Vec<i16>)>| -> Vec<i16> {
@@ -135,7 +136,7 @@ fn run(rx: Receiver<Sound>) {
         s
     };
     // Wait for a first sound before touching anything.
-    while let Ok(first) = rx.recv() {
+    while let Ok((first, first_gain)) = rx.recv() {
         if alsa.is_none() {
             alsa = Alsa::load();
             if alsa.is_none() {
@@ -161,20 +162,20 @@ fn run(rx: Receiver<Sound>) {
         let pin = route();
 
         // What is still to be heard, mixed, one channel.
-        let mut pending: Vec<i32> = samples(first, &mut cache).iter().map(|&s| s as i32).collect();
+        let mut pending: Vec<i32> = samples(first, &mut cache).iter().map(|&s| (s as f32 * first_gain) as i32).collect();
         let mut last = Instant::now();
         let mut frame = vec![0i16; CHUNK * 2];
         loop {
             // Take what has come in since, mixed over what is playing.
             loop {
                 match rx.recv_timeout(Duration::ZERO) {
-                    Ok(sound) => {
+                    Ok((sound, gain)) => {
                         let add = samples(sound, &mut cache);
                         if pending.len() < add.len() {
                             pending.resize(add.len(), 0);
                         }
                         for (p, a) in pending.iter_mut().zip(add) {
-                            *p += a as i32;
+                            *p += (a as f32 * gain) as i32;
                         }
                         last = Instant::now();
                     }

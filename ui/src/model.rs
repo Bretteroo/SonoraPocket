@@ -23,6 +23,58 @@ pub struct Household {
     pub id: String,
     pub generation: String,
     pub zone_uuids: Vec<String>,
+    /// Each speaker on its own, a pair's two halves apart.
+    pub players: Vec<Player>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Player {
+    #[serde(deserialize_with = "or_default")]
+    pub uuid: String,
+    #[serde(deserialize_with = "or_default")]
+    pub name: String,
+    /// A pair's half: "L" or "R"; empty for a speaker alone.
+    #[serde(deserialize_with = "or_default")]
+    pub role: String,
+    #[serde(deserialize_with = "or_default")]
+    pub model: String,
+    #[serde(deserialize_with = "or_default")]
+    pub serial: String,
+    #[serde(deserialize_with = "or_default")]
+    pub display_version: String,
+    #[serde(deserialize_with = "or_default")]
+    pub software_version: String,
+    #[serde(deserialize_with = "or_default")]
+    pub hardware_version: String,
+    #[serde(deserialize_with = "or_default")]
+    pub host: String,
+    #[serde(deserialize_with = "or_default")]
+    pub online: bool,
+}
+
+impl Player {
+    /// Its name, with its half of a pair (Sonora's playerLabel).
+    pub fn label(&self) -> String {
+        if self.role.is_empty() { self.name.clone() } else { format!("{} ({})", self.name, self.role) }
+    }
+
+    /// Its software: the release, and the build if it differs (Sonora's
+    /// versionLabel).
+    pub fn version(&self) -> String {
+        version_label(&self.display_version, &self.software_version)
+    }
+}
+
+pub fn version_label(release: &str, build: &str) -> String {
+    let (r, b) = (release.trim(), build.trim());
+    if !r.is_empty() && !b.is_empty() && r != b {
+        format!("{r} ({b})")
+    } else if r.is_empty() {
+        b.to_owned()
+    } else {
+        r.to_owned()
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -53,6 +105,32 @@ pub struct Zone {
     pub group_volume: i32,
     pub group_muted: bool,
     pub transport: Transport,
+    #[serde(deserialize_with = "or_default")]
+    pub bass: i32,
+    #[serde(deserialize_with = "or_default")]
+    pub treble: i32,
+    #[serde(deserialize_with = "or_default")]
+    pub balance: i32,
+    #[serde(deserialize_with = "or_default")]
+    pub loudness: bool,
+    /// None where the backend does not say; only `false` hides balance.
+    pub has_balance: Option<bool>,
+    #[serde(deserialize_with = "or_default")]
+    pub paired: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub model: String,
+    #[serde(deserialize_with = "or_default")]
+    pub room_icon: String,
+    /// What the speaker declares it can do; empty on S1.
+    #[serde(deserialize_with = "or_default")]
+    pub features: Vec<String>,
+}
+
+impl Zone {
+    /// Whether it can be one half of a stereo pair (Sonora's canStereoPair).
+    pub fn can_stereo_pair(&self) -> bool {
+        self.features.is_empty() || self.features.iter().any(|f| f == "STEREO_PAIR")
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -75,6 +153,7 @@ pub struct Transport {
     pub track_number: u32,
     pub queue_length: u32,
     pub media_uri: String,
+    #[serde(deserialize_with = "text")]
     pub play_mode: String,
     pub crossfade: bool,
     pub can_pause: bool,
@@ -93,6 +172,8 @@ pub struct Transport {
     pub can_stop: Option<bool>,
     pub can_skip: Option<bool>,
     pub is_external_session: bool,
+    pub alarm_running: bool,
+    pub snooze_running: bool,
 }
 
 impl Transport {
@@ -198,6 +279,9 @@ pub struct Item {
     pub browse_id: String,
     pub service_id: Option<i64>,
     pub origin: String,
+    /// A collection with no address of its own, played by these songs.
+    #[serde(skip)]
+    pub songs: Vec<Item>,
 }
 
 impl Item {
@@ -240,6 +324,24 @@ pub struct Page {
     pub items: Vec<Item>,
 }
 
+/// A service search's answer: what it can be searched by and, with words,
+/// what each category found.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Found {
+    pub available: Vec<Category>,
+    pub categories: Vec<Category>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Category {
+    pub id: String,
+    pub title: String,
+    pub custom: bool,
+    pub items: Vec<Item>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Service {
@@ -271,6 +373,39 @@ pub struct Alarm {
     pub room_uuid: String,
     #[serde(rename = "room")]
     pub room: String,
+    #[serde(deserialize_with = "text")]
+    pub duration: String,
+    #[serde(rename = "ProgramURI")]
+    pub program_uri: String,
+    #[serde(rename = "ProgramMetaData")]
+    pub program_metadata: String,
+    pub play_mode: String,
+    #[serde(deserialize_with = "text")]
+    pub volume: String,
+    #[serde(deserialize_with = "text")]
+    pub include_linked_zones: String,
+    #[serde(rename = "program_title")]
+    pub program_title: String,
+    #[serde(rename = "scene")]
+    pub scene: String,
+    #[serde(rename = "scene_name")]
+    pub scene_name: String,
+}
+
+/// A field read as text whether it comes as a string, a number or a flag.
+/// A field that may come as null, which then reads as its default: a
+/// snapshot sent before every room's settings are read has nulls in it.
+fn or_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(de: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(de)?.unwrap_or_default())
+}
+
+fn text<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(de)? {
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Bool(b) => if b { "1".into() } else { "0".into() },
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    })
 }
 
 impl Alarm {
@@ -296,6 +431,13 @@ pub enum Request {
     /// A command. `body` is JSON, or empty for none.
     Post { path: String, body: String },
     Delete { path: String },
+    /// A whole definition put in place of the old (an alarm).
+    Put { path: String, body: String },
+    /// A command whose answer is wanted, as `Event::Reply` with `token`
+    /// (a scene's report).
+    PostFor { token: u64, path: String, body: String },
+    /// A removal with a body, whose answer is wanted likewise.
+    DeleteFor { token: u64, path: String, body: String },
     /// A read whose JSON answer comes back as `Event::Reply` with `token`.
     Get { token: u64, path: String },
     /// A picture, wanted no larger than `size` pixels a side. `path` is a

@@ -21,6 +21,7 @@
 //!   --keys LIST       with --snapshot: press these first, comma separated:
 //!                     d u (wheel) s m (select, held) b h (back, held)
 //!                     p n r (play/pause, next, previous) + - (volume)
+//!                     =Title (turn to the first row of that title)
 //!   --settle SECONDS  with --snapshot: how long to wait for the backend
 //!                     after each key (default 1.5)
 
@@ -74,6 +75,9 @@ impl Host {
             match (&self.client, request) {
                 (Some(_), Request::Post { path, body }) if self.read_only => eprintln!("not sent: POST {path} {body}"),
                 (Some(_), Request::Delete { path }) if self.read_only => eprintln!("not sent: DELETE {path}"),
+                (Some(_), Request::Put { path, body }) if self.read_only => eprintln!("not sent: PUT {path} {body}"),
+                (Some(_), Request::PostFor { path, body, .. }) if self.read_only => eprintln!("not sent: POST {path} {body}"),
+                (Some(_), Request::DeleteFor { path, body, .. }) if self.read_only => eprintln!("not sent: DELETE {path} {body}"),
                 (Some(client), request) => client.send(request),
                 // The made-up household answers reads and ignores the rest.
                 (None, Request::Get { token, path }) => {
@@ -194,12 +198,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         wait(&mut host, settle * 2.0);
         for letter in value("--keys").map(|k| k.split(',').collect::<Vec<_>>()).unwrap_or_default() {
+            if let Some(title) = letter.trim().strip_prefix('=') {
+                if !host.app.focus_named(title) {
+                    return Err(format!("no row titled {title:?} (rows: {:?})", host.app.row_titles()).into());
+                }
+                wait(&mut host, settle);
+                continue;
+            }
             let input = key_for(letter.trim()).ok_or_else(|| format!("unknown key {letter:?}"))?;
             host.app.input(input);
             wait(&mut host, settle);
         }
         if !backend.is_some() {
+            // A fixed moment, so the made-up household's frames are the
+            // same each time: 21:41:30 on a Sunday.
             host.app.set_time(21, 41);
+            host.app.set_clock(1_797_198_090);
         }
         host.app.tick(0.0);
         return snapshot(&host.app, path);

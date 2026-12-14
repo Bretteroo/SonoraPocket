@@ -11,7 +11,12 @@ pub fn state() -> State {
 
 pub const STATE: &str = r#"{
   "households": [{"id": "Sonos_SAMPLE", "generation": "S2",
-    "zone_uuids": ["RINCON_SAMPLE01", "RINCON_SAMPLE02", "RINCON_SAMPLE03", "RINCON_SAMPLE04", "RINCON_SAMPLE05", "RINCON_SAMPLE06", "RINCON_SAMPLE07", "RINCON_SAMPLE08"]}],
+    "zone_uuids": ["RINCON_SAMPLE01", "RINCON_SAMPLE02", "RINCON_SAMPLE03", "RINCON_SAMPLE04", "RINCON_SAMPLE05", "RINCON_SAMPLE06", "RINCON_SAMPLE07", "RINCON_SAMPLE08"],
+    "players": [
+      {"uuid": "RINCON_SAMPLE05", "name": "Study", "role": "", "model": "Five", "display_version": "16.4", "software_version": "86.1-61010", "online": true, "serial": "00-0E-58-00-00-05:A", "host": "192.0.2.15"},
+      {"uuid": "RINCON_SAMPLE06", "name": "Studio", "role": "L", "model": "Era 100", "display_version": "16.5", "software_version": "86.2-62030", "online": true, "host": "192.0.2.16"},
+      {"uuid": "RINCON_SAMPLE09", "name": "Studio", "role": "R", "model": "Era 100", "display_version": "16.5", "software_version": "86.2-62030", "online": true, "host": "192.0.2.19"}
+    ]}],
   "groups": [
     {"id": "g1", "household": "Sonos_SAMPLE", "coordinator": "RINCON_SAMPLE01", "members": ["RINCON_SAMPLE01"], "name": "Hall"},
     {"id": "g2", "household": "Sonos_SAMPLE", "coordinator": "RINCON_SAMPLE02", "members": ["RINCON_SAMPLE02", "RINCON_SAMPLE03"], "name": "Gym + 1"},
@@ -41,6 +46,7 @@ pub const STATE: &str = r#"{
        "rel_time": "0:02:03", "track_duration": "0:05:10", "track_number": 1, "queue_length": 3, "media_uri": "x-rincon-queue:RINCON_SAMPLE04#0",
        "play_mode": "REPEAT_ALL", "can_pause": true, "can_seek": true, "can_next": true, "can_previous": true, "can_shuffle": true, "can_repeat": true, "can_crossfade": true}},
     {"uuid": "RINCON_SAMPLE05", "name": "Study", "host": "192.0.2.15", "online": true, "volume": 23, "is_coordinator": true,
+     "bass": 2, "treble": -1, "balance": 0, "loudness": true, "model": "Five", "room_icon": "x-rincon-roomicon:office",
      "group_members": ["RINCON_SAMPLE05"], "group_volume": 23,
      "transport": {"state": "PLAYING", "is_playing": true, "source": "service_track", "title": "Window Seat", "artist": "The Low Tides", "album": "Glass Harbor",
        "rel_time": "0:01:47", "position_age": 0.0, "track_duration": "0:03:58", "track_number": 3, "queue_length": 11, "media_uri": "x-rincon-queue:RINCON_SAMPLE05#0",
@@ -83,6 +89,16 @@ const ALARMS: &str = r#"{"alarms": [
 ]}"#;
 
 /// What the demo household answers to a read, standing in for a backend.
+const SCENES: &str = r#"{"households": [{"id": "Sonos_sample", "generation": "S2", "rooms": [
+    {"uuid": "RINCON_SAMPLE01", "name": "Kitchen", "soundbar": false, "line_in": false, "online": true},
+    {"uuid": "RINCON_SAMPLE05", "name": "Study", "soundbar": false, "line_in": true, "online": true},
+    {"uuid": "RINCON_SAMPLE07", "name": "Den", "soundbar": true, "line_in": false, "online": true}]}], "now": 0,
+  "active": {"sc2": {"at": 100, "started": 100}},
+  "scenes": [
+    {"id": "sc1", "name": "Morning", "groups": [{"household": "Sonos_sample", "keep_levels": true, "rooms": [{"uuid": "RINCON_SAMPLE01", "name": "Kitchen", "volume": 20}], "play": {"kind": "item", "uri": "x-sonosapi-stream:sample01", "title": "Harbor FM", "service": "Sonos Radio"}, "sleep": 30}]},
+    {"id": "sc2", "name": "Evening", "groups": [{"rooms": [{"name": "Den"}, {"name": "Studio"}], "play": null}, {"rooms": [{"name": "Kitchen"}], "play": {"kind": "silence"}}]}
+  ]}"#;
+
 pub fn reply(path: &str) -> Result<String, String> {
     let body = if path.starts_with("/api/queue/") {
         QUEUE
@@ -90,10 +106,40 @@ pub fn reply(path: &str) -> Result<String, String> {
         FAVORITES
     } else if path.starts_with("/api/alarms") {
         ALARMS
+    } else if path.ends_with("/software-update") {
+        r#"{"pending": true, "version": "86.2-62030", "display": "16.5", "players": ["Study"], "targets": [{"uuid": "RINCON_SAMPLE05", "name": "Study", "version": "86.2-62030", "display": "16.5"}], "updating": []}"#
+    } else if path.starts_with("/api/zones/") && path.ends_with("/settings") {
+        r#"{"status_light": true, "line_in_level": 4, "line_in_name": "Turntable", "eq": {"NightMode": 0, "SubGain": 2}}"#
+    } else if path.starts_with("/api/playlists?") {
+        r#"{"items": [{"id": "SQ:1", "title": "Dinner Party", "kind": "playlist", "uri": "file:///jffs/settings/savedqueues.rsq#1", "is_container": true},
+            {"id": "SQ:2", "title": "Road Trip", "kind": "playlist", "uri": "file:///jffs/settings/savedqueues.rsq#2", "is_container": true}], "total": 2}"#
+    } else if path == "/api/scenes" {
+        SCENES
     } else if path.starts_with("/api/browse?object_id=A%3AALBUM&") {
         ALBUMS
     } else if path.starts_with("/api/browse?object_id=A%3AALBUM%2F") {
         QUEUE
+    } else if path.starts_with("/api/browse?object_id=A%3AALBUM%3A") {
+        ALBUMS
+    } else if path.starts_with("/api/services/254/search?") && path.ends_with("&term=") {
+        r#"{"available": [{"id": "stations", "title": "Stations"}, {"id": "shows", "title": "Shows"}], "categories": []}"#
+    } else if path.starts_with("/api/services/254/search?") {
+        r#"{"available": [{"id": "stations", "title": "Stations"}], "categories": [{"id": "stations", "title": "Stations", "items": [
+            {"id": "s1", "title": "Harbor FM", "uri": "x-sonosapi-stream:s1?sid=254", "item_type": "stream"},
+            {"id": "s2", "title": "Lighthouse Talk", "uri": "x-sonosapi-stream:s2?sid=254", "item_type": "stream"}]}]}"#
+    } else if path.starts_with("/api/time?") {
+        r#"{"index": 4, "auto_dst": true, "local": "2026-12-13 21:41:30", "server": "", "server_fixed": false, "time_format": "12H", "date_format": "MDY",
+            "zones": [{"index": 3, "offset": -540, "dst": true}, {"index": 4, "offset": -480, "dst": true}, {"index": 5, "offset": -420, "dst": false}]}"#
+    } else if path.starts_with("/api/library?") {
+        r#"{"shares": [{"id": "S1", "path": "//nas.example/music", "title": "music"}], "pending_shares": [], "indexing": false, "index_error": "", "album_artist_option": "ITUNES", "daily_refresh": "02:00:00"}"#
+    } else if path == "/api/services" {
+        r#"{"households": [{"household": "Sonos_SAMPLE", "generation": "S2",
+          "in_use": [{"id": 254, "name": "Harbor Radio", "auth": "Anonymous", "account_id": null, "nickname": "", "sonora_linked": false, "on_system": true},
+                     {"id": 9, "name": "Tidewater Music", "auth": "AppLink", "account_id": "3", "nickname": "Pat", "sonora_linked": true, "on_system": true}],
+          "available": [{"id": 254, "name": "Harbor Radio", "auth": "Anonymous"},
+                        {"id": 9, "name": "Tidewater Music", "auth": "AppLink"},
+                        {"id": 33, "name": "Cove Podcasts", "auth": "DeviceLink"},
+                        {"id": 41, "name": "Reef Sounds", "auth": "AppLink", "pairable": false}]}]}"#
     } else if path.starts_with("/api/services?") {
         r#"{"households": [{"in_use": [{"id": 254, "name": "Example Radio"}]}]}"#
     } else {

@@ -33,7 +33,25 @@ pub enum Outcome {
     Leave,
 }
 
+/// What the typed text is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    WifiPassword,
+    QueueName,
+    Search,
+    /// A room's name, or its line-in's.
+    RoomName,
+    LineInName,
+    /// A share's path, its user name, and its password, one after another.
+    SharePath,
+    ShareUser,
+    SharePass,
+    /// The name of the scene being edited.
+    SceneName,
+}
+
 pub struct EntryScreen {
+    pub purpose: Purpose,
     pub title: String,
     pub label: String,
     pub text: String,
@@ -56,7 +74,7 @@ impl EntryScreen {
             cells.extend(set.chars().map(Cell::Char));
         }
         // Start on the first letter, with Done and Delete one turn back.
-        EntryScreen { title, label, text: String::new(), limit, cells, groups, focus: 2, position: 2.0, done_word: done_word.to_owned(), delete_word: delete_word.to_owned() }
+        EntryScreen { purpose: Purpose::WifiPassword, title, label, text: String::new(), limit, cells, groups, focus: 2, position: 2.0, done_word: done_word.to_owned(), delete_word: delete_word.to_owned() }
     }
 
     pub fn focused(&self) -> &Cell {
@@ -133,7 +151,15 @@ impl EntryScreen {
         list.stroke(field, 6.0, 1.0, style.ink.alpha(0.22));
         let typed = TextStyle { size: 20.0, weight: 400, color: style.ink };
         // Show the end of a text too long for the field.
+        // A share's password is not shown as it is typed: a dot a letter,
+        // the last one excepted.
+        let masked: String;
         let mut shown = self.text.as_str();
+        if self.purpose == Purpose::SharePass {
+            let n = self.text.chars().count();
+            masked = self.text.chars().enumerate().map(|(i, c)| if i + 1 < n { '\u{2022}' } else { c }).collect();
+            shown = masked.as_str();
+        }
         while fonts.width(shown, typed) > field.w - 28.0 {
             let mut chars = shown.chars();
             chars.next();

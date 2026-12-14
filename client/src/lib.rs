@@ -129,8 +129,8 @@ impl Client {
 
     pub fn send(&self, request: Request) {
         let _ = match request {
-            Request::Post { .. } | Request::Delete { .. } => self.commands.send(request),
-            Request::Get { .. } => self.fetches.send(request),
+            Request::Post { .. } | Request::Delete { .. } | Request::Put { .. } => self.commands.send(request),
+            Request::Get { .. } | Request::PostFor { .. } | Request::DeleteFor { .. } => self.fetches.send(request),
             Request::Art { .. } => self.arts.send(request),
             Request::Lyrics { token, song } => {
                 let _ = self.lyrics.send((token, song));
@@ -203,6 +203,7 @@ fn run_commands(base: &str, queue: Receiver<Request>, out: Out) {
                 }
             }
             Request::Delete { path } => agent.delete(&format!("{base}{path}")).call(),
+            Request::Put { path, body } => agent.put(&format!("{base}{path}")).set("Content-Type", "application/json").send_string(&body),
             _ => continue,
         };
         if let Err(error) = result {
@@ -219,6 +220,21 @@ fn run_fetch(base: &str, request: Request, out: &Out) {
                 .call()
                 .map_err(reason)
                 .and_then(|response| response.into_string().map_err(|e| e.to_string()));
+            out.send(Event::Reply { token, result });
+        }
+        Request::DeleteFor { token, path, body } => {
+            let result = agent(COMMAND_TIMEOUT)
+                .delete(&format!("{base}{path}"))
+                .set("Content-Type", "application/json")
+                .send_string(&body)
+                .map_err(reason)
+                .and_then(|response| response.into_string().map_err(|e| e.to_string()));
+            out.send(Event::Reply { token, result });
+        }
+        Request::PostFor { token, path, body } => {
+            let request = agent(COMMAND_TIMEOUT).post(&format!("{base}{path}"));
+            let sent = if body.is_empty() { request.call() } else { request.set("Content-Type", "application/json").send_string(&body) };
+            let result = sent.map_err(reason).and_then(|response| response.into_string().map_err(|e| e.to_string()));
             out.send(Event::Reply { token, result });
         }
         _ => {}
@@ -334,7 +350,15 @@ pub fn parse_message(text: &str) -> Option<Event> {
     let text_of = |value: &serde_json::Value, key: &str| value.get(key).and_then(|v| v.as_str()).unwrap_or("").to_owned();
     match kind.as_str() {
         "snapshot" => {
-            let state: State = serde_json::from_value(value.get_mut("data")?.take()).ok()?;
+            let state: State = match serde_json::from_value(value.get_mut("data")?.take()) {
+                Ok(state) => state,
+                Err(e) => {
+                    // A snapshot that does not parse leaves the app without
+                    // its households; say why.
+                    eprintln!("snapshot not read: {e}");
+                    return None;
+                }
+            };
             Some(Event::Snapshot(Box::new(state)))
         }
         "zone" => {

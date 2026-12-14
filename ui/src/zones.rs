@@ -12,6 +12,16 @@ pub fn offset_label(minutes: i32) -> String {
     format!("(GMT{}{:02}:{:02})", if minutes < 0 { '-' } else { '+' }, minutes.abs() / 60, minutes.abs() % 60)
 }
 
+/// A speaker's own zone entry named (Sonora's zoneLabel): by the table's
+/// name only where the entry at that index agrees with it, else by its
+/// offset alone.
+pub fn entry_label(index: usize, offset: i32, dst: bool) -> String {
+    match ZONES.get(index) {
+        Some((name, minutes, rule)) if *minutes == offset && *rule == dst => format!("{} {name}", offset_label(offset)),
+        _ => offset_label(offset),
+    }
+}
+
 /// "(GMT-08:00) Pacific Time (US & Canada); Tijuana".
 pub fn label(index: usize) -> String {
     let (name, minutes, _) = ZONES[index % ZONES.len()];

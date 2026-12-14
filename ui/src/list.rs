@@ -37,6 +37,125 @@ pub enum Kind {
     StyleGroup(u8),
     /// The words of what plays.
     Lyrics,
+    /// Sonora's scenes, what can be done with one, and the question
+    /// before one is deleted.
+    /// The rooms whose settings can be opened: every room, or those of
+    /// the group in hand.
+    RoomList(bool),
+    /// One room's settings, its sound, and the pages they open.
+    RoomSetup(String),
+    RoomEq(String),
+    RoomChoice(String, RoomField),
+    RoomNames(String),
+    RoomIcons(String),
+    RoomPair(String),
+    RoomPairAsk(String, String),
+    RoomSeparateAsk(String),
+    RoomResetAsk(String),
+    /// The question before a speaker update: a system's every speaker, or
+    /// one (household, player uuid).
+    SpeakerUpdateAsk(String, String),
+    /// Manage Music Sources: the systems to choose from, then a system's
+    /// services (by household id), and what can be done with one (by
+    /// service id and account).
+    SourceSystems,
+    /// How a library folder's songs are ordered, a choice.
+    FolderSorts,
+    /// Saving the queue: under a new name or over a playlist; the
+    /// playlists; the question before one is saved over (its id, title).
+    SaveQueueHow,
+    SaveQueueOver,
+    SaveQueueAsk(String, String),
+    /// The scene editor, and its pages for a group (by its place): the
+    /// system, the rooms, their tone (a room's by its id), the music and
+    /// where it comes from, shuffle and repeat, start delay, play duration.
+    SceneEdit,
+    SceneSystem(usize),
+    SceneRooms(usize),
+    SceneTones(usize),
+    SceneTone(usize, String),
+    SceneMusicKind(usize),
+    SceneMusic(usize),
+    SceneSource(usize),
+    SceneMode(usize),
+    SceneDelay(usize),
+    SceneSleep(usize),
+    /// How long the screen stays lit, a choice.
+    DisplaySleepChoices,
+    /// Which of the controller's sounds are made, and how loud.
+    SoundsPage,
+    /// What every service found for these words.
+    SearchAll(String),
+    /// The controller's own settings, the advanced ones, and the question
+    /// before it turns off (false) or restarts (true).
+    Controller,
+    ControllerAdvanced,
+    PowerAsk(bool),
+    /// What the app is, and what one speaker says of itself (its uuid).
+    AboutApp,
+    AboutPlayer(String),
+    /// A system's date and time (by household id), and its choices: the
+    /// zone, the formats, and a date or time set by hand (year, month).
+    TimeSystems,
+    SysTime(String),
+    SysZones(String),
+    SysDateFormat(String),
+    SysTimeFormat(String),
+    SysHour(String),
+    SysMinute(String, u32),
+    SysYear(String),
+    SysMonth(String, i64),
+    SysDay(String, i64, u32),
+    /// A system's music library: its settings, its shares, and the
+    /// questions and choices they open (by household id).
+    Library(String),
+    Shares(String),
+    ShareHow(String),
+    ShareAdded(String),
+    ShareRemoveAsk(String, String),
+    ScanAsk(String),
+    IndexTimes(String),
+    Compilations(String),
+    Sources(String),
+    ServicesMenu(String),
+    MyServices(String),
+    AvailableServices(String),
+    ServiceMenu(String, i64, String),
+    ServiceRemove(String, i64, String),
+    /// Adding a service, or signing one in again (household, service,
+    /// account, again).
+    ServiceLink(String, i64, String, bool),
+    /// The clock, the sleep timer and the alarms, in one place.
+    AlarmsTimers,
+    Scenes,
+    SceneMenu(String),
+    SceneDelete(String),
+    /// Info & Options for an item, or for what plays when it has none.
+    Info,
+    /// The prose behind a service's text row (About this Book).
+    InfoText { sid: i64, item: String, kind: String },
+    /// The Sonos playlists, to add the item in Info & Options to one.
+    PlaylistPick,
+    /// An alarm being made or changed, and its pages.
+    AlarmEdit,
+    AlarmAdvanced,
+    AlarmRoom,
+    AlarmFrequency,
+    AlarmHour,
+    AlarmMinute,
+    AlarmLength,
+    AlarmMusic,
+    AlarmUseMusic,
+    AlarmDelete,
+    AlarmLeave,
+    /// What to search a source by; `None` is the music library.
+    SearchBy(Option<i64>),
+    /// What a search found.
+    SearchResults { sid: Option<i64>, category: String, term: String },
+    /// Asks before the queue is emptied.
+    ConfirmClear,
+    /// Asks before the last room is unticked, which stops the music.
+    ConfirmStop,
     Languages,
     TimeZones,
     Sleep,
@@ -61,9 +180,94 @@ impl Kind {
     pub fn fetched(&self) -> bool {
         matches!(
             self,
-            Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Services | Kind::Service { .. } | Kind::Alarms
-        )
+            Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Services | Kind::Service { .. } | Kind::Alarms | Kind::SearchResults { .. } | Kind::PlaylistPick | Kind::Scenes | Kind::MyServices(_) | Kind::AvailableServices(_)
+        ) || matches!(self, Kind::SearchBy(Some(_)))
     }
+}
+
+/// A room setting chosen from a list of values.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RoomField {
+    AutoplayRoom,
+    SpeechLevel,
+    /// One of the speakers' own levels or choices, by the speakers' name.
+    Eq(&'static str),
+}
+
+/// A change to the scene being edited; a group by its place, a room by
+/// its id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SceneChange {
+    Name,
+    System(usize, String),
+    ToggleRoom(usize, String),
+    KeepLevels(usize),
+    /// "keep", "favorite", "playlist", "tv", "line_in" or "silence".
+    PlayKind(usize, String),
+    /// The music chosen, by its place in the list offered.
+    PlayItem(usize, usize),
+    Source(usize, String),
+    /// A play mode, or empty to leave it as it is.
+    Mode(usize, String),
+    /// Minutes, or 0 for none.
+    Delay(usize, i64),
+    Sleep(usize, i64),
+    Loudness(usize, String),
+    NightMode(usize, String),
+    Speech(usize, String),
+    RemoveGroup(usize),
+    AddGroup,
+    PauseOthers,
+}
+
+/// A number set on a slider, and where it goes once kept.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Slide {
+    /// The controller's sounds, 1 to 10.
+    SoundVolume,
+    /// The screen, 1 to 10.
+    Brightness,
+    /// A room's bass, treble or balance (the backend's field).
+    Tone(String, &'static str),
+    /// A number among a room's settings (line_in_level, autoplay_volume).
+    Setting(String, &'static str),
+    /// One of a room's EQ levels, by the speakers' name.
+    Eq(String, &'static str),
+    /// The alarm being edited.
+    AlarmVolume,
+    /// A room's volume, bass or treble in the scene being edited.
+    SceneLevel(usize, String, &'static str),
+}
+
+/// A row of Info & Options.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InfoAct {
+    AddFavorite,
+    RemoveFavorite(String),
+    AddMyStation,
+    RemoveMyStation(String),
+    StartRadio,
+    /// A service's own favorite row: add or remove, and its label.
+    ServiceFavorite(bool, String),
+    /// A service's own action: its URL, and what to say after.
+    Link { url: String, success: String, failure: String },
+}
+
+/// One change to the alarm being edited.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AlarmChange {
+    Enabled,
+    Linked,
+    Shuffle,
+    Room(String),
+    /// On the frequency page's copy.
+    Day(u8),
+    Once,
+    Hour(u32),
+    Minute(u32),
+    Volume(i32),
+    /// None is no limit.
+    Length(Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,8 +285,28 @@ pub enum Action {
     LyricsAgree,
     /// Take the song to a moment, in seconds.
     SeekTo(f32),
-    /// Step the controller's sounds to their next choice.
-    Sounds,
+    /// Make these of the controller's sounds ("on", "keyboard", "off").
+    SetSounds(String),
+    /// Show the library's Contributing Artists, or not.
+    ToggleContributing,
+    /// Order a library folder's songs so ("songName", "songNumber", "fileName").
+    FolderSort(String),
+    /// Type a new name for the queue saved as a playlist.
+    SaveQueueNew,
+    /// Save the queue over this playlist (its id, its title).
+    SaveQueueOver(String, String),
+    /// Open the scene editor on a scene (by id), or on a new one.
+    SceneOpen(Option<String>),
+    /// Change the scene being edited.
+    SceneForm(SceneChange),
+    /// Try the scene being edited, end the try, save it.
+    SceneTry,
+    SceneEndTry,
+    SceneSave,
+    /// Set a number with the wheel on a slider of its own.
+    Slide(Slide),
+    /// Put the screen to sleep after this many seconds.
+    DisplaySleepSet(u32),
     /// Go back without doing anything.
     Cancel,
     /// Take control of the group this room leads.
@@ -94,6 +318,65 @@ pub enum Action {
     Jump(u32),
     RemoveTrack(u32),
     ClearQueue,
+    /// Every room of the household into this group.
+    PartyMode,
+    /// The whole album or playlist the page shows: its ways to play.
+    Whole,
+    /// Move queue row n to before row m.
+    MoveTrack(u32, u32),
+    /// Set a scene, end one that is on (by its key), or delete one.
+    SceneApply(String),
+    /// Change a room's settings (`settings`) or its tone (`tone`), with
+    /// this body; `back` closes the page it was chosen from.
+    RoomPatch { uuid: String, verb: &'static str, body: String, back: bool },
+    /// Type a new name for the room, or for its line-in.
+    RoomType(String, bool),
+    PairRooms(String, String),
+    SeparateRooms(String),
+    /// Start a speaker update: a system's, or one speaker's.
+    StartSpeakerUpdate(String, String),
+    /// Ask the service for a sign-in link, or remove an account (from
+    /// Sonora, from the system).
+    StartLink,
+    /// Type words to search every service with.
+    SearchAllServices,
+    /// Change a system's time settings with this body (its fields after
+    /// the zone), then close this many pages.
+    TimePatch { household: String, body: String, back: u8 },
+    /// Change the music library's settings with this body (its fields
+    /// after the zone); `back` closes the page it was chosen from.
+    LibraryPatch { household: String, body: String, back: u8 },
+    /// Type the location of a new share.
+    TypeShare(String),
+    RemoveService { household: String, sid: i64, account: String, sonora: bool, sonos: bool },
+    /// Show the clock across the screen.
+    OpenClock,
+    SceneEnd(String),
+    SceneRemove(String),
+    /// Info & Options for this item, or for what plays.
+    OpenInfo(Option<Box<Item>>),
+    InfoDo(InfoAct),
+    /// Add the Info item to this Sonos playlist (id, title).
+    AddToPlaylist(String, String),
+    /// Open an alarm to change it, or a new one.
+    EditAlarm(Option<String>),
+    AlarmSet(AlarmChange),
+    /// Open the frequency page on a copy of the days.
+    AlarmFrequency,
+    AlarmFrequencyDone,
+    AlarmSave,
+    AlarmDelete,
+    AlarmDiscard,
+    /// The music asked about becomes the alarm's.
+    AlarmUseMusic,
+    /// Type the words to search this source's category for.
+    SearchIn { sid: Option<i64>, category: String, label: String },
+    /// Ask for a name and save the queue as a playlist.
+    SaveQueue,
+    /// Stop the music in the room in hand.
+    StopRoom,
+    /// Stop or pause the alarm sounding in this room.
+    StopAlarm(String),
     ToggleMember(String),
     Shuffle,
     Repeat,
@@ -159,6 +442,12 @@ impl Entry {
         Entry { mark: Mark::Opens, ..Entry::new(title.clone(), Action::Open(kind, title)) }
     }
 
+    /// The same row, doing something else when pressed.
+    pub fn with(mut self, action: Action) -> Entry {
+        self.action = action;
+        self
+    }
+
     pub fn detail(mut self, detail: impl Into<String>) -> Entry {
         self.detail = detail.into();
         self
@@ -210,7 +499,7 @@ pub const HEADING_H: f32 = 34.0;
 
 impl ListScreen {
     pub fn new(id: u64, kind: Kind, title: String) -> ListScreen {
-        let thumbs = matches!(kind, Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Service { .. });
+        let thumbs = matches!(kind, Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Service { .. } | Kind::SearchResults { .. });
         ListScreen {
             id,
             kind,

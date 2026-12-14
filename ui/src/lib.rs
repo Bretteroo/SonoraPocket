@@ -5,6 +5,7 @@
 //! This crate does no I/O. A host (the desktop simulator, or the runner on
 //! the player) feeds it input and time, and draws the list it returns.
 
+pub mod alarm;
 pub mod app;
 pub mod color;
 pub mod draw;
@@ -12,6 +13,7 @@ pub mod drum;
 pub mod entry;
 pub mod gpu;
 pub mod image;
+pub mod info;
 pub mod input;
 pub mod list;
 pub mod lyrics;
@@ -19,6 +21,7 @@ pub mod model;
 pub mod motion;
 pub mod raster;
 pub mod sample;
+pub mod slider;
 pub mod shape;
 pub mod strings;
 pub mod sound;
