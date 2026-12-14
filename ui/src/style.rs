@@ -10,12 +10,13 @@
 
 use crate::color::Color;
 use crate::image::{Image, ImageId};
+use crate::motion::{CoverUse, Motion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picture {
     None,
-    /// Out-of-focus city lights drifting across the screen.
-    CityLights,
+    /// A picture that moves (crate::motion).
+    Moving,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -39,10 +40,10 @@ pub struct Style {
     /// The row the wheel is on, picked out: a fill, and hairlines.
     pub band_fill: Option<Color>,
     pub band_line: Option<Color>,
-    /// The picture that moves, where one has been made for this screen.
+    /// Whether the backdrop moves.
     pub picture: Picture,
-    /// Sonora's name for the moving picture this style has there.
-    pub motion: Option<&'static str>,
+    /// How it moves: Sonora's picture, and what it is drawn with.
+    pub motion: Option<&'static Motion>,
     /// The backdrop behind a list, as a JPEG the size of the screen.
     pub wall: Option<&'static [u8]>,
     /// The backdrop behind anything else.
@@ -175,7 +176,7 @@ mod tests {
     fn every_style_is_whole() {
         assert_eq!(ALL.len(), 48);
         assert_eq!(ALL[BASIC_BLACK].id, "basic-black");
-        assert_eq!(ALL[CITY_LIGHTS].picture, Picture::CityLights);
+        assert_eq!(ALL[CITY_LIGHTS].picture, Picture::Moving);
         for style in &ALL {
             assert_eq!(index_of(style.id).map(|i| ALL[i].name), Some(style.name));
             assert!((0.5..=1.0).contains(&style.dim), "{}", style.id);

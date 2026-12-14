@@ -81,6 +81,7 @@ impl Host {
                     any = true;
                 }
                 (None, Request::Art { id, .. }) => self.app.event(Event::Art { id, image: None }),
+                (None, Request::Lyrics { token, .. }) => self.app.event(Event::Reply { token, result: Ok(sample::lyrics()) }),
                 (None, _) => {}
             }
         }
@@ -309,7 +310,7 @@ impl Sim {
     fn step(&mut self, event_loop: &ActiveEventLoop) {
         self.host.pump();
         let now = Instant::now();
-        let dt = (now - self.last_tick).as_secs_f32().min(0.25);
+        let dt = (now - self.last_tick).as_secs_f32();
         self.last_tick = now;
         self.host.app.set_clock(sonora_client::host::now_utc());
         if self.host.app.tick(dt) {

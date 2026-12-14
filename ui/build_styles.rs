@@ -145,9 +145,55 @@ pub fn build(dir: &Path, out: &Path) {
             Some(still) => (color(still[0].as_str().unwrap()), color(still[1].as_str().unwrap())),
             None => (color(text("ground").unwrap()), color(text("ground").unwrap())),
         };
-        let picture = match text("picture") {
-            Some("city") => "Picture::CityLights",
-            _ => "Picture::None",
+        let picture = if style["motion"].is_object() { "Picture::Moving" } else { "Picture::None" };
+        let motion = match style["motion"].as_object() {
+            Some(m) => {
+                let num = |v: &Value| v.as_f64().unwrap_or(0.0);
+                let colors: Vec<String> = m["colors"].as_array().unwrap().iter().map(|c| format!("0x{:06x}", hex(c.as_str().unwrap()))).collect();
+                let rim = m["rim"].as_array().unwrap();
+                let cover = match m.get("cover").and_then(Value::as_object) {
+                    Some(c) => {
+                        let slots: Vec<String> = c.get("slots").and_then(Value::as_array).map(|a| {
+                            a.iter().map(|s| { let s = s.as_array().unwrap(); format!("({}, {}, {:.3}, {:.3})", num(&s[0]) as usize, num(&s[1]) as usize, num(&s[2]), num(&s[3])) }).collect()
+                        }).unwrap_or_default();
+                        let idle: Vec<String> = c.get("idle").and_then(Value::as_array).map(|a| a.iter().map(|h| format!("0x{:06x}", hex(h.as_str().unwrap()))).collect()).unwrap_or_default();
+                        format!(
+                            "Some(CoverUse {{ slots: &[{}], sharp: {}, reach: {:.3}, own: {}, idle: &[{}] }})",
+                            slots.join(", "),
+                            c.get("sharp").and_then(Value::as_bool).unwrap_or(false),
+                            c.get("reach").map(num).unwrap_or(1.0),
+                            c.get("own").and_then(Value::as_bool).unwrap_or(false),
+                            idle.join(", "),
+                        )
+                    }
+                    None => "None".to_owned(),
+                };
+                let photo = match m.get("image").and_then(Value::as_str) {
+                    Some(name) => {
+                        let file = dir.join(name);
+                        let picture = image::open(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).to_rgb8();
+                        let saved = out.join(format!("motion-{id}.jpg"));
+                        let mut bytes = Vec::new();
+                        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92).encode_image(&picture).unwrap();
+                        fs::write(&saved, bytes).unwrap();
+                        format!("Some(include_bytes!({:?}))", saved.display().to_string())
+                    }
+                    None => "None".to_owned(),
+                };
+                writeln!(
+                    code,
+                    "pub static MOTION_{ident}: Motion = Motion {{ picture: {:?}, peak: {:.4}, rings: {:.3}, colors: [{}], rim: (0x{:06x}, {:.3}), cover: {cover}, photo: {photo} }};",
+                    m["picture"].as_str().unwrap(),
+                    num(&m["peak"]),
+                    num(&m["rings"]),
+                    colors.join(", "),
+                    hex(rim[0].as_str().unwrap()),
+                    num(&rim[1]),
+                )
+                .unwrap();
+                format!("Some(&MOTION_{ident})")
+            }
+            None => "None".to_owned(),
         };
         writeln!(code, "pub const {ident}: usize = {};", rows.lines().count()).unwrap();
         writeln!(
@@ -162,10 +208,7 @@ pub fn build(dir: &Path, out: &Path) {
             style["faint"].as_f64().unwrap_or(0.5),
             tint(&style["band_fill"]),
             tint(&style["band_line"]),
-            match text("picture") {
-                Some(name) => format!("Some({name:?})"),
-                None => "None".to_owned(),
-            },
+            motion,
             pictures.0,
             pictures.1,
         )

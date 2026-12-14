@@ -119,17 +119,20 @@ impl Canvas {
         let Some((left, top, right, bottom)) = self.span(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h) else {
             return;
         };
+        // Read between the picture's points, as the graphics card does.
+        let at = |x: i64, y: i64, c: usize| image.rgba[((y.clamp(0, image.h as i64 - 1) as u32 * image.w + x.clamp(0, image.w as i64 - 1) as u32) * 4) as usize + c] as f32 / 255.0;
         for y in top..bottom {
-            let v = ((y as f32 + 0.5 - rect.y) / rect.h * image.h as f32) as u32;
+            let v = (y as f32 + 0.5 - rect.y) / rect.h * image.h as f32 - 0.5;
+            let (v0, fv) = (v.floor() as i64, v - v.floor());
             for x in left..right {
-                let u = ((x as f32 + 0.5 - rect.x) / rect.w * image.w as f32) as u32;
-                let i = ((v.min(image.h - 1) * image.w + u.min(image.w - 1)) * 4) as usize;
-                let color = Color {
-                    r: image.rgba[i] as f32 / 255.0,
-                    g: image.rgba[i + 1] as f32 / 255.0,
-                    b: image.rgba[i + 2] as f32 / 255.0,
-                    a: alpha,
+                let u = (x as f32 + 0.5 - rect.x) / rect.w * image.w as f32 - 0.5;
+                let (u0, fu) = (u.floor() as i64, u - u.floor());
+                let c = |c: usize| {
+                    let top = at(u0, v0, c) + (at(u0 + 1, v0, c) - at(u0, v0, c)) * fu;
+                    let bottom = at(u0, v0 + 1, c) + (at(u0 + 1, v0 + 1, c) - at(u0, v0 + 1, c)) * fu;
+                    top + (bottom - top) * fv
                 };
+                let color = Color { r: c(0), g: c(1), b: c(2), a: alpha };
                 self.blend(x, y, color, 1.0);
             }
         }

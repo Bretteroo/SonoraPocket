@@ -74,7 +74,21 @@ for (const style of sonora.STYLES) {
     band_fill: rgba(style.band?.fill), band_line: rgba(style.band?.line),
     still: style.still || null, picture: style.motion?.picture || null,
     colors: style.motion?.colors || null, peak: style.motion?.peak ?? null,
-    base: null, art: null, photo: null,
+    base: null, art: null, photo: null, motion: null,
+  }
+  // A style in motion: its picture, the six colors it is drawn in, its
+  // bound of lightness, the light on the lens's rim, what it takes from the
+  // cover, and a photograph it paints from, if it brings one.
+  if (style.motion) {
+    const m = style.motion
+    entry.motion = {
+      picture: m.picture, peak: m.peak, rings: m.rings ?? 0, colors: m.colors,
+      rim: [m.rim?.[0] || style.ink, m.rim?.[1] ?? 0], cover: m.cover || null, image: null,
+    }
+    if (m.image) {
+      entry.motion.image = basename(new URL(m.image).pathname)
+      copyFileSync(join(theme, 'screens', entry.motion.image), join(out, entry.motion.image))
+    }
   }
   if (raw.photo) {
     entry.photo = basename(new URL(raw.photo).pathname)

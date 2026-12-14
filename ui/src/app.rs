@@ -18,6 +18,8 @@ use crate::strings::{self, Key, LOCALES};
 use crate::sound::{Sound, Wanted};
 use crate::style::{self, Picture, Style};
 use crate::zones;
+use crate::motion;
+use crate::lyrics::{self, Answer};
 
 /// Rows asked for at a time.
 const PAGE: usize = 100;
@@ -33,6 +35,33 @@ const TOAST_SHOWN: f32 = 2.6;
 /// how long one style takes to fade into the next.
 const STYLE_REST: f32 = 0.14;
 const STYLE_FADE: f32 = 0.25;
+/// How long a tick may spend drawing the picture in motion, in milliseconds.
+const MOTION_BUDGET_MS: f32 = 7.0;
+const MOTION_BUDGET_GLIDING_MS: f32 = 2.5;
+
+/// How the picture in motion is coming along.
+struct MotionRun {
+    /// Seconds since the last frame was handed over, and how long the one
+    /// before took; how far the newest frame has faded in.
+    age: f32,
+    period: f32,
+    fade: f32,
+    /// What a row costs, in milliseconds, as measured.
+    row_ms: f32,
+}
+
+impl Default for MotionRun {
+    fn default() -> Self {
+        MotionRun { age: 0.0, period: 1.0, fade: 1.0, row_ms: 1.0 }
+    }
+}
+
+/// Lyrics: how long a hand on them keeps them where it left them; a song
+/// whose singing starts this late has a line of music first; and the
+/// letters in a row.
+const LYRICS_HOLD: f32 = 5.0;
+const LYRICS_LEAD: f32 = 2.0;
+const LYRICS_ROW: usize = 34;
 const KEY_VOLUME_STEP: i32 = 2;
 pub const COVER_SIZE: u32 = 164;
 pub const THUMB_ART: u32 = 64;
@@ -86,6 +115,10 @@ pub struct Settings {
     pub room_name: String,
     pub home_ring: bool,
     pub invert_wheel: bool,
+    /// The frame rate is shown in the status line.
+    pub debug: bool,
+    /// Lyrics may be looked up (the owner has read what that sends).
+    pub lyrics_agreed: bool,
     /// The controller's sounds: "on", "keyboard" or "off", as Sonora stores it.
     pub sounds: String,
     pub brightness: u8,
@@ -105,6 +138,8 @@ impl Default for Settings {
             room_name: String::new(),
             home_ring: false,
             invert_wheel: false,
+            debug: false,
+            lyrics_agreed: false,
             sounds: "on".to_owned(),
             brightness: 8,
             display_sleep: 30,
@@ -157,6 +192,13 @@ pub struct App {
     worn_from: (usize, Option<ImageId>),
     /// The style the wheel rests on in a kind's list, worn before it is kept.
     tried: Option<usize>,
+    /// Frames drawn in the last second, as the host counts them.
+    pub(crate) fps: f32,
+    /// The words of the song in hand, once looked up, by its key; and the lookup out.
+    lyrics: Option<(String, lyrics::Answer)>,
+    lyrics_token: Option<(u64, String)>,
+    /// Seconds since a hand last turned the lyrics.
+    lyrics_hand: f32,
     /// The time now, seconds since 1970 in UTC, as the host last said.
     now_utc: i64,
     /// The offset from UTC the speakers keep, once read, and the read out.
@@ -184,8 +226,10 @@ pub struct App {
     wheel_run: (i32, u32, f32),
     pub(crate) clock: String,
     pub(crate) battery: Option<f32>,
-    /// Seconds of picture time. It only runs while a picture is showing.
-    pub(crate) time: f32,
+    /// The style in motion, running, and the frame it last made.
+    motion: Option<motion::Engine>,
+    motion_frame: u64,
+    motion_run: MotionRun,
     /// The clock the playing bars move to, running while any are shown.
     pub(crate) beat: f32,
     dirty: bool,
@@ -230,6 +274,10 @@ impl App {
             worn: style::ALL[style::BASIC_BLACK],
             worn_from: (usize::MAX, None),
             tried: None,
+            fps: 0.0,
+            lyrics: None,
+            lyrics_token: None,
+            lyrics_hand: f32::MAX,
             now_utc: 0,
             speaker_offset: None,
             time_token: None,
@@ -250,7 +298,9 @@ impl App {
             wheel_run: (0, 0, 0.0),
             clock: String::new(),
             battery: None,
-            time: 0.0,
+            motion: None,
+            motion_frame: 0,
+            motion_run: MotionRun::default(),
             beat: 0.0,
             dirty: true,
             shown_second: -1,
@@ -277,6 +327,188 @@ impl App {
 
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.requests)
+    }
+
+    /// The style in motion: told what the screen shows and what plays, a
+    /// step on, and a new frame made of it.
+    fn run_motion(&mut self, dt: f32) {
+        let playing = self.controlled().is_some_and(|z| z.transport.is_playing);
+        let song = self.controlled().and_then(|z| {
+            let length = model::parse_time(&z.transport.track_duration).filter(|d| *d > 0.0)?;
+            Some((self.position / length, if z.transport.is_playing { 1.0 / length } else { 0.0 }))
+        });
+        let (album, room) = self.controlled().map(|z| (z.transport.album.clone(), z.uuid.clone())).unwrap_or_default();
+        let cover = self.cover().filter(|c| c.1).map(|c| c.0);
+        let (lens, quiet, place) = match self.top() {
+            Screen::List(l) => (true, false, if l.entries.len() > 1 { l.drum.focus() as f32 / (l.entries.len() - 1) as f32 } else { 0.0 }),
+            Screen::Entry(_) => (false, true, 0.0),
+            Screen::Now => (false, false, 0.0),
+        };
+        let art = matches!(self.top(), Screen::Now).then(|| crate::view::now_cover());
+        let want = motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song };
+        // Less time for the picture while the list glides, so its frames come on time.
+        let budget = if self.gliding() { MOTION_BUDGET_GLIDING_MS } else { MOTION_BUDGET_MS };
+        let images = &self.images;
+        let Some(engine) = &mut self.motion else { return };
+        engine.subject(cover.and_then(|id| images.get(id).map(|image| (id, image))), &album, &room);
+        engine.step(dt, &want);
+        let (w, h) = engine.size(crate::view::W as u32, crate::view::H as u32);
+        let (screen_w, screen_h) = (crate::view::W, crate::view::H);
+        let m = &mut self.motion_run;
+        m.age += dt;
+        m.fade = (m.fade + dt / m.period).min(1.0);
+        let frame = if self.motion_frame == 0 {
+            // The first frame at once, coarse, so the style is seen at once.
+            Some(engine.render((w / 2).max(1), (h / 2).max(1), screen_w, screen_h, quiet))
+        } else {
+            // A few rows a tick, as many as fit the time a tick can spare.
+            let m = &mut self.motion_run;
+            let rows = ((budget / m.row_ms.max(0.01)) as u32).clamp(1, h);
+            let started = std::time::Instant::now();
+            let frame = engine.work(w, h, screen_w, screen_h, quiet, rows);
+            let spent = started.elapsed().as_secs_f32() * 1000.0;
+            m.row_ms = m.row_ms * 0.8 + spent / rows as f32 * 0.2;
+            frame
+        };
+        let Some(frame) = frame else { return };
+        // The new frame fades in over the time this one took, so the
+        // picture moves on smoothly however slow the frames come.
+        let m = &mut self.motion_run;
+        if self.motion_frame > 0 {
+            m.period = m.age.clamp(0.1, 4.0);
+        }
+        m.age = 0.0;
+        m.fade = if self.motion_frame == 0 { 1.0 } else { 0.0 };
+        // Three names in turn: the frame shown, the one it fades from, and
+        // one free, so the screen sees each new frame as new.
+        self.motion_frame += 1;
+        self.images.insert(motion::FRAME_ID + self.motion_frame % 3, frame);
+        self.images.remove(motion::FRAME_ID + (self.motion_frame + 1) % 3);
+    }
+
+    /// The frames of the style in motion to draw: the one fading in, how
+    /// far it is in, and the one it fades in over.
+    pub(crate) fn motion_frame(&self) -> Option<(ImageId, f32, Option<ImageId>)> {
+        let id = motion::FRAME_ID + self.motion_frame % 3;
+        let was = motion::FRAME_ID + (self.motion_frame + 2) % 3;
+        if self.motion.is_none() || !self.images.contains(id) {
+            return None;
+        }
+        let fade = self.motion_run.fade;
+        Some((id, fade, (fade < 1.0 && self.images.contains(was)).then_some(was)))
+    }
+
+    /// The song in hand, to look up.
+    fn lyrics_song(&self) -> Option<lyrics::Song> {
+        self.controlled().and_then(|z| lyrics::song_of(&z.transport))
+    }
+
+    /// Look up the words of the song in hand, unless they are known or
+    /// being looked up, or the owner has not agreed to it.
+    fn want_lyrics(&mut self) {
+        let Some(song) = self.lyrics_song() else { return };
+        let key = song.key();
+        if !self.settings.lyrics_agreed || self.lyrics.as_ref().is_some_and(|(k, _)| *k == key) || self.lyrics_token.as_ref().is_some_and(|(_, k)| *k == key) {
+            return;
+        }
+        let token = self.next_id;
+        self.next_id += 1;
+        self.lyrics_token = Some((token, key));
+        self.requests.push(Request::Lyrics { token, song });
+    }
+
+    /// The lines of timed words, with a line of music before the singing
+    /// when the singing starts late.
+    fn timed_lines(&self) -> Option<Vec<(f32, String)>> {
+        let key = self.lyrics_song()?.key();
+        match &self.lyrics {
+            Some((k, Answer::Timed(lines))) if *k == key => {
+                let mut lines = lines.clone();
+                if lines.first().is_some_and(|l| l.0 >= LYRICS_LEAD) {
+                    lines.insert(0, (0.0, String::new()));
+                }
+                Some(lines)
+            }
+            _ => None,
+        }
+    }
+
+    fn lyrics_entries(&self) -> Vec<Entry> {
+        let t = |key| self.t(key);
+        let note = |key| Entry::new(t(key), Action::None).dim();
+        // A row is one line of type; longer is carried to the next.
+        let fits = |s: &str| s.chars().count() <= LYRICS_ROW;
+        if !self.settings.lyrics_agreed {
+            // The notice is the page's paragraph (`prose`); these are its answers.
+            return vec![Entry::new(t(Key::Yes), Action::LyricsAgree), Entry::new(t(Key::No), Action::Cancel)];
+        }
+        let Some(song) = self.lyrics_song() else { return vec![note(Key::LyricsNone)] };
+        let answer = match &self.lyrics {
+            Some((k, a)) if *k == song.key() => a,
+            _ => return vec![note(Key::LyricsLoading)],
+        };
+        let credit = Entry::new(t(Key::LyricsCredit), Action::None).dim();
+        match answer {
+            Answer::Timed(_) => {
+                let mut rows: Vec<Entry> = self
+                    .timed_lines()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(at, words)| {
+                        // A break in the singing is a note; a long line goes on below.
+                        let parts = if words.is_empty() { vec!["\u{266a}".to_owned()] } else { lyrics::wrap(&words, fits) };
+                        let entry = Entry::new(parts[0].clone(), Action::SeekTo(at));
+                        if parts.len() > 1 { entry.detail(parts[1..].join(" ")) } else { entry }
+                    })
+                    .collect();
+                rows.push(credit);
+                rows
+            }
+            Answer::Plain(text) => {
+                let mut rows = vec![note(Key::LyricsUntimed)];
+                for line in text.lines() {
+                    if line.trim().is_empty() {
+                        rows.push(Entry::new("", Action::None));
+                    } else {
+                        rows.extend(lyrics::wrap(line.trim(), fits).into_iter().map(|w| Entry::new(w, Action::None)));
+                    }
+                }
+                rows.push(credit);
+                rows
+            }
+            Answer::Instrumental => vec![note(Key::LyricsInstrumental)],
+            Answer::None => vec![note(Key::LyricsNone)],
+            Answer::Error => vec![note(Key::LyricsError)],
+        }
+    }
+
+    /// The paragraph a list shows beside its choices, if any.
+    pub(crate) fn prose(&self, list: &ListScreen) -> String {
+        if list.kind == Kind::Lyrics && !self.settings.lyrics_agreed {
+            return self.t(Key::LyricsNotice).to_owned();
+        }
+        String::new()
+    }
+
+    /// Keep the line being sung on the line, unless a hand has just put
+    /// the words somewhere else. `now` brings it there at once.
+    fn follow_lyrics(&mut self, now: bool) {
+        let Some(lines) = self.timed_lines() else { return };
+        if !now && self.lyrics_hand < LYRICS_HOLD {
+            return;
+        }
+        let at = lyrics::line_at(&lines, self.position).unwrap_or(0);
+        if let Some(Screen::List(list)) = self.stack.last_mut() {
+            if list.kind == Kind::Lyrics && list.drum.focus() != at {
+                if now {
+                    list.drum.jump(at);
+                } else {
+                    let len = list.entries.len();
+                    list.drum.glide(at, len);
+                }
+                self.dirty = true;
+            }
+        }
     }
 
     /// Tell the app the time: seconds since 1970, UTC.
@@ -373,6 +605,18 @@ impl App {
                     self.images.insert(id, image);
                 }
             }
+        }
+        if self.worn_from.0 != index {
+            // A style in motion starts its picture; another stops it.
+            self.motion = chosen.motion.and_then(|m| {
+                let (y, mo, d) = zones::date_of(self.now_utc + self.utc_offset().unwrap_or(0) as i64 * 60);
+                motion::Engine::new(m, chosen.light, chosen.ground_bottom.hex(), &format!("{y}-{mo}-{d}"))
+            });
+            for id in [motion::FRAME_ID, motion::FRAME_ID + 1, motion::FRAME_ID + 2] {
+                self.images.remove(id);
+            }
+            self.motion_frame = 0;
+            self.motion_run = MotionRun::default();
         }
         self.worn = *chosen;
         if let Some(accent) = cover.and_then(|id| self.images.get(id)).and_then(|image| style::cover_accent(image, chosen)) {
@@ -477,6 +721,14 @@ impl App {
             self.update = update;
             self.refresh(|_| false);
         }
+    }
+
+    /// Tell the app how many frames the host drew in the last second.
+    pub fn set_fps(&mut self, fps: f32) {
+        if self.settings.debug && (fps - self.fps).abs() >= 0.5 {
+            self.dirty = true;
+        }
+        self.fps = fps;
     }
 
     pub fn set_battery(&mut self, level: Option<f32>) {
@@ -625,6 +877,9 @@ impl App {
                 rows.push(Entry::new(t(if muted { Key::Unmute } else { Key::Mute }), Action::Mute));
                 rows.push(Entry::new(t(Key::PauseAll), Action::PauseAll));
                 rows.push(Entry::opens(t(Key::SleepTimer), Kind::Sleep));
+                if lyrics::song_of(tr).is_some() {
+                    rows.insert(1, Entry::opens(t(Key::Lyrics), Kind::Lyrics));
+                }
                 rows
             }
             Kind::QueueRow(n) => vec![
@@ -654,15 +909,18 @@ impl App {
             .collect(),
             Kind::ItemMenu => {
                 let Some(item) = &list.subject else { return Vec::new() };
+                // A station, a line-in or an audiobook plays and nothing else.
+                let ways = if item.queueable() { 4 } else { 1 };
                 [(Key::PlayNow, How::Now), (Key::PlayNext, How::Next), (Key::AddToQueue, How::AtEnd), (Key::ReplaceQueue, How::Replace)]
                     .into_iter()
+                    .take(ways)
                     .map(|(key, how)| Entry::new(t(key), Action::Play(item.clone(), how)))
                     .collect()
             }
             Kind::LineIn => self
                 .household_zones()
                 .into_iter()
-                .filter(|z| z.supports_line_in)
+                .filter(|z| z.supports_line_in && z.line_in_connected)
                 .map(|z| Entry::new(z.name.clone(), Action::LineIn(z.uuid.clone())))
                 .collect(),
             Kind::Grouping => {
@@ -688,7 +946,7 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                 }),
                                 Entry::new(t(Key::InvertWheel), Action::InvertWheel).value(self.on_off(self.settings.invert_wheel)),
                 Entry::opens(t(Key::Alarms), Kind::Alarms),
-                Entry::opens(t(Key::Language), Kind::Languages).value(self.settings.locale.clone()),
+                Entry::opens(t(Key::Language), Kind::Languages).value(strings::LOCALE_NAMES[strings::locale_index(&self.settings.locale)]),
                 Entry::opens(t(Key::TimeZone), Kind::TimeZones).value(self.utc_offset().map(|m| zones::offset_label(m).trim_matches(['(', ')']).to_owned()).unwrap_or_default()),
                 Entry::opens(t(Key::Wifi), Kind::Wifi).value(self.wifi.connected.clone().unwrap_or_default()),
                 Entry::opens(t(Key::OnlineUpdates), Kind::Updates).value(match &self.update {
@@ -698,11 +956,14 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                 Entry::opens(t(Key::About), Kind::About),
                 Entry::new(t(Key::Restart), Action::Host(HostAction::Restart)),
                 Entry::new(t(Key::TurnOff), Action::Host(HostAction::PowerOff)),
+                // A developer's switch, named as developers name it.
+                Entry::new("Debug", Action::Debug).value(self.on_off(self.settings.debug)),
             ]
             .into_iter()
             .chain(self.other_app.iter().map(|name| Entry::opens(name.clone(), Kind::OtherApp)))
             .collect(),
             Kind::OtherApp => vec![Entry::new(t(Key::Cancel), Action::Cancel), Entry::new(t(Key::Ok), Action::Host(HostAction::SwitchApp))],
+            Kind::Lyrics => self.lyrics_entries(),
             Kind::Styles => {
                 // A row for each kind; the kind of the style kept names it.
                 let kept = style_group(&style::ALL[self.settings.style % style::ALL.len()]);
@@ -735,7 +996,7 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                     .chain((0..zones::ZONES.len()).map(|i| Entry::new(zones::label(i), Action::TimeZone(Some(i))).check(self.settings.time_zone == Some(i))))
                     .collect()
             }
-            Kind::Languages => LOCALES.iter().enumerate().map(|(i, tag)| Entry::new(*tag, Action::Locale(i)).check(*tag == self.settings.locale)).collect(),
+            Kind::Languages => strings::LOCALE_ORDER.iter().map(|&i| Entry::new(strings::LOCALE_NAMES[i], Action::Locale(i)).check(LOCALES[i] == self.settings.locale)).collect(),
             Kind::Sleep => [0u32, 15, 30, 45, 60, 90, 120]
                 .into_iter()
                 .map(|minutes| {
@@ -868,6 +1129,14 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
     }
 
     fn reply(&mut self, token: u64, result: Result<String, String>) {
+        if let Some((_, key)) = self.lyrics_token.as_ref().filter(|(t, _)| *t == token).cloned() {
+            self.lyrics_token = None;
+            let answer = result.map(|body| lyrics::decode(&body)).unwrap_or(Answer::Error);
+            self.lyrics = Some((key, answer));
+            self.refresh(|_| false);
+            self.follow_lyrics(true);
+            return;
+        }
         if self.time_token == Some(token) {
             self.time_token = None;
             let local = result.ok().and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok()).and_then(|v| v.get("local").and_then(|l| l.as_str()).map(str::to_owned));
@@ -1082,7 +1351,11 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
         if let Some(zone) = self.controlled() {
             let t = &zone.transport;
             let base = model::parse_time(&t.rel_time).unwrap_or(0.0);
-            self.position = if t.is_playing && !t.position_waiting { base + t.position_age } else { base };
+            // The speaker's seconds are whole, truncated: a playing song is
+            // on average half a second past the reading, unless the backend
+            // read it as the second ticked over (Sonora's positionNow).
+            let part = if t.position_exact { 0.0 } else { 0.5 };
+            self.position = if t.is_playing && !t.position_waiting { base + t.position_age + part } else { base };
         }
     }
 
@@ -1127,12 +1400,16 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
     fn transport(&mut self, input: Input) {
         let Some(zone) = self.controlled() else { return };
         let t = &zone.transport;
+        // Sonora's rules (lib/transport.js): a fixed input is stopped, never
+        // paused; nothing is sent where the speaker would refuse it.
         let action = match input {
-            Input::PlayPause if t.is_playing && t.can_pause => "pause",
-            Input::PlayPause if t.is_playing => "stop",
-            Input::PlayPause => "play",
-            Input::Next => "next",
-            _ => "previous",
+            Input::PlayPause => match t.next_press() {
+                Some(action) => action,
+                None => return,
+            },
+            Input::Next if t.can_go_next() => "next",
+            Input::Previous if t.can_go_previous() => "previous",
+            _ => return,
         };
         self.zone_post(&format!("transport/{action}"), String::new());
     }
@@ -1198,6 +1475,9 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
             list.subject = subject;
             list.entries = self.static_entries(&list);
         }
+        if list.kind == Kind::Lyrics {
+            self.lyrics_hand = f32::MAX;
+        }
         if list.kind == Kind::Styles {
             // At the kind of the style kept.
             list.drum.jump(style_group(&style::ALL[self.settings.style % style::ALL.len()]) as usize);
@@ -1238,7 +1518,13 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
         // Every detent ticks, whether or not anything moves for it; every
         // key but the volume's and the power key clicks.
         match input {
-            Input::WheelClockwise | Input::WheelCounterclockwise => self.sound(Sound::Detent { soft: self.wheel_run.2 < 0.045 }),
+            Input::WheelClockwise | Input::WheelCounterclockwise => {
+                self.sound(Sound::Detent { soft: self.wheel_run.2 < 0.045 });
+                if let Some(engine) = &mut self.motion {
+                    engine.turn(if input == Input::WheelClockwise { 1 } else { -1 });
+                }
+                self.lyrics_hand = 0.0;
+            }
             Input::Select if matches!(self.top(), Screen::Entry(_)) => self.sound(Sound::Typed),
             Input::VolumeUp | Input::VolumeDown | Input::Power => {}
             _ => self.sound(Sound::Key),
@@ -1305,6 +1591,9 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                 let run = if way == last_way && age < WHEEL_RUN_GAP { run + 1 } else { 0 };
                 self.wheel_run = (way, run, 0.0);
                 let Some(Screen::List(list)) = self.stack.last_mut() else { return };
+                if list.kind.plain() {
+                    return;
+                }
                 // A long spin through a long list covers more rows a detent.
                 let len = list.total.max(list.entries.len());
                 let steps = way * match run {
@@ -1338,6 +1627,17 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
         match action {
             Action::None => {}
             Action::Cancel => self.pop(),
+            Action::LyricsAgree => {
+                self.settings.lyrics_agreed = true;
+                self.changed_settings();
+                self.want_lyrics();
+                self.refresh(|_| false);
+            }
+            Action::SeekTo(seconds) => {
+                let s = seconds.max(0.0) as u32;
+                self.zone_post("seek", format!("{{\"position\":\"{}:{:02}:{:02}\"}}", s / 3600, s / 60 % 60, s % 60));
+                self.lyrics_hand = f32::MAX;
+            }
             Action::Room(uuid) => {
                 self.set_room(uuid);
                 if held {
@@ -1350,6 +1650,9 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                 if kind == Kind::Wifi {
                     self.wifi_requests.push(wifi::Request::Scan);
                 }
+                if kind == Kind::Lyrics {
+                    self.want_lyrics();
+                }
                 if kind == Kind::Updates && !matches!(self.update, Update::Working(_) | Update::Available(_)) {
                     self.update = Update::Checking;
                     self.host_actions.push(HostAction::CheckUpdate);
@@ -1357,7 +1660,21 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                 self.push(kind, title, None)
             }
             Action::Item(item, sid) => {
-                let container = item.is_container || item.can_enumerate == Some(true);
+                // A favorite from a service no longer on the system, and a
+                // collection the provider will neither open nor play, do
+                // nothing. A favorite album or playlist opens in its service.
+                if item.available == Some(false) || item.dead() {
+                    return;
+                }
+                if from == Kind::Favorites && !held && !item.browse_id.is_empty() {
+                    if let Some(sid) = item.service_id {
+                        return self.push(Kind::Service { sid, item: item.browse_id.clone() }, item.title.clone(), None);
+                    }
+                }
+                // A station or program plays where it is pressed; only a
+                // collection is opened.
+                let leaf = item.playable_leaf();
+                let container = !leaf && (item.is_container || item.can_enumerate == Some(true));
                 if container && !(held && !item.uri.is_empty()) {
                     let kind = match sid {
                         Some(sid) => Kind::Service { sid, item: item.id.clone() },
@@ -1366,7 +1683,7 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                     self.push(kind, item.title.clone(), None);
                 } else if item.uri.is_empty() {
                     // Nothing to play and nothing to open.
-                } else if !held && (from == Kind::Favorites || from == Kind::SavedRadio || item.kind == "station") {
+                } else if !held && (from == Kind::Favorites || from == Kind::SavedRadio || item.kind == "station" || (leaf && item.is_container)) {
                     self.play(&item, How::Now);
                 } else {
                     self.push(Kind::ItemMenu, item.title.clone(), Some(item));
@@ -1424,9 +1741,17 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                 self.zone_post("mute", format!("{{\"muted\":{},\"group\":{grouped}}}", !muted));
             }
             Action::PauseAll => {
-                let leads: Vec<String> = self.state.zones.iter().filter(|z| z.is_coordinator && z.transport.is_playing && z.transport.can_pause).map(|z| z.uuid.clone()).collect();
-                for uuid in leads {
-                    self.post(format!("/api/zones/{}/transport/pause", encode(&uuid)), String::new());
+                // As Sonora's Pause All: Stop for what will not pause, and
+                // television rooms left alone.
+                let leads: Vec<(String, &str)> = self
+                    .state
+                    .zones
+                    .iter()
+                    .filter(|z| z.is_coordinator && z.transport.state == "PLAYING" && z.transport.source != "tv")
+                    .map(|z| (z.uuid.clone(), if z.transport.pausable() { "pause" } else { "stop" }))
+                    .collect();
+                for (uuid, action) in leads {
+                    self.post(format!("/api/zones/{}/transport/{action}", encode(&uuid)), String::new());
                 }
                 self.pop();
             }
@@ -1497,6 +1822,10 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
                 self.settings.invert_wheel = !self.settings.invert_wheel;
                 self.changed_settings();
             }
+            Action::Debug => {
+                self.settings.debug = !self.settings.debug;
+                self.changed_settings();
+            }
             Action::Alarm(id, enable) => {
                 let zone = self.controlled().map(|z| z.uuid.clone()).unwrap_or_default();
                 self.post(format!("/api/alarms/{}", encode(&id)), format!("{{\"zone\":{},\"enabled\":{enable}}}", json_string(&zone)));
@@ -1531,23 +1860,37 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
 
     // ---- time ----
 
-    /// Advance by `dt` seconds. Returns true if the screen should be drawn
-    /// again.
-    pub fn tick(&mut self, dt: f32) -> bool {
+    /// Move on by `real_dt` seconds of real time. Clocks (the song's place,
+    /// the timers) take all of it; animations take at most a quarter second,
+    /// so a long pause does not jump them. Returns true if the screen should
+    /// be drawn again.
+    pub fn tick(&mut self, real_dt: f32) -> bool {
+        let real_dt = real_dt.max(0.0);
+        let dt = real_dt.min(0.25);
         let mut dirty = std::mem::take(&mut self.dirty);
-        self.wheel_run.2 += dt;
-        self.ask_time(dt);
+        self.wheel_run.2 += real_dt;
+        self.ask_time(real_dt);
+        self.lyrics_hand += real_dt;
+        if matches!(self.top(), Screen::List(l) if l.kind == Kind::Lyrics) {
+            // Another song: its words, looked up.
+            let key = self.lyrics_song().map(|s| s.key());
+            if key.is_some() && self.lyrics.as_ref().map(|l| &l.0) != key.as_ref() && self.lyrics_token.as_ref().map(|l| &l.1) != key.as_ref() {
+                self.want_lyrics();
+                self.refresh(|_| false);
+            }
+            self.follow_lyrics(false);
+        }
         match self.stack.last_mut() {
             Some(Screen::List(list)) => dirty |= list.drum.tick(dt),
             Some(Screen::Entry(entry)) => dirty |= entry.tick(dt),
             _ => {}
         }
-        if self.style().picture != Picture::None {
-            self.time += dt;
+        if self.motion.is_some() {
+            self.run_motion(dt);
             dirty = true;
         }
         if let Some((_, left)) = &mut self.fading {
-            *left -= dt;
+            *left -= real_dt;
             dirty = true;
             if *left <= 0.0 {
                 let (gone, _) = self.fading.take().unwrap_or_default();
@@ -1573,7 +1916,7 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
             }
         }
         if let Some((_, age)) = &mut self.volume_local {
-            *age += dt;
+            *age += real_dt;
             if *age > VOLUME_HOLD {
                 self.volume_local = None;
                 dirty = true;
@@ -1581,7 +1924,7 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
         }
         for timer in [&mut self.volume_shown, &mut self.toast_left] {
             if *timer > 0.0 {
-                *timer -= dt;
+                *timer -= real_dt;
                 dirty |= *timer <= 0.0;
             }
         }
@@ -1597,7 +1940,7 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
         }
         let playing = self.controlled().is_some_and(|z| z.transport.is_playing && !z.transport.position_waiting);
         if playing {
-            self.position += dt;
+            self.position += real_dt;
             if matches!(self.top(), Screen::Now) && self.position as i64 != self.shown_second {
                 dirty = true;
             }
@@ -1625,6 +1968,18 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
 
     /// Seconds until `tick` next has something to do without new input or
     /// events. `Some(0.0)` means every frame; `None` means nothing is due.
+    /// True while something glides under the hand: the drum turning, the
+    /// keyboard moving, a style fading in. The host then draws as fast as
+    /// the panel refreshes, and otherwise about thirty times a second.
+    pub fn gliding(&self) -> bool {
+        let moving = match self.top() {
+            Screen::List(l) => l.drum.moving(),
+            Screen::Entry(e) => e.moving(),
+            Screen::Now => false,
+        };
+        moving || self.fading.is_some()
+    }
+
     pub fn wake_in(&self) -> Option<f32> {
         let moving = match self.top() {
             Screen::List(l) => l.drum.moving(),
@@ -1643,6 +1998,10 @@ Entry::new(t(Key::ControllerSounds), Action::Sounds).value(match Wanted::from_se
         let mut sooner = |t: f32| wake = Some(wake.map_or(t, |w: f32| w.min(t)));
         if self.volume_shown > 0.0 {
             sooner(self.volume_shown);
+        }
+        // Timed lyrics are read four times a second while the song plays.
+        if matches!(self.top(), Screen::List(l) if l.kind == Kind::Lyrics) && self.timed_lines().is_some() && self.controlled().is_some_and(|z| z.transport.is_playing) {
+            sooner(0.25);
         }
         if self.toast_left > 0.0 {
             sooner(self.toast_left);

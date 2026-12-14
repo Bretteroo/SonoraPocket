@@ -308,7 +308,7 @@ fn settings_change_style_and_language_and_say_so_once() {
 
     focus(&mut app, "Language");
     keys(&mut app, &[Input::Select]);
-    focus(&mut app, "de-DE");
+    focus(&mut app, "Deutsch");
     keys(&mut app, &[Input::Select, Input::Back]);
     assert_eq!(list(&app).title, "Einstellungen");
     keys(&mut app, &[Input::Home]);
@@ -634,4 +634,73 @@ fn take_gets(app: &mut App) -> Vec<(u64, String)> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn lyrics_ask_first_then_follow_the_song_and_a_line_seeks() {
+    use crate::lyrics::{encode, Answer};
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Lyrics");
+    keys(&mut app, &[Input::Select]);
+    // Nothing goes to LRCLIB before the notice is agreed to.
+    assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Lyrics { .. })));
+    assert_eq!(titles(&app), ["Yes", "No"], "the notice is the paragraph beside them");
+    focus(&mut app, "Yes");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.take_settings_changed());
+    let (token, song) = app
+        .take_requests()
+        .into_iter()
+        .find_map(|r| match r {
+            Request::Lyrics { token, song } => Some((token, song)),
+            _ => None,
+        })
+        .expect("the song is looked up once agreed");
+    assert_eq!((song.title.as_str(), song.artist.as_str(), song.duration), ("Window Seat", "The Low Tides", 238.0));
+    assert_eq!(titles(&app), ["Looking for lyrics…"]);
+
+    let lines = vec![(12.0, "First line".to_owned()), (100.0, "".to_owned()), (106.0, "The line being sung".to_owned()), (130.0, "Later".to_owned())];
+    app.event(Event::Reply { token, result: Ok(encode(&Answer::Timed(lines))) });
+    // A line of music before the late singing, a note for the break, the credit last.
+    assert_eq!(titles(&app), ["\u{266a}", "First line", "\u{266a}", "The line being sung", "Later", "Lyrics from LRCLIB"]);
+    assert_eq!(list(&app).focused().unwrap().title, "The line being sung", "the line being sung is on the line");
+
+    // A hand on the words keeps them there; a press on a line takes the song to it.
+    keys(&mut app, &[Input::WheelClockwise]);
+    assert_eq!(list(&app).focused().unwrap().title, "Later");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app), [(format!("{STUDY}/seek"), "{\"position\":\"0:02:10\"}".to_owned())]);
+}
+
+#[test]
+fn a_station_that_holds_songs_plays_where_it_is_pressed() {
+    use crate::model::Item;
+    let channel = Item { uri: "x-sonosapi-radio:channel%3Aabc?sid=1&sn=1".into(), is_container: true, item_type: "program".into(), can_play: Some(true), can_enumerate: Some(true), ..Default::default() };
+    assert!(channel.playable_leaf());
+    let album = Item { uri: "x-rincon-cpcontainer:abc".into(), is_container: true, item_type: "album".into(), can_play: Some(true), can_enumerate: Some(true), ..Default::default() };
+    assert!(!album.playable_leaf(), "an album opens onto its songs");
+}
+
+#[test]
+fn a_station_offers_only_play_now_and_dead_or_unavailable_rows_do_nothing() {
+    use crate::model::{Item, Transport};
+    let station = Item { uri: "x-sonosapi-stream:s1234?sid=254".into(), ..Default::default() };
+    assert!(!station.queueable());
+    let book = Item { uri: "x-sonos-http:book.mp4".into(), item_type: "audiobook".into(), ..Default::default() };
+    assert!(!book.queueable());
+    assert!(Item { uri: "x-file-cifs://nas/a.flac".into(), ..Default::default() }.queueable());
+    let dead = Item { is_container: true, can_enumerate: Some(false), ..Default::default() };
+    assert!(dead.dead());
+    assert!(!Item { is_container: true, can_enumerate: Some(false), can_play: Some(true), uri: "x".into(), ..Default::default() }.dead());
+
+    // The transport keys follow what the speaker allows.
+    let tv = Transport { state: "PLAYING".into(), is_playing: true, source: "tv".into(), can_pause: true, can_stop: Some(false), media_uri: "x-sonos-htastream:x".into(), ..Default::default() };
+    assert_eq!(tv.next_press(), None, "a soundbar on TV that refuses Stop gets nothing");
+    assert!(!tv.can_go_next());
+    let empty = Transport { state: "STOPPED".into(), ..Default::default() };
+    assert_eq!(empty.next_press(), None, "an empty room is not told to play");
+    let radio = Transport { state: "PLAYING".into(), is_playing: true, source: "radio".into(), media_uri: "x-sonosapi-stream:s1".into(), ..Default::default() };
+    assert_eq!(radio.next_press(), Some("stop"));
+    assert!(!radio.can_go_next() && !radio.can_go_previous());
 }

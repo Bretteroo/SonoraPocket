@@ -140,6 +140,11 @@ impl Drum {
         moved
     }
 
+    /// Turn to a row, the turn shown.
+    pub fn glide(&mut self, focus: usize, len: usize) {
+        self.turn(focus as i32 - self.focus as i32, len);
+    }
+
     pub fn moving(&self) -> bool {
         (self.focus as f32 - self.position).abs() >= SETTLED
     }

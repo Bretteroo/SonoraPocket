@@ -46,6 +46,8 @@ pub struct Zone {
     pub muted: bool,
     pub fixed_output: bool,
     pub supports_line_in: bool,
+    /// Something is plugged in to the input.
+    pub line_in_connected: bool,
     pub is_coordinator: bool,
     pub group_members: Vec<String>,
     pub group_volume: i32,
@@ -67,6 +69,8 @@ pub struct Transport {
     pub rel_time: String,
     pub position_age: f32,
     pub position_waiting: bool,
+    /// The reading was taken as the speaker's second ticked over.
+    pub position_exact: bool,
     pub track_duration: String,
     pub track_number: u32,
     pub queue_length: u32,
@@ -84,9 +88,61 @@ pub struct Transport {
     pub container_title: String,
     pub stream_content: String,
     pub tv_signal_text: String,
+    pub track_uri: String,
+    /// Absent means the speaker can.
+    pub can_stop: Option<bool>,
+    pub can_skip: Option<bool>,
+    pub is_external_session: bool,
 }
 
 impl Transport {
+    /// A television or line-in input: never paused, whatever else is true.
+    pub fn fixed(&self) -> bool {
+        matches!(self.source.as_str(), "tv" | "line_in")
+    }
+
+    fn playing_state(&self) -> bool {
+        matches!(self.state.as_str(), "PLAYING" | "TRANSITIONING") || (self.state.is_empty() && self.is_playing)
+    }
+
+    /// Whether there is anything on the deck to act on at all.
+    pub fn loaded(&self) -> bool {
+        let station = self.track_uri.is_empty() && !self.media_uri.is_empty() && matches!(self.source.as_str(), "radio" | "service_radio" | "service_stream" | "service_hls");
+        !self.track_uri.is_empty() || self.queue_length > 0 || station
+    }
+
+    pub fn pausable(&self) -> bool {
+        !self.fixed() && self.can_pause
+    }
+
+    /// What the next press of Play/Pause does, or None where it can do
+    /// nothing (a playing soundbar on TV that refuses Stop, an empty room).
+    pub fn next_press(&self) -> Option<&'static str> {
+        if !self.playing_state() {
+            return (self.loaded() || self.fixed()).then_some("play");
+        }
+        if self.pausable() {
+            Some("pause")
+        } else if self.can_stop != Some(false) {
+            Some("stop")
+        } else {
+            None
+        }
+    }
+
+    fn can_skip_now(&self) -> bool {
+        self.loaded() && self.can_skip != Some(false) && !self.fixed() && !self.is_external_session && self.state != "STOPPED"
+    }
+
+    /// Where the position cannot be moved, the speaker's word on Next decides.
+    pub fn can_go_next(&self) -> bool {
+        self.can_skip_now() && (self.can_seek || self.can_next)
+    }
+
+    pub fn can_go_previous(&self) -> bool {
+        self.can_skip_now() && (self.can_seek || self.can_previous)
+    }
+
     /// True when the room's own queue is what plays.
     pub fn on_queue(&self) -> bool {
         self.media_uri.starts_with("x-rincon-queue:") && !self.media_uri.ends_with("#vli")
@@ -136,6 +192,43 @@ pub struct Item {
     pub can_play: Option<bool>,
     pub can_enumerate: Option<bool>,
     pub summary: String,
+    /// A favorite whose service is on the system; absent means it is.
+    pub available: Option<bool>,
+    /// A favorite album or playlist, as the service names it, to open there.
+    pub browse_id: String,
+    pub service_id: Option<i64>,
+    pub origin: String,
+}
+
+impl Item {
+    /// Played as a whole where it is pressed, though it may hold more: a
+    /// plain item, a collection that cannot be opened, or a program or
+    /// audiobook (Sonora's lib/items.js).
+    /// A collection the provider will neither open nor play: pressing it
+    /// does nothing (Sonora's dead rows).
+    pub fn dead(&self) -> bool {
+        self.kind != "favorite" && self.is_container && self.can_enumerate == Some(false) && self.can_play != Some(true) && self.origin != "browse"
+    }
+
+    /// Whether it can go in the queue: not a station, a line-in or an
+    /// audiobook (Sonora's isQueueable).
+    pub fn queueable(&self) -> bool {
+        const STATIONS: [&str; 6] = ["x-sonos-htastream:", "x-rincon-stream:", "x-sonosapi-radio:", "x-sonosapi-stream:", "x-sonosapi-hls:", "x-rincon-mp3radio:"];
+        self.item_type != "audiobook" && !self.uri.is_empty() && !STATIONS.iter().any(|s| self.uri.starts_with(s))
+    }
+
+    pub fn playable_leaf(&self) -> bool {
+        if self.uri.is_empty() {
+            return false;
+        }
+        if !self.is_container {
+            return true;
+        }
+        if self.can_enumerate == Some(false) && self.can_play == Some(true) {
+            return true;
+        }
+        matches!(self.item_type.as_str(), "program" | "audiobook")
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -208,6 +301,9 @@ pub enum Request {
     /// A picture, wanted no larger than `size` pixels a side. `path` is a
     /// backend path.
     Art { id: ImageId, path: String, size: u32 },
+    /// The words of a song, from LRCLIB; the answer comes back as
+    /// `Event::Reply` with `token`, its body `lyrics::encode`d.
+    Lyrics { token: u64, song: crate::lyrics::Song },
 }
 
 pub enum Event {

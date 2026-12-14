@@ -15,13 +15,16 @@ pub struct Image {
 
 #[derive(Default)]
 pub struct Images {
-    map: HashMap<ImageId, Image>,
+    map: HashMap<ImageId, (Image, u64)>,
+    /// Counts insertions, so an image put again under its id is known new.
+    next: u64,
 }
 
 impl Images {
     pub fn insert(&mut self, id: ImageId, image: Image) {
         debug_assert_eq!(image.rgba.len(), (image.w * image.h * 4) as usize);
-        self.map.insert(id, image);
+        self.next += 1;
+        self.map.insert(id, (image, self.next));
     }
 
     pub fn remove(&mut self, id: ImageId) {
@@ -29,7 +32,13 @@ impl Images {
     }
 
     pub fn get(&self, id: ImageId) -> Option<&Image> {
-        self.map.get(&id)
+        self.map.get(&id).map(|e| &e.0)
+    }
+
+    /// Which putting of the image this is: it changes whenever the image
+    /// under `id` is put again.
+    pub fn generation(&self, id: ImageId) -> Option<u64> {
+        self.map.get(&id).map(|e| e.1)
     }
 
     pub fn contains(&self, id: ImageId) -> bool {

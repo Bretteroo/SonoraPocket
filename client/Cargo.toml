@@ -10,6 +10,6 @@ publish.workspace = true
 sonora-ui = { path = "../ui" }
 libc = "0.2"
 serde_json = "1"
-ureq = { version = "2", default-features = false }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }

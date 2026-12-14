@@ -35,6 +35,8 @@ pub enum Kind {
     Styles,
     /// One kind's styles: dark, light, dark in motion, light in motion.
     StyleGroup(u8),
+    /// The words of what plays.
+    Lyrics,
     Languages,
     TimeZones,
     Sleep,
@@ -49,6 +51,12 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// True for pages that only show facts, with nothing to choose: drawn
+    /// as a plain table, with no arc.
+    pub fn plain(&self) -> bool {
+        matches!(self, Kind::WifiStatus)
+    }
+
     /// True for lists whose rows come from the backend.
     pub fn fetched(&self) -> bool {
         matches!(
@@ -69,6 +77,10 @@ pub enum How {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     None,
+    /// Agree to lyrics being looked up.
+    LyricsAgree,
+    /// Take the song to a moment, in seconds.
+    SeekTo(f32),
     /// Step the controller's sounds to their next choice.
     Sounds,
     /// Go back without doing anything.
@@ -99,6 +111,8 @@ pub enum Action {
     TimeZone(Option<usize>),
     HomeRing(bool),
     InvertWheel,
+    /// Show the frame rate.
+    Debug,
     Alarm(String, bool),
     LineIn(String),
     Host(HostAction),
@@ -160,6 +174,12 @@ impl Entry {
         self
     }
 
+    /// Drawn dim: a note, not a choice.
+    pub fn dim(mut self) -> Entry {
+        self.dim = true;
+        self
+    }
+
     pub fn check(self, on: bool) -> Entry {
         self.mark(if on { Mark::Checked } else { Mark::Unchecked })
     }
@@ -217,7 +237,10 @@ impl ListScreen {
         self.drum.clamp(self.entries.len());
     }
 
-    pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, images: &Images, art_id: impl Fn(&str) -> ImageId, w: f32, h: f32, loading_text: &str) {
+    /// Draw the list. With `prose`, the words are a paragraph at the left
+    /// and the arc with its choices stands at the right.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, images: &Images, art_id: impl Fn(&str) -> ImageId, w: f32, h: f32, loading_text: &str, prose: &str) {
         let mut top = STATUS_H;
         if self.kind != Kind::Rooms {
             let heading = TextStyle { size: 19.0, weight: 400, color: style.ink };
@@ -228,7 +251,37 @@ impl ListScreen {
             fonts.draw(list, &title, 14.0, top + HEADING_H / 2.0 + 19.0 * BASELINE_SHIFT, heading);
             top += HEADING_H;
         }
-        let area = Rect::new(0.0, top, w, h - top);
+        if self.kind.plain() {
+            // Facts, a row each: the name dim at the left, the value at the right.
+            let name = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.6) };
+            let value = TextStyle { size: 15.0, weight: 400, color: style.ink };
+            let mut baseline = top + 22.0;
+            for e in &self.entries {
+                if baseline > h - 8.0 {
+                    break;
+                }
+                let name_w = fonts.draw(list, &e.detail, 20.0, baseline, name) + 16.0;
+                let shown = fonts.fit(&e.title, value, w - 40.0 - name_w);
+                fonts.draw_right(list, &shown, w - 20.0, baseline, value);
+                list.fill(Rect::new(20.0, baseline + 11.0, w - 40.0, 1.0), 0.0, style.ink.alpha(0.08));
+                baseline += 32.0;
+            }
+            return;
+        }
+        let mut area = Rect::new(0.0, top, w, h - top);
+        if !prose.is_empty() {
+            let column = (w * 0.6).round();
+            let text = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.86) };
+            let mut baseline = top + 12.0;
+            for para in prose.split('\n').filter(|p| !p.trim().is_empty()) {
+                for line in fonts.wrap(para.trim(), text, column - 30.0, 20) {
+                    fonts.draw(list, &line, 16.0, baseline, text);
+                    baseline += 17.0;
+                }
+                baseline += 7.0;
+            }
+            area = Rect::new(column, top, w - column, h - top);
+        }
 
         let rows: Vec<Row> = self
             .entries

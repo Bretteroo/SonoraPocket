@@ -239,6 +239,26 @@ fn main() {
     let mut code = String::new();
     writeln!(code, "/// Locale tags, the reference first.").unwrap();
     writeln!(code, "pub const LOCALES: [&str; {}] = {:?};", tags.len(), tags).unwrap();
+    // Each locale's own name for itself, and the order the chooser lists
+    // them in, from Sonora's table.
+    let table = fs::read_to_string(core_dir.join("locales.js")).unwrap();
+    let mut listed: Vec<(String, String)> = Vec::new();
+    for line in table.lines() {
+        let field = |name: &str| {
+            let at = line.find(&format!("{name}: '"))? + name.len() + 3;
+            Some(line[at..at + line[at..].find('\'')?].to_owned())
+        };
+        if let (Some(tag), Some(name)) = (field("tag"), field("name")) {
+            listed.push((tag, name));
+        }
+    }
+    let name_of = |tag: &String| listed.iter().find(|(t, _)| t == tag).map_or(tag.clone(), |(_, n)| n.clone());
+    let names_of: Vec<String> = tags.iter().map(name_of).collect();
+    let order: Vec<usize> = listed.iter().filter_map(|(t, _)| tags.iter().position(|x| x == t)).collect();
+    writeln!(code, "/// Each locale's own name for itself.").unwrap();
+    writeln!(code, "pub const LOCALE_NAMES: [&str; {}] = {:?};", names_of.len(), names_of).unwrap();
+    writeln!(code, "/// The locales in the order the chooser lists them.").unwrap();
+    writeln!(code, "pub const LOCALE_ORDER: [usize; {}] = {:?};", order.len(), order).unwrap();
     writeln!(code, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n#[repr(usize)]\npub enum Key {{").unwrap();
     for name in &names {
         writeln!(code, "    {name},").unwrap();

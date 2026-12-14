@@ -13,6 +13,12 @@ impl Color {
     pub const BLACK: Color = Color::rgb(0x00_00_00);
     pub const WHITE: Color = Color::rgb(0xff_ff_ff);
 
+    /// As 0xRRGGBB.
+    pub fn hex(self) -> u32 {
+        let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        c(self.r) << 16 | c(self.g) << 8 | c(self.b)
+    }
+
     /// From a 0xRRGGBB value.
     pub const fn rgb(hex: u32) -> Color {
         Color {

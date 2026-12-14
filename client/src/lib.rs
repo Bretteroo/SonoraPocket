@@ -8,6 +8,7 @@
 //! a main loop that sleeps in `poll` can be woken.
 
 pub mod host;
+mod lrclib;
 
 use std::io::Read;
 use std::net::TcpStream;
@@ -34,12 +35,19 @@ const STREAM_POLL: Duration = Duration::from_secs(2);
 const RETRY_FIRST: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(8);
 const FETCH_THREADS: usize = 3;
+/// Pictures come on threads of their own, so a list page never waits
+/// behind a row of covers.
+const ART_THREADS: usize = 4;
+/// Thumbnails already decoded, kept for when a row comes back into view.
+const ART_KEPT: usize = 160;
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Client {
     commands: Sender<Request>,
     fetches: Sender<Request>,
+    arts: Sender<Request>,
+    lyrics: Sender<(u64, sonora_ui::lyrics::Song)>,
     pub events: Receiver<Event>,
     kick: Arc<AtomicBool>,
 }
@@ -86,18 +94,48 @@ impl Client {
             });
         }
 
+        let (arts, art_queue) = channel::<Request>();
+        let art_queue = Arc::new(Mutex::new(art_queue));
+        let kept: Arc<Mutex<Vec<(String, Arc<Image>)>>> = Arc::new(Mutex::new(Vec::new()));
+        for _ in 0..ART_THREADS {
+            let (base, out, queue, kept) = (base.clone(), out.clone(), art_queue.clone(), kept.clone());
+            thread::spawn(move || loop {
+                let request = match queue.lock().unwrap().recv() {
+                    Ok(request) => request,
+                    Err(_) => return,
+                };
+                if let Request::Art { id, path, size } = request {
+                    let image = art(&base, &path, size, &kept);
+                    out.send(Event::Art { id, image });
+                }
+            });
+        }
+
         {
             let (base, out, kick) = (base.clone(), out.clone(), kick.clone());
             thread::spawn(move || run_stream(&base, out, kick));
         }
 
-        Client { commands, fetches, events: inbox, kick }
+        let (lyrics, lyrics_queue) = channel();
+        {
+            let out = out.clone();
+            thread::spawn(move || {
+                lrclib::run(lyrics_queue, |token, answer| out.send(Event::Reply { token, result: Ok(sonora_ui::lyrics::encode(&answer)) }))
+            });
+        }
+
+        Client { commands, fetches, arts, lyrics, events: inbox, kick }
     }
 
     pub fn send(&self, request: Request) {
         let _ = match request {
             Request::Post { .. } | Request::Delete { .. } => self.commands.send(request),
-            Request::Get { .. } | Request::Art { .. } => self.fetches.send(request),
+            Request::Get { .. } => self.fetches.send(request),
+            Request::Art { .. } => self.arts.send(request),
+            Request::Lyrics { token, song } => {
+                let _ = self.lyrics.send((token, song));
+                Ok(())
+            }
         };
     }
 
@@ -183,12 +221,64 @@ fn run_fetch(base: &str, request: Request, out: &Out) {
                 .and_then(|response| response.into_string().map_err(|e| e.to_string()));
             out.send(Event::Reply { token, result });
         }
-        Request::Art { id, path, size } => {
-            let image = fetch_art(&format!("{base}{path}"), size);
-            out.send(Event::Art { id, image });
-        }
         _ => {}
     }
+}
+
+/// The picture at an `/api/art` path, `size` pixels square at most. A
+/// provider's own picture is fetched from the provider, as Sonora's pages
+/// fetch it in the browser (the backend is not a general proxy and refuses
+/// it); the speakers' pictures, and the ones the backend keeps, come
+/// through the backend, which holds on to them.
+fn art(base: &str, path: &str, size: u32, kept: &Mutex<Vec<(String, Arc<Image>)>>) -> Option<Image> {
+    let key = format!("{size} {path}");
+    if let Some((_, image)) = kept.lock().unwrap().iter().find(|(k, _)| *k == key) {
+        return Some(Image { w: image.w, h: image.h, rgba: image.rgba.clone() });
+    }
+    let image = match provider_url(path) {
+        Some(url) => fetch_art(&url, size).or_else(|| fetch_art(&format!("{base}{path}"), size)),
+        None => fetch_art(&format!("{base}{path}"), size),
+    }?;
+    let mut kept = kept.lock().unwrap();
+    kept.push((key, Arc::new(Image { w: image.w, h: image.h, rgba: image.rgba.clone() })));
+    if kept.len() > ART_KEPT {
+        kept.remove(0);
+    }
+    Some(image)
+}
+
+/// The provider's address in an `/api/art?u=...` path, when it is a
+/// provider's and not a speaker's (port 1400) or the backend's own.
+fn provider_url(path: &str) -> Option<String> {
+    let query = path.strip_prefix("/api/art?")?;
+    let u = query.split('&').find_map(|pair| pair.strip_prefix("u="))?;
+    let url = percent_decode(u)?;
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?']).next().unwrap_or("");
+    (!host.ends_with(":1400") && !host.is_empty()).then_some(url)
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                out.push(u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 fn fetch_art(url: &str, size: u32) -> Option<Image> {
@@ -202,9 +292,12 @@ fn fetch_art(url: &str, size: u32) -> Option<Image> {
     };
     let mut bytes = Vec::new();
     response.into_reader().take(ART_LIMIT).read_to_end(&mut bytes).ok()?;
+    let fetched = started.elapsed().as_secs_f32();
     let image = decode_art(&bytes, size);
     if image.is_none() {
         log(&format!("art not decoded: {} bytes", bytes.len()));
+    } else {
+        log(&format!("art in {:.2} s ({fetched:.2} s fetching, {} KB): {}", started.elapsed().as_secs_f32(), bytes.len() / 1024, url.split('?').next().unwrap_or("")));
     }
     image
 }
@@ -310,6 +403,13 @@ fn run_stream(base: &str, out: Out, kick: Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_providers_picture_is_fetched_from_the_provider_and_a_speakers_from_the_backend() {
+        assert_eq!(provider_url("/api/art?u=https%3A%2F%2Fimages.example.com%2Fa.jpg%3Fw%3D60&s=64").as_deref(), Some("https://images.example.com/a.jpg?w=60"));
+        assert_eq!(provider_url("/api/art?u=http%3A%2F%2F10.0.0.9%3A1400%2Fgetaa%3Fs%3D1&s=64"), None);
+        assert_eq!(provider_url("/api/zones/x"), None);
+    }
 
     #[test]
     fn stream_messages_become_events() {

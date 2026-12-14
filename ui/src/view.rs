@@ -8,19 +8,25 @@ use crate::draw::{DrawList, Rect};
 use crate::drum::BASELINE_SHIFT;
 use crate::list::{Kind, STATUS_H};
 use crate::model::{format_time, parse_time};
-use crate::picture;
 use crate::strings::Key;
 use crate::style::{self, Style};
 use crate::text::{Fonts, TextStyle};
 use crate::{SCREEN_H, SCREEN_W};
 
-const W: f32 = SCREEN_W as f32;
-const H: f32 = SCREEN_H as f32;
+pub(crate) const W: f32 = SCREEN_W as f32;
+pub(crate) const H: f32 = SCREEN_H as f32;
 const STATUS_PAD: f32 = 14.0;
 const STATUS_TEXT: f32 = 12.0;
 const STATUS_BASELINE: f32 = 18.0;
 const COVER: f32 = 164.0;
 const SHEET_H: f32 = 46.0;
+/// Where Now Playing puts its cover: its top left corner.
+const NOW_COVER_AT: (f32, f32) = (20.0, STATUS_H + 14.0);
+
+/// The cover on Now Playing: its middle and half its side.
+pub(crate) fn now_cover() -> (f32, f32, f32) {
+    (NOW_COVER_AT.0 + COVER / 2.0, NOW_COVER_AT.1 + COVER / 2.0, COVER / 2.0)
+}
 
 impl App {
     pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts) {
@@ -32,10 +38,14 @@ impl App {
         let behind_list = matches!(self.top(), Screen::List(_));
         let backdrop = |index: usize| if behind_list { style::wall_id(index) } else { style::calm_id(index) };
         let index = self.worn_index();
-        if self.images.contains(backdrop(index)) {
+        if let Some((frame, fade, was)) = self.motion_frame() {
+            if let Some(was) = was {
+                list.image(Rect::new(0.0, 0.0, W, H), was, 1.0);
+            }
+            list.image(Rect::new(0.0, 0.0, W, H), frame, fade);
+        } else if self.images.contains(backdrop(index)) {
             list.image(Rect::new(0.0, 0.0, W, H), backdrop(index), 1.0);
         }
-        picture::draw(list, style.picture, self.time, W, H);
         // The style faded out of, going.
         if let Some((gone, left)) = self.fading() {
             let was = &style::ALL[gone];
@@ -50,7 +60,7 @@ impl App {
             Screen::Entry(entry) => entry.draw(list, fonts, style, W, H),
             Screen::List(screen) => {
                 let id = |art: &str| App::art_id(&art_path(art, THUMB_ART));
-                screen.draw(list, fonts, style, &self.images, id, W, H, self.t(Key::Loading));
+                screen.draw(list, fonts, style, &self.images, id, W, H, self.t(Key::Loading), &self.prose(screen));
                 // With no rooms to list, say why above the row that is
                 // always there.
                 if screen.kind == Kind::Rooms && (!self.have_state || self.state.zones.is_empty()) {
@@ -92,6 +102,12 @@ impl App {
         };
         let name = fonts.fit(&name, text, W / 2.0);
         fonts.draw(list, &name, x + 19.0, STATUS_BASELINE, text);
+        // With Debug on, the frames drawn in the last second, in the middle.
+        if self.settings.debug {
+            let fps = format!("{:.0} fps", self.fps);
+            let w = fonts.width(&fps, text);
+            fonts.draw(list, &fps, ((W - w) / 2.0).round(), STATUS_BASELINE, TextStyle { color: style.accent, ..text });
+        }
 
         let right = W - STATUS_PAD;
         let clock_w = fonts.draw_right(list, &self.clock, right, STATUS_BASELINE, text);
@@ -123,8 +139,7 @@ impl App {
     fn draw_now(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
         let Some(zone) = self.controlled() else { return };
         let t = &zone.transport;
-        let left = 20.0;
-        let top = STATUS_H + 14.0;
+        let (left, top) = NOW_COVER_AT;
 
         // The cover, or its empty place.
         let cover = Rect::new(left, top, COVER, COVER);

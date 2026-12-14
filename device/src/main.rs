@@ -54,8 +54,12 @@ use sonora_ui::model::{Event, Request};
 use sonora_ui::sample;
 use sonora_ui::text::Fonts;
 
-/// About 30 frames a second while something moves.
+/// The shortest gap from one frame's start to the next: about 30 frames a
+/// second while something changes, and while the hand makes something glide,
+/// as fast as the panel refreshes (about 63 Hz; presenting waits for it, and
+/// this floor only guards against a flip that returns early).
 const FRAME: Duration = Duration::from_millis(33);
+const GLIDE_FRAME: Duration = Duration::from_millis(12);
 /// How often to look at the clock and the battery when nothing happens.
 const LOOK_EVERY: Duration = Duration::from_secs(20);
 /// The longest the loop sleeps, so an announced shutdown is seen in time.
@@ -129,6 +133,7 @@ fn send(app: &mut App, client: &Option<Client>, read_only: bool) {
             (Some(client), request) => client.send(request),
             (None, Request::Get { token, path }) => app.event(Event::Reply { token, result: sample::reply(&path) }),
             (None, Request::Art { id, .. }) => app.event(Event::Art { id, image: None }),
+            (None, Request::Lyrics { token, .. }) => app.event(Event::Reply { token, result: Ok(sample::lyrics()) }),
             (None, _) => {}
         }
     }
@@ -362,6 +367,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut ready_written = false;
     let mut shutdown: Option<String> = None;
     let (mut frames, mut build_time, mut draw_time, mut present_time) = (0u32, Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let (mut fps_count, mut fps_since) = (0u32, started);
 
     while !STOP.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -407,9 +413,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             match input {
                 Input::Power if screen.lit => screen.off(&mut display, SLEEP_AFTER_POWER),
-                // The first key in the dark only lights the screen.
-                _ if !screen.lit => screen.on(&mut app),
-                Input::Power => {}
+                // In the dark only the power key lights the screen; every
+                // other key is ignored.
+                Input::Power => screen.on(&mut app),
+                _ if !screen.lit => {}
                 input => {
                     screen.last_input = now;
                     app.input(input);
@@ -586,7 +593,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        let dt = (now - last_tick).as_secs_f32().min(0.25);
+        // Frames drawn in each second, for the Debug setting's counter.
+        if now - fps_since >= Duration::from_secs(1) {
+            app.set_fps(fps_count as f32 / (now - fps_since).as_secs_f32());
+            fps_count = 0;
+            fps_since = now;
+        }
+        let dt = (now - last_tick).as_secs_f32();
         last_tick = now;
         app.set_clock(sonora_client::host::now_utc());
         let draw = app.tick(dt);
@@ -613,6 +626,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             frames += 1;
+            fps_count += 1;
             build_time += t1 - t0;
             draw_time += t2 - t1;
             present_time += t3 - t2;
@@ -623,7 +637,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let wake = app.wake_in().filter(|_| screen.lit);
         let moving = wake.is_some_and(|w| w < 0.1);
         let mut wait = match wake {
-            Some(seconds) => Duration::from_secs_f32(seconds).max(FRAME.saturating_sub(now.elapsed())),
+            Some(seconds) => Duration::from_secs_f32(seconds).max((if app.gliding() { GLIDE_FRAME } else { FRAME }).saturating_sub(now.elapsed())),
             None => IDLE_WAKE,
         };
         if let Some(timer) = key_timer {

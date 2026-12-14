@@ -387,7 +387,9 @@ mod tests {
 
     #[test]
     fn quads_match_the_software_picture() {
-        for style in [crate::style::BASIC_BLACK, crate::style::CITY_LIGHTS] {
+        // A dark ground and a light one; a picture in motion is an image, which this skips.
+        let light = crate::style::ALL.iter().position(|s| s.light && s.motion.is_none()).unwrap();
+        for style in [crate::style::BASIC_BLACK, light] {
             let mut app = sample_app(style);
             app.tick(4.0);
             let mut fonts = Fonts::new();

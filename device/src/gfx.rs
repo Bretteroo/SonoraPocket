@@ -271,7 +271,7 @@ pub struct Display {
     splash: Option<std::os::unix::net::UnixStream>,
     asked_splash: bool,
     atlas: c_uint,
-    images: HashMap<ImageId, c_uint>,
+    images: HashMap<ImageId, (c_uint, u64)>,
     pub renderer: String,
 }
 
@@ -485,8 +485,8 @@ impl Display {
             }
             frame.uploaded();
 
-            self.images.retain(|id, texture| {
-                let keep = images.contains(*id);
+            self.images.retain(|id, (texture, generation)| {
+                let keep = images.generation(*id) == Some(*generation);
                 if !keep {
                     glDeleteTextures(1, texture);
                 }
@@ -500,7 +500,7 @@ impl Display {
                 let Some(image) = images.get(id) else { continue };
                 let name = new_texture();
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA as i32, image.w as i32, image.h as i32, 0, GL_RGBA, GL_UNSIGNED_BYTE, image.rgba.as_ptr().cast());
-                self.images.insert(id, name);
+                self.images.insert(id, (name, images.generation(id).unwrap_or(0)));
             }
 
             glClearColor(0.0, 0.0, 0.0, 1.0);
@@ -511,7 +511,7 @@ impl Display {
                 let name = match texture {
                     Texture::Atlas => self.atlas,
                     Texture::Image(id) => match self.images.get(&id) {
-                        Some(name) => *name,
+                        Some((name, _)) => *name,
                         None => continue,
                     },
                 };

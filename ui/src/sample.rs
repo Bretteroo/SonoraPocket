@@ -45,7 +45,7 @@ pub const STATE: &str = r#"{
      "transport": {"state": "PLAYING", "is_playing": true, "source": "service_track", "title": "Window Seat", "artist": "The Low Tides", "album": "Glass Harbor",
        "rel_time": "0:01:47", "position_age": 0.0, "track_duration": "0:03:58", "track_number": 3, "queue_length": 11, "media_uri": "x-rincon-queue:RINCON_SAMPLE05#0",
        "play_mode": "NORMAL", "can_pause": true, "can_seek": true, "can_next": true, "can_previous": true, "can_shuffle": true, "can_repeat": true, "can_crossfade": true}},
-    {"uuid": "RINCON_SAMPLE06", "name": "Studio", "host": "192.0.2.16", "online": true, "volume": 15, "is_coordinator": true, "supports_line_in": true,
+    {"uuid": "RINCON_SAMPLE06", "name": "Studio", "host": "192.0.2.16", "online": true, "volume": 15, "is_coordinator": true, "supports_line_in": true, "line_in_connected": true,
      "group_members": ["RINCON_SAMPLE06"], "group_volume": 15,
      "transport": {"state": "PAUSED_PLAYBACK", "source": "service_track", "title": "Juniper Coast", "artist": "Paper Satellites", "album": "Low Orbit",
        "rel_time": "0:00:00", "track_duration": "0:04:44", "track_number": 1, "queue_length": 1, "media_uri": "x-rincon-queue:RINCON_SAMPLE06#0",
@@ -100,4 +100,16 @@ pub fn reply(path: &str) -> Result<String, String> {
         r#"{"items": [], "total": 0}"#
     };
     Ok(body.to_owned())
+}
+
+/// Made-up words for any song of the made-up household, timed every few
+/// seconds from the start, as the host would answer a lookup.
+pub fn lyrics() -> String {
+    let words = [
+        "", "Window seat and the harbor lights", "Counting boats on a Sunday night", "Paper tickets in a coat of blue",
+        "Every station leads me back to you", "", "Hold the line while the tide comes in", "Glass and water and the evening wind",
+        "Say the word and I'll stay right here", "Window seat for another year",
+    ];
+    let lines = (0..60).map(|i| (8.0 + i as f32 * 4.0, words[i % words.len()].to_owned())).collect();
+    crate::lyrics::encode(&crate::lyrics::Answer::Timed(lines))
 }

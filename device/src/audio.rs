@@ -12,6 +12,12 @@
 //! The device stays open, playing silence, for a few seconds after the
 //! last sound, so that a turn of the wheel ticks without waiting each time
 //! for the codec to start.
+//!
+//! The order is the platform's own player's: the stream is opened and
+//! prepared first, which powers the codec and its plug detector; then the
+//! level is set and the output's switch turned on, which completes the path
+//! and powers the amplifier; the switch is put back when the stream closes.
+//! The platform's activity lock is held, shared, while a stream is open.
 
 use std::ffi::{c_char, c_int, c_long, c_uint, c_void, CStr};
 use std::process::Command;
@@ -82,15 +88,39 @@ impl Audio {
     }
 }
 
-/// The speaker when no plug is in, else the headphones. The driver keeps
-/// the two apart and refuses the speaker while a plug is in.
-fn route() {
-    let set = |control: &str, on: bool| {
-        Command::new("amixer").args(["-q", "-c", CARD, "sset", control, if on { "on" } else { "off" }]).status().map(|s| s.success()).unwrap_or(false)
-    };
-    if !set("Speaker", true) {
-        set("Headphone", true);
+/// Master on the speaker, and on headphones, in dB: the platform player's.
+const SPEAKER_DB: &str = "-3dB";
+const HEADPHONE_DB: &str = "-24dB";
+
+fn amixer(args: &[&str]) -> bool {
+    Command::new("amixer").args(["-q", "-c", CARD, "--"]).args(args).status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// The speaker when no plug is in, else the headphones, at its level; the
+/// driver refuses the speaker while a plug is in. Returns the switch
+/// turned on, to be turned off again when the stream closes.
+fn route() -> Option<&'static str> {
+    amixer(&["sset", "Master", SPEAKER_DB]);
+    if amixer(&["sset", "Speaker", "on"]) {
+        return Some("Speaker");
     }
+    amixer(&["sset", "Master", HEADPHONE_DB]);
+    if amixer(&["sset", "Headphone", "on"]) {
+        return Some("Headphone");
+    }
+    eprintln!("audio: neither output could be switched on");
+    None
+}
+
+/// The platform's activity lock, shared: the player does not sleep under
+/// a sound. None when the platform is asleep or going to sleep.
+fn lease() -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    if !std::path::Path::new("/run/y2").exists() {
+        return Some(std::fs::File::open("/dev/null").ok()?);
+    }
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).open("/run/y2/activity.lock").ok()?;
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0).then_some(file)
 }
 
 fn run(rx: Receiver<Sound>) {
@@ -113,8 +143,7 @@ fn run(rx: Receiver<Sound>) {
             }
         }
         let Some(lib) = &alsa else { continue };
-        // The outputs are not switched under a running stream.
-        route();
+        let Some(_lease) = lease() else { continue };
         let mut pcm: Pcm = std::ptr::null_mut();
         // SND_PCM_STREAM_PLAYBACK 0, blocking.
         if unsafe { (lib.open)(&mut pcm, DEVICE.as_ptr(), 0, 0) } < 0 {
@@ -127,6 +156,9 @@ fn run(rx: Receiver<Sound>) {
             unsafe { (lib.close)(pcm) };
             continue;
         }
+        // Prepared and not yet started: the outputs may be switched now,
+        // and not once the stream runs.
+        let pin = route();
 
         // What is still to be heard, mixed, one channel.
         let mut pending: Vec<i32> = samples(first, &mut cache).iter().map(|&s| s as i32).collect();
@@ -176,6 +208,9 @@ fn run(rx: Receiver<Sound>) {
         unsafe {
             (lib.drain)(pcm);
             (lib.close)(pcm);
+        }
+        if let Some(pin) = pin {
+            amixer(&["sset", pin, "off"]);
         }
     }
 }
