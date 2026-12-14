@@ -1,6 +1,6 @@
 [package]
 name = "sonora-client"
-description = "Carries the Y2 interface's requests to a Sonora backend and brings its events back."
+description = "Carries the Sonora Pocket interface's requests to a Sonora backend and brings its events back."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

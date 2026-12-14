@@ -13,9 +13,9 @@ pub const STATE: &str = r#"{
   "households": [{"id": "Sonos_SAMPLE", "generation": "S2",
     "zone_uuids": ["RINCON_SAMPLE01", "RINCON_SAMPLE02", "RINCON_SAMPLE03", "RINCON_SAMPLE04", "RINCON_SAMPLE05", "RINCON_SAMPLE06", "RINCON_SAMPLE07", "RINCON_SAMPLE08"],
     "players": [
-      {"uuid": "RINCON_SAMPLE05", "name": "Study", "role": "", "model": "Five", "display_version": "16.4", "software_version": "86.1-61010", "online": true, "serial": "00-0E-58-00-00-05:A", "host": "192.0.2.15"},
-      {"uuid": "RINCON_SAMPLE06", "name": "Studio", "role": "L", "model": "Era 100", "display_version": "16.5", "software_version": "86.2-62030", "online": true, "host": "192.0.2.16"},
-      {"uuid": "RINCON_SAMPLE09", "name": "Studio", "role": "R", "model": "Era 100", "display_version": "16.5", "software_version": "86.2-62030", "online": true, "host": "192.0.2.19"}
+      {"uuid": "RINCON_SAMPLE05", "zone": "RINCON_SAMPLE05", "name": "Study", "role": "", "model": "Five", "display_version": "16.4", "software_version": "86.1-61010", "online": true, "serial": "00-0E-58-00-00-05:A", "host": "192.0.2.15"},
+      {"uuid": "RINCON_SAMPLE06", "zone": "RINCON_SAMPLE06", "name": "Studio", "role": "L", "model": "Era 100", "display_version": "16.5", "software_version": "86.2-62030", "online": true, "host": "192.0.2.16"},
+      {"uuid": "RINCON_SAMPLE09", "zone": "RINCON_SAMPLE06", "name": "Studio", "role": "R", "model": "Era 100", "display_version": "16.5", "software_version": "86.2-62030", "online": true, "host": "192.0.2.19"}
     ]}],
   "groups": [
     {"id": "g1", "household": "Sonos_SAMPLE", "coordinator": "RINCON_SAMPLE01", "members": ["RINCON_SAMPLE01"], "name": "Hall"},
@@ -50,7 +50,9 @@ pub const STATE: &str = r#"{
      "group_members": ["RINCON_SAMPLE05"], "group_volume": 23,
      "transport": {"state": "PLAYING", "is_playing": true, "source": "service_track", "title": "Window Seat", "artist": "The Low Tides", "album": "Glass Harbor",
        "rel_time": "0:01:47", "position_age": 0.0, "track_duration": "0:03:58", "track_number": 3, "queue_length": 11, "media_uri": "x-rincon-queue:RINCON_SAMPLE05#0",
-       "play_mode": "NORMAL", "can_pause": true, "can_seek": true, "can_next": true, "can_previous": true, "can_shuffle": true, "can_repeat": true, "can_crossfade": true}},
+       "play_mode": "NORMAL", "can_pause": true, "can_seek": true, "can_next": true, "can_previous": true, "can_shuffle": true, "can_repeat": true, "can_crossfade": true,
+       "service_name": "Harbor Music", "track_uri": "x-sonos-http:track%3a1001.flac", "audio_codec": "flac", "audio_mime": "audio/flac", "audio_lossless": true,
+       "audio_bitrate": 1411, "audio_bit_depth": 24, "audio_sample_rate": 96000}},
     {"uuid": "RINCON_SAMPLE06", "name": "Studio", "host": "192.0.2.16", "online": true, "volume": 15, "is_coordinator": true, "supports_line_in": true, "line_in_connected": true,
      "group_members": ["RINCON_SAMPLE06"], "group_volume": 15,
      "transport": {"state": "PAUSED_PLAYBACK", "source": "service_track", "title": "Juniper Coast", "artist": "Paper Satellites", "album": "Low Orbit",

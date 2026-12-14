@@ -1,18 +1,17 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Cross-build the player binary for the Y2 (32-bit ARM, hard float).
+# Cross-build Sonora Pocket and Doom for one player.
 #
-#   Y2_TOOLCHAIN_BIN  directory holding arm-none-linux-gnueabihf-gcc
-#   Y2_SYSROOT_LIB    directory holding the player's libdrm, libgbm, libEGL
-#                     and libGLESv2 (copied from /usr/lib on the player)
+#   scripts/build-device.sh DEVICE [CARGO ARGS]
+#
+# The player's facts (its CPU, its compiler, where its libraries are) come
+# from devices/DEVICE/device.env. The program is
+# target/<its Rust target>/release/sonora-pocket.
 set -eu
-: "${Y2_TOOLCHAIN_BIN:?set Y2_TOOLCHAIN_BIN}"
-: "${Y2_SYSROOT_LIB:?set Y2_SYSROOT_LIB}"
-export Y2_SYSROOT_LIB
-export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$Y2_TOOLCHAIN_BIN/arm-none-linux-gnueabihf-gcc"
-# For the crates with C in them.
-export CC_armv7_unknown_linux_gnueabihf="$Y2_TOOLCHAIN_BIN/arm-none-linux-gnueabihf-gcc"
-export AR_armv7_unknown_linux_gnueabihf="$Y2_TOOLCHAIN_BIN/arm-none-linux-gnueabihf-ar"
-cd "$(dirname "$0")/.."
-exec cargo build --release -p sonora-y2 --target armv7-unknown-linux-gnueabihf "$@"
+. "$(dirname "$0")/device-env.sh"
+shift
+cd "$top"
+# Doom is a program of its own (doom/), built beside the app.
+scripts/build-doom.sh "$device" >/dev/null
+exec cargo build --release -p "$PACKAGE" --target "$RUST_TARGET" "$@"

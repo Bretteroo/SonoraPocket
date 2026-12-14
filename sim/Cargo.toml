@@ -1,6 +1,6 @@
 [package]
 name = "sonora-sim"
-description = "The Y2 interface in a 480x360 desktop window."
+description = "The Sonora Pocket interface in a desktop window, at any player's screen size."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

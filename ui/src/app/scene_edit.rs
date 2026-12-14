@@ -566,7 +566,7 @@ impl App {
         let token = self.next_id;
         self.next_id += 1;
         self.scene_tokens.insert(token, (text(&body, "name"), false));
-        self.requests.push(Request::PostFor { token, path: "/api/scenes/apply?page=y2".to_owned(), body: body.to_string() });
+        self.requests.push(Request::PostFor { token, path: format!("/api/scenes/apply?page=pocket-{}", self.device.id), body: body.to_string() });
         self.scene_tried = true;
         self.refresh(|_| false);
     }

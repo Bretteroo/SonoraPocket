@@ -5,7 +5,7 @@
 //! gives the light there and, apart, its points of light too small to
 //! matter to the type over them (`spark`), which the bound leaves alone.
 
-use super::PictureFn;
+use super::{PictureFn, PrepareFn};
 
 mod lava;
 mod lights;
@@ -37,9 +37,10 @@ pub const NAMES: &[&str] = &[
     "lava", "lights", "field", "warp", "silk", "city", "scope", "record", "cumulus", "pool", "ridges", "shore", "bubbles", "leaves", "rain", "snow", "mobile", "kaleidoscope", "glass", "halftone", "tiles", "pointillist", "curtain", "scales",
 ];
 
-/// A picture by its name, and whether it is fine (drawn at more points).
-pub fn get(name: &str) -> Option<(PictureFn, bool)> {
-    Some(match name {
+/// A picture by its name, whether it is fine (drawn at more points), and
+/// what it works out once a frame, if anything.
+pub fn get(name: &str) -> Option<(PictureFn, bool, Option<PrepareFn>)> {
+    let (picture, fine) = match name {
         "lava" => (lava::picture as PictureFn, false),
         "lights" => (lights::picture as PictureFn, true),
         "field" => (field::picture as PictureFn, true),
@@ -65,5 +66,33 @@ pub fn get(name: &str) -> Option<(PictureFn, bool)> {
         "scales" => (scales::picture as PictureFn, true),
         "rain" => (rain::picture as PictureFn, true),
         _ => return None,
-    })
+    };
+    let prepare: Option<PrepareFn> = match name {
+        "lava" => lava::PREPARE,
+        "lights" => lights::PREPARE,
+        "field" => field::PREPARE,
+        "warp" => warp::PREPARE,
+        "silk" => silk::PREPARE,
+        "city" => city::PREPARE,
+        "scope" => scope::PREPARE,
+        "record" => record::PREPARE,
+        "shore" => shore::PREPARE,
+        "leaves" => leaves::PREPARE,
+        "bubbles" => bubbles::PREPARE,
+        "cumulus" => cumulus::PREPARE,
+        "pool" => pool::PREPARE,
+        "ridges" => ridges::PREPARE,
+        "snow" => snow::PREPARE,
+        "mobile" => mobile::PREPARE,
+        "kaleidoscope" => kaleidoscope::PREPARE,
+        "glass" => glass::PREPARE,
+        "halftone" => halftone::PREPARE,
+        "tiles" => tiles::PREPARE,
+        "pointillist" => pointillist::PREPARE,
+        "curtain" => curtain::PREPARE,
+        "scales" => scales::PREPARE,
+        "rain" => rain::PREPARE,
+        _ => None,
+    };
+    Some((picture, fine, prepare))
 }

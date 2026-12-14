@@ -1,8 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["ui", "client", "update", "sim", "device"]
-# The player binary links the player's graphics libraries, so plain
-# `cargo build` and `cargo test` leave it out.
+# Shared: the interface, the backend client, updates, the desktop
+# simulator, and the runtime for Linux players. Each player has its own
+# crate under devices/ (docs/ADDING-A-DEVICE.md).
+members = ["ui", "client", "update", "sim", "runtime", "devices/y2"]
+# The runtime and the players link the players' graphics libraries, so
+# plain `cargo build` and `cargo test` leave them out.
 default-members = ["ui", "client", "update", "sim"]
 
 [workspace.package]

@@ -5,7 +5,7 @@
 //! Everything is a quad that samples a texture and multiplies it by a
 //! color. Glyphs and shape masks live in one atlas of coverage values;
 //! pictures have a texture each. The fragment shader does no arithmetic on
-//! texture coordinates, which is what the Y2's Mali-400 needs.
+//! texture coordinates, which is what a Mali-400, as in the Y2, needs.
 //!
 //! This module only builds the vertices and says what to upload. The host
 //! owns the GL calls.
@@ -17,7 +17,6 @@ use crate::draw::{Cmd, DrawList, Rect};
 use crate::image::ImageId;
 use crate::shape;
 use crate::text::{Fonts, GlyphKey};
-use crate::{SCREEN_H, SCREEN_W};
 
 pub const ATLAS_SIZE: u32 = 1024;
 const DISC_SIZE: u32 = 64;
@@ -250,8 +249,8 @@ impl Tessellator {
         } else {
             let left = rect.x.floor().max(0.0);
             let top = rect.y.floor().max(0.0);
-            let right = (rect.x + rect.w).ceil().min(SCREEN_W as f32);
-            let bottom = (rect.y + rect.h).ceil().min(SCREEN_H as f32);
+            let right = (rect.x + rect.w).ceil().min(crate::screen().0 as f32);
+            let bottom = (rect.y + rect.h).ceil().min(crate::screen().1 as f32);
             if right <= left || bottom <= top {
                 return Ok(());
             }
@@ -331,7 +330,8 @@ mod tests {
     use crate::raster::Canvas;
 
     fn sample_app(style: usize) -> App {
-        let mut app = App::new(crate::app::Settings { style, room_name: "Study".into(), ..Default::default() });
+        let mut app = App::new(crate::app::Settings { style, room_name: "Study".into(), ..Default::default() }, crate::device::TEST);
+        app.skip_boot();
         app.event(Event::Snapshot(Box::new(sample::state())));
         app.set_time(21, 41);
         app.set_battery(Some(0.8));
@@ -341,9 +341,11 @@ mod tests {
     /// Draw the tessellated frame the way the GPU would: nearest texel,
     /// straight alpha. Only the atlas is sampled; pictures are skipped.
     fn render(t: &Tessellator, atlas: &[u8]) -> Vec<[f32; 3]> {
-        let (w, h) = (SCREEN_W as usize, SCREEN_H as usize);
+        let (w, h) = (crate::screen().0 as usize, crate::screen().1 as usize);
         let mut out = vec![[0.0f32; 3]; w * h];
-        for quad in t.vertices.chunks(6) {
+        // Pictures are left out here as the software side leaves them out.
+        let atlas_quads = t.batches.iter().filter(|b| matches!(b.texture, Texture::Atlas)).flat_map(|b| (b.first as usize..(b.first + b.count) as usize).step_by(6));
+        for quad in atlas_quads.map(|first| &t.vertices[first..first + 6]) {
             let (tl, tr, bl) = (quad[0], quad[1], quad[2]);
             let (x0, y0, x1, y1) = (tl.pos[0], tl.pos[1], tr.pos[0], bl.pos[1]);
             for y in (y0.floor().max(0.0) as usize)..(y1.ceil().min(h as f32) as usize) {
@@ -396,7 +398,7 @@ mod tests {
             let mut list = DrawList::default();
             app.draw(&mut list, &mut fonts);
 
-            let mut canvas = Canvas::new(SCREEN_W, SCREEN_H);
+            let mut canvas = Canvas::new(crate::screen().0, crate::screen().1);
             canvas.draw(&list, &fonts, &Images::default());
 
             let mut t = Tessellator::new();
@@ -408,10 +410,11 @@ mod tests {
 
             let mut total = 0.0f64;
             let mut worst = 0.0f32;
-            for y in 0..SCREEN_H {
-                for x in 0..SCREEN_W {
+            let (sw, sh) = crate::screen();
+            for y in 0..sh {
+                for x in 0..sw {
                     let rgb = canvas.rgb(x, y);
-                    let p = quads[(y * SCREEN_W + x) as usize];
+                    let p = quads[(y * sw + x) as usize];
                     for (i, shift) in [16, 8, 0].iter().enumerate() {
                         let want = ((rgb >> shift) & 0xff) as f32 / 255.0;
                         let diff = (want - p[i]).abs();
@@ -420,7 +423,7 @@ mod tests {
                     }
                 }
             }
-            let mean = total / (SCREEN_W * SCREEN_H * 3) as f64;
+            let mean = total / (sw * sh * 3) as f64;
             assert!(mean < 0.004, "style {style}: mean difference {mean}");
             assert!(worst < 0.6, "style {style}: worst difference {worst}");
         }

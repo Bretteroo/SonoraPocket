@@ -185,8 +185,34 @@ fn theme_catalogs(path: &Path) -> BTreeMap<String, Catalog> {
     out
 }
 
+/// Every player's profile, from the `device.env` in each folder under
+/// `devices/`: its id, its name and its screen.
+fn profiles(devices: &Path, out: &Path) {
+    println!("cargo:rerun-if-changed={}", devices.display());
+    let mut found = Vec::new();
+    for entry in fs::read_dir(devices).into_iter().flatten().flatten() {
+        let file = entry.path().join("device.env");
+        let Ok(text) = fs::read_to_string(&file) else { continue };
+        println!("cargo:rerun-if-changed={}", file.display());
+        let value = |key: &str| {
+            text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().trim_matches('"').to_owned())
+        };
+        let need = |key: &str| value(key).unwrap_or_else(|| panic!("{} has no {key}", file.display()));
+        let number = |key: &str| need(key).parse::<u32>().unwrap_or_else(|_| panic!("{key} in {} is not a number", file.display()));
+        found.push((need("DEVICE"), need("NAME"), number("SCREEN_WIDTH"), number("SCREEN_HEIGHT")));
+    }
+    found.sort();
+    let mut code = String::from("pub const ALL: &[Profile] = &[\n");
+    for (id, name, width, height) in &found {
+        code += &format!("    Profile {{ id: {id:?}, name: {name:?}, width: {width}, height: {height} }},\n");
+    }
+    code += "];\n";
+    fs::write(out.join("profiles.rs"), code).unwrap();
+}
+
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    profiles(&manifest.join("../devices"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::build(&manifest.join("styles"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
     let keys_file = manifest.join("strings/keys.txt");
     println!("cargo:rerun-if-changed={}", keys_file.display());
@@ -199,6 +225,9 @@ fn main() {
         panic!("no Sonora sources at {}. Run scripts/fetch-sonora.sh with the path of a Sonora checkout.", source.display());
     }
     println!("cargo:rerun-if-changed={}", source.join("PIN").display());
+    styles::boot_letters(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
+    styles::glyphs(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
+    styles::room_icons(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     zones(&source.join("app/frontend/src/lib/timezones.js"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
 
     let mut catalogs: BTreeMap<String, Catalog> = BTreeMap::new();

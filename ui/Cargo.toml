@@ -1,6 +1,6 @@
 [package]
 name = "sonora-ui"
-description = "Screens, text and drawing for Sonora on the Innioasis Y2. No device or network access."
+description = "Screens, text and drawing for Sonora Pocket, at each player's screen size. No device or network access."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

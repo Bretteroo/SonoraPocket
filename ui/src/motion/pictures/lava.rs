@@ -5,6 +5,10 @@
 
 use crate::motion::glsl::*;
 use crate::motion::Stage;
+use crate::motion::PrepareFn;
+
+/// What the picture works out once a frame: nothing yet.
+pub const PREPARE: Option<PrepareFn> = None;
 
 pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
     let spark = V3::default();
@@ -18,10 +22,10 @@ pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
         let h = hash22(v2(k, 4.0 + s.seed));
         let ph = TAU * h.x;
         let pace = 0.55 + 0.9 * h.y;
-        let c = v2(-1.75 + 3.5 * fract(0.618 * k + 0.21) + 0.22 * (t * 0.6 * pace + 2.0 * ph).sin(), 1.05 * (t * pace + ph).sin());
-        let r = (0.115 + 0.1 * h.y) * (1.0 + 0.1 * (t * 2.1 + k).sin());
+        let c = v2(-1.75 + 3.5 * fract(0.618 * k + 0.21) + 0.22 * (t * 0.6 * pace + 2.0 * ph).fsin(), 1.05 * (t * pace + ph).fsin());
+        let r = (0.115 + 0.1 * h.y) * (1.0 + 0.1 * (t * 2.1 + k).fsin());
         let mut d = q - c;
-        d.y *= 1.0 - 0.14 * (t * pace + ph).cos();
+        d.y *= 1.0 - 0.14 * (t * pace + ph).fcos();
         f += r * r / (d.dot(d) + 0.001);
     }
     // What has pooled at the foot of the lamp, and gathered at its head.
@@ -34,6 +38,6 @@ pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
     col = col.mix(s.c[3], wax);
     col = col.mix(s.c[4], wax * core);
     // The lamp's own light, behind the cover of what plays.
-    col += s.c[2] * 0.55 * s.art[3] * (-s.cover_edge(p, 0.0).max(0.0) / 70.0).exp();
+    col += s.c[2] * 0.55 * s.art[3] * (-s.cover_edge(p, 0.0).max(0.0) / 70.0).fexp();
     (col, spark)
 }

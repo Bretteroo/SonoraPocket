@@ -2,6 +2,9 @@
 
 //! Updating the app over the network.
 //!
+//! Each player has its own releases: a manifest names the player it is for
+//! (`y2`), and one for another is refused.
+//!
 //! A release is a signed manifest and two archives: the app (this binary
 //! and Sonora's backend) and the runtime (Python and its packages), which
 //! changes rarely and is fetched only when the manifest names one the
@@ -12,12 +15,10 @@
 //!
 //!   <root>/current        -> versions/<version>    what runs
 //!   <root>/previous       -> versions/<version>    what ran before
-//!   <root>/versions/<v>/  sonora-y2, app/, VERSION, RUNTIME
+//!   <root>/versions/<v>/  sonora-pocket, app/, VERSION, RUNTIME
 //!   <root>/runtimes/<id>/ python/, site/
 //!   <root>/updates/       downloads in progress
 
-pub mod foreground;
-pub mod platform;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -35,11 +36,13 @@ use serde_json::Value;
 use sonora_ui::app::Update;
 
 /// Where releases are published, unless `<root>/update-url` names
-/// another place.
-const DEFAULT_URL: &str = match option_env!("SONORA_Y2_UPDATE_URL") {
+/// another place. Each player's manifest is `manifest-<player>.json` there.
+const RELEASES: &str = match option_env!("SONORA_POCKET_RELEASES") {
     Some(url) => url,
-    None => "https://github.com/Bretteroo/sonora-y2/releases/latest/download/manifest.json",
+    None => "https://github.com/Bretteroo/SonoraPocket/releases/latest/download",
 };
+/// The app's program, in each version's folder.
+pub const PROGRAM: &str = "sonora-pocket";
 const RELEASE_KEY: &str = include_str!("../release-key.pub");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MANIFEST_LIMIT: u64 = 64 * 1024;
@@ -47,8 +50,52 @@ const PART_LIMIT: u64 = 400 * 1024 * 1024;
 /// Starts without a healthy run before the version before is put back.
 const START_LIMIT: u32 = 3;
 
+/// The system under the app, where it says: the number of the contract
+/// between it and its foreground app, and its release. A version written
+/// against another contract is not offered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct System {
+    pub api: u64,
+    pub release: String,
+    /// Where the system says: the number of its installed release in its
+    /// own updates, which only grows.
+    pub sequence: Option<u64>,
+}
+
+/// A system release that a Sonora Pocket release bundles: the system's
+/// own signed package, named here so that only that one is installed. The
+/// system's updater checks the package itself; these say which package.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SystemPart {
+    /// Its name, for the owner ("1.0.0-beta.9.4").
+    pub release: String,
+    /// Its number in the system's updates.
+    pub sequence: u64,
+    /// Where the system's updater finds the package's manifest.
+    pub manifest_url: String,
+    /// The SHA-256 of that manifest.
+    pub manifest_sha256: String,
+}
+
+impl SystemPart {
+    /// True if `system` is older than this release.
+    pub fn newer_than(&self, system: Option<&System>) -> bool {
+        system.and_then(|s| s.sequence).is_some_and(|installed| self.sequence > installed)
+    }
+}
+
+impl System {
+    /// True if code written against contract `api` can run here.
+    pub fn runs(&self, api: u64) -> bool {
+        self.api == api
+    }
+}
+
 pub enum News {
     State(Update),
+    /// The system release this version bundles, while the player's system
+    /// is older; None when there is none to offer.
+    System(Option<SystemPart>),
     /// The new version is in place; restart to run it.
     Installed,
 }
@@ -62,12 +109,16 @@ struct Part {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Manifest {
+    /// The player it is for.
+    device: String,
     version: String,
     app: Part,
     runtime_id: String,
     runtime: Part,
-    /// The Y2Linux app contract this version was written against.
+    /// The system contract this version was written against.
     platform_api: u64,
+    /// A system release bundled with this version.
+    system: Option<SystemPart>,
 }
 
 pub struct Updater {
@@ -75,9 +126,13 @@ pub struct Updater {
     news: Sender<News>,
     wake: Arc<dyn Fn() + Send + Sync>,
     found: Arc<Mutex<Option<Manifest>>>,
+    /// The system release last offered.
+    system_found: Arc<Mutex<Option<SystemPart>>>,
     busy: Arc<AtomicBool>,
-    /// The Y2Linux this player runs, where it says.
-    platform: Option<platform::Platform>,
+    /// The player this is (`y2`).
+    device: String,
+    /// The system this player runs, where it says.
+    system: Option<System>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -102,6 +157,11 @@ fn plain_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
 }
 
+/// The manifest of player `device`'s releases at `releases`.
+fn manifest_url(releases: &str, device: &str) -> String {
+    format!("{}/manifest-{device}.json", releases.trim_end_matches('/'))
+}
+
 /// Read a manifest and check its signature against `key` (hex).
 fn parse_manifest(text: &str, base: &str, key: &str) -> Result<Manifest, String> {
     let value: Value = serde_json::from_str(text).map_err(|_| "the manifest is not readable".to_owned())?;
@@ -116,26 +176,66 @@ fn parse_manifest(text: &str, base: &str, key: &str) -> Result<Manifest, String>
     let app = value.get("app").ok_or("the manifest lacks app")?;
     let runtime = value.get("runtime").ok_or("the manifest lacks runtime")?;
     let platform_api = value.get("platform").and_then(|p| p.get("api")).and_then(Value::as_u64).ok_or("the manifest lacks platform")?;
-    let manifest = Manifest { version: string(&value, "version")?, app: part(app)?, runtime_id: string(runtime, "id")?, runtime: part(runtime)?, platform_api };
+    let system = match value.get("system") {
+        None | Some(Value::Null) => None,
+        Some(s) => {
+            let part = SystemPart {
+                release: string(s, "release")?,
+                sequence: s.get("sequence").and_then(Value::as_u64).ok_or("the manifest's system lacks sequence")?,
+                manifest_url: string(s, "url")?,
+                manifest_sha256: string(s, "sha256")?.to_lowercase(),
+            };
+            // Each is one word of the signed text, and the address is
+            // fetched by the system's updater, which takes HTTPS only.
+            let word = |w: &str| !w.is_empty() && !w.chars().any(char::is_whitespace);
+            if !(word(&part.release) && word(&part.manifest_url) && part.manifest_url.starts_with("https://") && part.manifest_sha256.len() == 64 && unhex(&part.manifest_sha256).is_some()) {
+                return Err("the manifest's system part is not readable".into());
+            }
+            Some(part)
+        }
+    };
+    let manifest = Manifest { device: string(&value, "device")?, version: string(&value, "version")?, app: part(app)?, runtime_id: string(runtime, "id")?, runtime: part(runtime)?, platform_api, system };
     if !plain_name(&manifest.version) || !plain_name(&manifest.runtime_id) {
         return Err("the manifest names a version that cannot be a folder".into());
     }
-    let signature = unhex(&string(&value, "signature")?).ok_or("the signature is not readable")?;
     let key = unhex(key).ok_or("the release key is not readable")?;
-    UnparsedPublicKey::new(&ED25519, key).verify(signed_text(&manifest).as_bytes(), &signature).map_err(|_| "the update is not signed by the release key".to_owned())?;
+    let verify = |field: &str, text: &str| -> Result<(), String> {
+        let signature = unhex(&string(&value, field)?).ok_or("the signature is not readable")?;
+        UnparsedPublicKey::new(&ED25519, key.as_slice()).verify(text.as_bytes(), &signature).map_err(|_| "the update is not signed by the release key".to_owned())
+    };
+    // `signature` covers what every version reads, so one from before
+    // system parts still installs the app half; `system_signature` covers
+    // that and the system part.
+    verify("signature", &signed_text(&manifest))?;
+    if manifest.system.is_some() {
+        verify("system_signature", &system_signed_text(&manifest))?;
+    }
     Ok(manifest)
 }
 
-/// True if this player's Y2Linux can run the version in `manifest`.
-fn offered_here(manifest: &Manifest, platform: Option<&platform::Platform>) -> bool {
-    platform.is_none_or(|p| p.runs(manifest.platform_api))
+/// True if this player's system can run the version in `manifest`.
+fn offered_here(manifest: &Manifest, system: Option<&System>) -> bool {
+    system.is_none_or(|p| p.runs(manifest.platform_api))
 }
 
 /// The words the release key signs. `scripts/build-release.sh` writes the
 /// same ones.
 fn signed_text(m: &Manifest) -> String {
-    format!("sonora-y2 update v1\n{}\n{} {}\n{} {} {}\nplatform {}\n", m.version, m.app.sha256, m.app.size, m.runtime_id, m.runtime.sha256, m.runtime.size, m.platform_api)
+    format!("sonora-pocket update v2\ndevice {}\n{}\n{} {}\n{} {} {}\nplatform {}\n", m.device, m.version, m.app.sha256, m.app.size, m.runtime_id, m.runtime.sha256, m.runtime.size, m.platform_api)
 }
+
+/// The words `system_signature` signs: the rest, then the system part.
+fn system_signed_text(m: &Manifest) -> String {
+    let mut text = signed_text(m);
+    if let Some(s) = &m.system {
+        text.push_str(&format!("system {} {} {} {}\n", s.release, s.sequence, s.manifest_sha256, s.manifest_url));
+    }
+    text
+}
+
+/// Marks that the version installed bundles a system release, so the next
+/// start looks for it soon rather than at the weekly check.
+pub const SYSTEM_PENDING: &str = "state/system-pending";
 
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(30)).build()
@@ -246,7 +346,7 @@ fn install(root: &Path, manifest: &Manifest, mut progress: impl FnMut(u8)) -> Re
     let version_dir = root.join("versions").join(&manifest.version);
     unpack(&archive, &version_dir)?;
     let _ = fs::remove_dir_all(&updates);
-    if !version_dir.join("sonora-y2").exists() || !version_dir.join("app/backend").is_dir() {
+    if !version_dir.join(PROGRAM).exists() || !version_dir.join("app/backend").is_dir() {
         let _ = fs::remove_dir_all(&version_dir);
         return Err("the update is missing its parts".into());
     }
@@ -259,6 +359,10 @@ fn install(root: &Path, manifest: &Manifest, mut progress: impl FnMut(u8)) -> Re
     }
     point(root, "current", &Path::new("versions").join(&manifest.version)).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(root.join("state/starting"));
+    if manifest.system.is_some() {
+        let _ = fs::create_dir_all(root.join("state"));
+        let _ = fs::write(root.join(SYSTEM_PENDING), &manifest.version);
+    }
     prune(root);
     let _ = Command::new("sync").status();
     progress(100);
@@ -266,8 +370,20 @@ fn install(root: &Path, manifest: &Manifest, mut progress: impl FnMut(u8)) -> Re
 }
 
 /// Remove versions and runtimes that neither link needs any more.
+/// Where the app records the backend it left running, under the install
+/// root: lines `pid=`, `version=` (the version folder it runs from) and
+/// `fingerprint=`.
+pub const BACKEND_RECORD: &str = "state/backend";
+
+/// The version folder a running backend's files are in, if one is recorded.
+fn backend_version(root: &Path) -> Option<String> {
+    let text = fs::read_to_string(root.join(BACKEND_RECORD)).ok()?;
+    text.lines().find_map(|l| l.strip_prefix("version=")).map(|v| v.trim().to_owned()).filter(|v| plain_name(v))
+}
+
 fn prune(root: &Path) {
-    let kept: Vec<String> = ["current", "previous"].iter().filter_map(|name| pointed(root, name)).collect();
+    // The backend may still run from an older version's files.
+    let kept: Vec<String> = ["current", "previous"].iter().filter_map(|name| pointed(root, name)).chain(backend_version(root)).collect();
     let runtimes: Vec<String> = kept.iter().filter_map(|v| fs::read_to_string(root.join("versions").join(v).join("RUNTIME")).ok()).map(|id| id.trim().to_owned()).collect();
     for (dir, keep) in [("versions", &kept), ("runtimes", &runtimes)] {
         let Ok(entries) = fs::read_dir(root.join(dir)) else { continue };
@@ -280,12 +396,13 @@ fn prune(root: &Path) {
 }
 
 impl Updater {
-    pub fn new(root: &Path, news: Sender<News>, wake: impl Fn() + Send + Sync + 'static) -> Updater {
-        Updater { root: root.to_owned(), news, wake: Arc::new(wake), found: Arc::default(), busy: Arc::default(), platform: platform::here() }
+    /// The updater for player `device`, on `system` where it says.
+    pub fn new(root: &Path, device: &str, system: Option<System>, news: Sender<News>, wake: impl Fn() + Send + Sync + 'static) -> Updater {
+        Updater { root: root.to_owned(), news, wake: Arc::new(wake), found: Arc::default(), system_found: Arc::default(), busy: Arc::default(), device: device.to_owned(), system }
     }
 
     fn url(&self) -> String {
-        fs::read_to_string(self.root.join("update-url")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_URL.to_owned())
+        fs::read_to_string(self.root.join("update-url")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| manifest_url(RELEASES, &self.device))
     }
 
     /// Look for a newer version. The answer comes as news.
@@ -294,7 +411,8 @@ impl Updater {
             return;
         }
         let (url, news, wake, found, busy) = (self.url(), self.news.clone(), self.wake.clone(), self.found.clone(), self.busy.clone());
-        let platform = self.platform.clone();
+        let (system, device) = (self.system.clone(), self.device.clone());
+        let (system_found, pending) = (self.system_found.clone(), self.root.join(SYSTEM_PENDING));
         let refused = fs::read_to_string(self.root.join("state/refused")).ok().map(|s| s.trim().to_owned());
         thread::spawn(move || {
             let result = agent()
@@ -306,15 +424,27 @@ impl Updater {
                     response.into_reader().take(MANIFEST_LIMIT).read_to_string(&mut text).map_err(|e| e.kind().to_string())?;
                     parse_manifest(&text, &url, RELEASE_KEY)
                 });
+            // The system release this version bundles is offered once this
+            // version runs, so the app half is always in place first.
+            let offer = match &result {
+                Ok(manifest) if manifest.device == device && manifest.version == VERSION => manifest.system.clone().filter(|s| s.newer_than(system.as_ref())),
+                _ => None,
+            };
+            if result.is_ok() && offer.is_none() {
+                let _ = fs::remove_file(&pending);
+            }
+            *system_found.lock().unwrap() = offer.clone();
             let state = match result {
                 // A version that was installed and failed is not offered again.
                 Ok(manifest) if refused.as_deref() == Some(manifest.version.as_str()) => {
                     let _ = manifest;
                     Update::UpToDate
                 }
-                // A version written for another Y2Linux contract is not for
+                // A release for another player is never installed here.
+                Ok(manifest) if manifest.device != device => Update::Failed(format!("the update is for another player ({})", manifest.device)),
+                // A version written for another system contract is not for
                 // this player until its system is updated too.
-                Ok(manifest) if !offered_here(&manifest, platform.as_ref()) => {
+                Ok(manifest) if !offered_here(&manifest, system.as_ref()) => {
                     eprintln!("update: version {} is for platform contract {}, not this player's", manifest.version, manifest.platform_api);
                     Update::UpToDate
                 }
@@ -328,8 +458,14 @@ impl Updater {
             };
             busy.store(false, Ordering::SeqCst);
             let _ = news.send(News::State(state));
+            let _ = news.send(News::System(offer));
             wake();
         });
+    }
+
+    /// The system release the last check offered, if any.
+    pub fn system_part(&self) -> Option<SystemPart> {
+        self.system_found.lock().unwrap().clone()
     }
 
     /// Download and install the version the last check found.
@@ -378,9 +514,9 @@ fn healthy_platform(root: &Path) -> Option<String> {
 /// Count this start, and decide what to do if this version has now
 /// started several times without ever running well. After a Sonora update
 /// the version before goes back. After a system update, or with no version
-/// to go back to, the caller is told to give up. `platform` is the
-/// Y2Linux release this player runs.
-pub fn guard_start(root: &Path, platform: Option<&platform::Platform>) -> Start {
+/// to go back to, the caller is told to give up. `system` is the system
+/// this player runs.
+pub fn guard_start(root: &Path, system: Option<&System>) -> Start {
     if pointed(root, "current").as_deref() != Some(VERSION) {
         return Start::Go;
     }
@@ -394,7 +530,7 @@ pub fn guard_start(root: &Path, platform: Option<&platform::Platform>) -> Start 
         let _ = fs::remove_file(&marker);
         // The system changed since Sonora last ran well: an older Sonora
         // would fare no better.
-        let system_changed = match (platform, healthy_platform(root)) {
+        let system_changed = match (system, healthy_platform(root)) {
             (Some(now), Some(then)) => now.release != then,
             _ => false,
         };
@@ -402,7 +538,7 @@ pub fn guard_start(root: &Path, platform: Option<&platform::Platform>) -> Start 
             eprintln!("version {VERSION} did not run well after a system update");
             return Start::GiveUp;
         }
-        let previous = pointed(root, "previous").filter(|p| p != VERSION && root.join("versions").join(p).join("sonora-y2").exists());
+        let previous = pointed(root, "previous").filter(|p| p != VERSION && root.join("versions").join(p).join(PROGRAM).exists());
         let Some(previous) = previous else {
             eprintln!("version {VERSION} did not run well and there is none before it");
             return Start::GiveUp;
@@ -422,12 +558,12 @@ pub fn guard_start(root: &Path, platform: Option<&platform::Platform>) -> Start 
 
 /// This version has run well on this system: forget the count of its
 /// starts and remember the system.
-pub fn mark_healthy(root: &Path, platform: Option<&platform::Platform>) {
+pub fn mark_healthy(root: &Path, system: Option<&System>) {
     let _ = fs::remove_file(root.join("state/starting"));
-    if let Some(platform) = platform {
-        if healthy_platform(root).as_deref() != Some(platform.release.as_str()) {
+    if let Some(system) = system {
+        if healthy_platform(root).as_deref() != Some(system.release.as_str()) {
             let _ = fs::create_dir_all(root.join("state"));
-            let _ = fs::write(root.join("state/platform"), &platform.release);
+            let _ = fs::write(root.join("state/platform"), &system.release);
         }
     }
 }
@@ -444,7 +580,9 @@ mod tests {
     fn a_signed_manifest_is_read_and_its_file_names_sit_beside_it() {
         let m = parse_manifest(TEST_MANIFEST, "https://example.com/releases/manifest.json", TEST_KEY).unwrap();
         assert_eq!(m.version, "9.9.9");
-        assert_eq!(m.app.url, "https://example.com/releases/sonora-y2-app-9.9.9.tar.gz");
+        assert_eq!(m.app.url, "https://example.com/releases/sonora-pocket-y2-app-9.9.9.tar.gz");
+        assert_eq!(m.device, "y2");
+        assert_eq!(manifest_url("https://example.com/releases/", "y2"), "https://example.com/releases/manifest-y2.json");
         assert_eq!(m.runtime_id, "py3.13-1");
     }
 
@@ -463,6 +601,37 @@ mod tests {
         assert!(version_key("0.1.0") == version_key("0.1.0"));
         assert!(plain_name("0.1.0") && plain_name("py3.13-1"));
         assert!(!plain_name("../x") && !plain_name("a/b") && !plain_name(""));
+    }
+
+    #[test]
+    fn a_bundled_system_release_is_signed_with_the_rest_and_offered_only_to_an_older_system() {
+        use ring::rand::SystemRandom;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let key = hex(pair.public_key().as_ref());
+        let system = SystemPart { release: "1.0.0-test.2".into(), sequence: 300, manifest_url: "https://example.com/r/1.0.0-test.2/manifest.json".into(), manifest_sha256: "ab".repeat(32) };
+        let mut manifest = parse_manifest(TEST_MANIFEST, "https://example.com/m.json", TEST_KEY).unwrap();
+        manifest.system = Some(system.clone());
+        let mut value: Value = serde_json::from_str(TEST_MANIFEST).unwrap();
+        value["system"] = serde_json::json!({"release": system.release, "sequence": 300, "url": system.manifest_url, "sha256": system.manifest_sha256});
+        value["signature"] = Value::String(hex(pair.sign(signed_text(&manifest).as_bytes()).as_ref()));
+        // Without its own signature the system part is refused.
+        assert!(parse_manifest(&value.to_string(), "https://example.com/m.json", &key).is_err());
+        value["system_signature"] = Value::String(hex(pair.sign(system_signed_text(&manifest).as_bytes()).as_ref()));
+        let read = parse_manifest(&value.to_string(), "https://example.com/m.json", &key).unwrap();
+        assert_eq!(read.system.as_ref(), Some(&system));
+        // What a version from before system parts checks still holds.
+        let mut bare = read.clone();
+        bare.system = None;
+        assert_eq!(signed_text(&bare), signed_text(&read));
+        // Another release named in its place breaks the signature.
+        value["system"]["sequence"] = serde_json::json!(301);
+        assert!(parse_manifest(&value.to_string(), "https://example.com/m.json", &key).is_err());
+        let on = |sequence| System { api: 1, release: "x".into(), sequence };
+        assert!(system.newer_than(Some(&on(Some(299)))));
+        assert!(!system.newer_than(Some(&on(Some(300)))));
+        assert!(!system.newer_than(Some(&on(None))) && !system.newer_than(None), "an unknown system is never offered one");
     }
 }
 
@@ -484,6 +653,13 @@ mod install_tests {
         point(&root, "previous", Path::new("versions/0.0.2")).unwrap();
         point(&root, "current", Path::new("versions/0.0.3")).unwrap();
         assert_eq!(pointed(&root, "current").as_deref(), Some("0.0.3"));
+        // A backend still running from 0.0.1's files keeps them, and its
+        // runtime, until it is gone.
+        fs::create_dir_all(root.join("state")).unwrap();
+        fs::write(root.join(BACKEND_RECORD), "pid=1\nversion=0.0.1\nfingerprint=x\n").unwrap();
+        prune(&root);
+        assert!(root.join("versions/0.0.1").exists() && root.join("runtimes/old").exists());
+        fs::remove_file(root.join(BACKEND_RECORD)).unwrap();
         prune(&root);
         assert!(!root.join("versions/0.0.1").exists() && root.join("versions/0.0.2").exists());
         assert!(!root.join("runtimes/old").exists() && root.join("runtimes/new").exists());
@@ -509,11 +685,14 @@ mod install_tests {
     fn a_version_for_another_platform_contract_is_not_offered() {
         let m = parse_manifest(TEST_MANIFEST, "https://example.com/m.json", TEST_KEY).unwrap();
         assert_eq!(m.platform_api, 1);
-        let here = |api| platform::Platform { api, release: "1.0.0-test.1".into() };
+        let here = |api| System { api, release: "1.0.0-test.1".into(), sequence: None };
         assert!(offered_here(&m, Some(&here(1))));
         assert!(!offered_here(&m, Some(&here(2))));
         assert!(offered_here(&m, None));
-        // The contract number is under the signature.
+        // The contract number and the player are under the signature.
+        let changed = TEST_MANIFEST.replace("\"device\": \"y2\"", "\"device\": \"x1\"");
+        assert_ne!(changed, TEST_MANIFEST);
+        assert!(parse_manifest(&changed, "https://example.com/m.json", TEST_KEY).is_err());
         let changed = TEST_MANIFEST.replace("\"api\": 1", "\"api\": 2");
         assert_ne!(changed, TEST_MANIFEST);
         assert!(parse_manifest(&changed, "https://example.com/m.json", TEST_KEY).is_err());
@@ -524,7 +703,7 @@ mod install_tests {
         let _ = fs::remove_dir_all(&root);
         for version in [VERSION, "0.0.1"] {
             fs::create_dir_all(root.join("versions").join(version)).unwrap();
-            fs::write(root.join("versions").join(version).join("sonora-y2"), "").unwrap();
+            fs::write(root.join("versions").join(version).join(PROGRAM), "").unwrap();
         }
         point(&root, "current", &Path::new("versions").join(VERSION)).unwrap();
         if with_previous {
@@ -535,7 +714,7 @@ mod install_tests {
 
     #[test]
     fn starts_that_never_run_well_end_in_the_version_before_or_in_giving_up() {
-        let on = |release: &str| platform::Platform { api: 1, release: release.into() };
+        let on = |release: &str| System { api: 1, release: release.into(), sequence: None };
 
         // After a Sonora update: the version before comes back.
         let root = installed("back", true);
@@ -570,3 +749,4 @@ mod install_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+

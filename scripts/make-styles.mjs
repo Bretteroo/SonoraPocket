@@ -8,13 +8,15 @@
 //   node scripts/make-styles.mjs
 //
 // Sonora draws each backdrop for an 800x450 screen with a list beside a
-// page. The Y2 shows one pane on 480x360, so two drawings are written:
+// page. Sonora Pocket shows one pane, laid out for 480x360, so two
+// drawings are written:
 //   base-<id>.svg  the ground's own picture, as Sonora draws it; the build
-//                  scales it to the Y2's height and keeps the middle
-//   art-<id>.svg   what is drawn about the list's arc, drawn again with the
-//                  Y2's arc and rows in place of Sonora's. Sonora puts its
-//                  rings outside the arc, where its page is; the Y2 has no
-//                  page there, so they go the same distance inside.
+//                  scales it to the layout's height and keeps the middle
+//   art-<id>.svg   what is drawn about the list's arc, drawn again with
+//                  this layout's arc and rows in place of Sonora's. Sonora
+//                  puts its rings outside the arc, where its page is; this
+//                  layout has no page there, so they go the same distance
+//                  inside.
 import { mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
 import { dirname, join, basename } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -24,9 +26,9 @@ const theme = join(root, 'sonora-src/app/themes/cr300')
 const out = join(root, 'ui/styles')
 const source = readFileSync(join(theme, 'styles.js'), 'utf8')
 
-// The Y2's screen: the list's arc (ui/src/drum.rs) and where its rows meet
-// when the list is at rest.
-const Y2 = { W: 480, H: 360, WX: 462, WY: 194, ARC: 450, LX: 300, ROW: 54, LINES: '[47, 81, 121, 167, 221, 267, 307, 341]' }
+// The layout's screen: the list's arc (ui/src/drum.rs) and where its rows
+// meet when the list is at rest.
+const LAYOUT = { W: 480, H: 360, WX: 462, WY: 194, ARC: 450, LX: 300, ROW: 54, LINES: '[47, 81, 121, 167, 221, 267, 307, 341]' }
 
 function replaceOnce(text, pattern, with_) {
   if (!pattern.test(text)) throw new Error(`styles.js has changed: ${pattern} not found`)
@@ -40,17 +42,17 @@ async function load(text, name) {
   try { return await import(pathToFileURL(file).href) } finally { rmSync(file) }
 }
 
-const sonora = await load(source, 'y2-base')
+const sonora = await load(source, 'pocket-base')
 
 let redrawn = source
-for (const [name, value] of Object.entries(Y2)) {
+for (const [name, value] of Object.entries(LAYOUT)) {
   redrawn = replaceOnce(redrawn, new RegExp(`^const ${name} = [^\\n/]*`, 'm'), `const ${name} = ${value} `)
 }
 // Inside the list of styles only: the helpers above it keep the arc itself.
 const at = redrawn.indexOf('const STYLES_RAW = [')
 if (at < 0) throw new Error('styles.js has changed: no list of styles')
 redrawn = redrawn.slice(0, at) + redrawn.slice(at).replaceAll('ARC + ', 'ARC - ')
-const y2 = await load(redrawn, 'y2-art')
+const redrawnStyles = await load(redrawn, 'pocket-art')
 
 const svg = (w, h, body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${body}</svg>\n`
 const rgba = (text) => {
@@ -63,7 +65,7 @@ mkdirSync(out, { recursive: true })
 const styles = []
 for (const style of sonora.STYLES) {
   const raw = sonora.__RAW.find((s) => s.id === style.id)
-  const drawn = y2.__RAW.find((s) => s.id === style.id)
+  const drawn = redrawnStyles.__RAW.find((s) => s.id === style.id)
   const tokens = sonora.styleTokens(style.id)
   const entry = {
     id: style.id, name: style.name, light: style.tone === 'light', ground: style.ground, ink: style.ink,
@@ -99,7 +101,7 @@ for (const style of sonora.STYLES) {
     const art = drawn.art ? drawn.art() : ''
     if (art) {
       entry.art = `art-${style.id}.svg`
-      writeFileSync(join(out, entry.art), svg(Y2.W, Y2.H, art))
+      writeFileSync(join(out, entry.art), svg(LAYOUT.W, LAYOUT.H, art))
     }
   }
   styles.push(entry)

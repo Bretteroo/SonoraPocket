@@ -132,7 +132,7 @@ impl Canvas {
                     let bottom = at(u0, v0 + 1, c) + (at(u0 + 1, v0 + 1, c) - at(u0, v0 + 1, c)) * fu;
                     top + (bottom - top) * fv
                 };
-                let color = Color { r: c(0), g: c(1), b: c(2), a: alpha };
+                let color = Color { r: c(0), g: c(1), b: c(2), a: alpha * c(3) };
                 self.blend(x, y, color, 1.0);
             }
         }

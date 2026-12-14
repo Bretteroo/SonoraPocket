@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The Sonora interface for the Innioasis Y2: screens, text and a draw list.
+//! The Sonora Pocket interface: screens, text and a draw list, for any
+//! player with a small screen and a few keys (see `device`).
 //!
 //! This crate does no I/O. A host (the desktop simulator, or the runner on
 //! the player) feeds it input and time, and draws the list it returns.
 
 pub mod alarm;
+pub mod audio_format;
 pub mod app;
+pub mod boot;
 pub mod color;
+pub mod device;
+pub mod doom;
 pub mod draw;
 pub mod drum;
 pub mod entry;
@@ -20,6 +25,8 @@ pub mod lyrics;
 pub mod model;
 pub mod motion;
 pub mod raster;
+pub mod ring;
+pub mod room_icon;
 pub mod sample;
 pub mod slider;
 pub mod shape;
@@ -33,6 +40,7 @@ pub mod view;
 pub mod wifi;
 pub mod zones;
 
-/// The Y2 panel, in pixels.
-pub const SCREEN_W: u32 = 480;
-pub const SCREEN_H: u32 = 360;
+/// The screen being drawn for, in pixels (`device::screen`).
+pub fn screen() -> (u32, u32) {
+    device::screen()
+}

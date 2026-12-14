@@ -26,7 +26,7 @@ const LONGEST: f32 = 3600.0;
 
 /// Who is asking, as LRCLIB asks clients to say.
 fn client_name() -> String {
-    format!("Sonora-Y2/{} (https://github.com/Bretteroo/sonora-y2)", env!("CARGO_PKG_VERSION"))
+    format!("Sonora-Pocket/{} (https://github.com/Bretteroo/SonoraPocket)", env!("CARGO_PKG_VERSION"))
 }
 
 fn encode(text: &str) -> String {

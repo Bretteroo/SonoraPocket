@@ -5,6 +5,10 @@
 
 use crate::motion::glsl::*;
 use crate::motion::Stage;
+use crate::motion::PrepareFn;
+
+/// What the picture works out once a frame: nothing yet.
+pub const PREPARE: Option<PrepareFn> = None;
 
 /// `o1` is `own(1.0)`, the same for every point, worked out once.
 fn cloth(q: V2, t: f32, o1: V2) -> f32 {
@@ -14,10 +18,10 @@ fn cloth(q: V2, t: f32, o1: V2) -> f32 {
     let across = v2(0.83, -0.56);
     let mut u = q.dot(across);
     let v = q.dot(along);
-    u += 0.2 * (v * 1.3 + t * 0.17).sin() + 0.12 * (noise(v2(v * 0.9, t * 0.05) + o1) - 0.5);
-    let mut h = 0.5 * (u * 3.1 + 0.8 * (v * 0.7 - t * 0.11).sin()).sin();
-    h += 0.26 * (u * 6.7 + t * 0.13 + 1.6 * (v * 1.1 + t * 0.09).sin()).sin();
-    h += 0.12 * (u * 13.0 - t * 0.16 + 2.0 * (v * 1.9).sin()).sin();
+    u += 0.2 * (v * 1.3 + t * 0.17).fsin() + 0.12 * (noise(v2(v * 0.9, t * 0.05) + o1) - 0.5);
+    let mut h = 0.5 * (u * 3.1 + 0.8 * (v * 0.7 - t * 0.11).fsin()).fsin();
+    h += 0.26 * (u * 6.7 + t * 0.13 + 1.6 * (v * 1.1 + t * 0.09).fsin()).fsin();
+    h += 0.12 * (u * 13.0 - t * 0.16 + 2.0 * (v * 1.9).fsin()).fsin();
     h + 0.16 * noise(q * 1.3 + v2(t * 0.04, -t * 0.03))
 }
 

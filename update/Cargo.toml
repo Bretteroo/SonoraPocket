@@ -1,6 +1,6 @@
 [package]
 name = "sonora-update"
-description = "Fetches, checks and installs signed releases of Sonora for the Y2."
+description = "Fetches, checks and installs signed releases of Sonora Pocket, each player's from its own manifest."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

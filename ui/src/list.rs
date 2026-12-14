@@ -80,8 +80,18 @@ pub enum Kind {
     SceneMode(usize),
     SceneDelay(usize),
     SceneSleep(usize),
+    /// Doom: the data file asked for, or the game not on this player.
+    Doom,
+    /// Whether to leave the game.
+    DoomLeave,
+    /// The player itself cannot do what was asked: why.
+    LocalRefused(String),
     /// How long the screen stays lit, a choice.
     DisplaySleepChoices,
+    /// How long Now Playing waits before it dims.
+    NowDimChoices,
+    /// How long Now Playing stays dimmed before the screen sleeps.
+    NowDimSleepChoices,
     /// Which of the controller's sounds are made, and how loud.
     SoundsPage,
     /// What every service found for these words.
@@ -91,8 +101,9 @@ pub enum Kind {
     Controller,
     ControllerAdvanced,
     PowerAsk(bool),
+    /// What the held power key asks: turn the player off, or restart it.
+    PowerMenu,
     /// What the app is, and what one speaker says of itself (its uuid).
-    AboutApp,
     AboutPlayer(String),
     /// A system's date and time (by household id), and its choices: the
     /// zone, the formats, and a date or time set by hand (year, month).
@@ -162,6 +173,10 @@ pub enum Kind {
     Alarms,
     Wifi,
     Updates,
+    /// A new version found: install it now or not.
+    UpdateOffer,
+    /// What a system update does, before the owner chooses it.
+    SystemUpdateAsk,
     /// The Wi-Fi connection in detail.
     WifiStatus,
     /// Asks before handing the player to its other app.
@@ -173,7 +188,7 @@ impl Kind {
     /// True for pages that only show facts, with nothing to choose: drawn
     /// as a plain table, with no arc.
     pub fn plain(&self) -> bool {
-        matches!(self, Kind::WifiStatus)
+        matches!(self, Kind::WifiStatus | Kind::AboutPlayer(_))
     }
 
     /// True for lists whose rows come from the backend.
@@ -259,6 +274,8 @@ pub enum AlarmChange {
     Enabled,
     Linked,
     Shuffle,
+    /// Whether the clock comes up here when the alarm sounds.
+    ShowClock,
     Room(String),
     /// On the frequency page's copy.
     Day(u8),
@@ -303,10 +320,18 @@ pub enum Action {
     SceneTry,
     SceneEndTry,
     SceneSave,
+    /// Open Doom.
+    DoomOpen,
+    /// Have the backend fetch Doom's data file.
+    DoomFetch,
+    /// The leave question answered: leave, or play on.
+    DoomLeave(bool),
     /// Set a number with the wheel on a slider of its own.
     Slide(Slide),
     /// Put the screen to sleep after this many seconds.
     DisplaySleepSet(u32),
+    NowDimSet(u32),
+    NowDimSleepSet(u32),
     /// Go back without doing anything.
     Cancel,
     /// Take control of the group this room leads.
@@ -393,6 +418,11 @@ pub enum Action {
     /// A zone of the speakers' table, or with none the speakers' own.
     TimeZone(Option<usize>),
     HomeRing(bool),
+    /// Install the version offered, and watch it on the Updates page.
+    UpdateNow,
+    /// Install the system release offered, and watch it there too.
+    SystemUpdateNow,
+    SplitRings,
     InvertWheel,
     /// Show the frame rate.
     Debug,
@@ -414,8 +444,16 @@ pub enum HostAction {
     CheckUpdate,
     /// Download and install the version that was found.
     InstallUpdate,
+    /// Download the system release this version bundles, and restart into
+    /// the system's installer.
+    InstallSystem,
     /// Make the player's other app the one that runs, and stop.
     SwitchApp,
+    /// Light the screen, as a key press would.
+    Wake,
+    /// Start the Doom program, and stop it.
+    DoomStart,
+    DoomStop,
 }
 
 #[derive(Clone, Debug)]
@@ -430,11 +468,13 @@ pub struct Entry {
     pub dim: bool,
     /// A style's chip before the title: its index.
     pub chip: Option<usize>,
+    /// A picture drawn here, not fetched, before the title.
+    pub picture: Option<ImageId>,
 }
 
 impl Entry {
     pub fn new(title: impl Into<String>, action: Action) -> Entry {
-        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None }
+        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None }
     }
 
     pub fn opens(title: impl Into<String>, kind: Kind) -> Entry {
@@ -492,6 +532,10 @@ pub struct ListScreen {
     pub subject: Option<Box<Item>>,
     /// Thumbnails are drawn (and their places kept) on this list.
     pub thumbs: bool,
+    /// On a page of words alone: the first line shown, and from the last
+    /// drawing, how many lines there are and how many fit.
+    pub scroll: usize,
+    pub lines: std::cell::Cell<(usize, usize)>,
 }
 
 pub const STATUS_H: f32 = 28.0;
@@ -513,6 +557,8 @@ impl ListScreen {
             message: String::new(),
             subject: None,
             thumbs,
+            scroll: 0,
+            lines: std::cell::Cell::new((0, 0)),
         }
     }
 
@@ -530,6 +576,13 @@ impl ListScreen {
     /// and the arc with its choices stands at the right.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, images: &Images, art_id: impl Fn(&str) -> ImageId, w: f32, h: f32, loading_text: &str, prose: &str) {
+        self.draw_from(list, fonts, style, images, art_id, 0.0, w, h, loading_text, prose);
+    }
+
+    /// Draw the list with its rows starting `left` pixels in, the rest of
+    /// the screen left for something beside them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_from(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, images: &Images, art_id: impl Fn(&str) -> ImageId, left: f32, w: f32, h: f32, loading_text: &str, prose: &str) {
         let mut top = STATUS_H;
         if self.kind != Kind::Rooms {
             let heading = TextStyle { size: 19.0, weight: 400, color: style.ink };
@@ -545,29 +598,53 @@ impl ListScreen {
             let name = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.6) };
             let value = TextStyle { size: 15.0, weight: 400, color: style.ink };
             let mut baseline = top + 22.0;
+            let x = left + 20.0;
             for e in &self.entries {
                 if baseline > h - 8.0 {
                     break;
                 }
-                let name_w = fonts.draw(list, &e.detail, 20.0, baseline, name) + 16.0;
-                let shown = fonts.fit(&e.title, value, w - 40.0 - name_w);
+                let name_w = fonts.draw(list, &e.detail, x, baseline, name) + 16.0;
+                let shown = fonts.fit(&e.title, value, w - 20.0 - x - name_w);
                 fonts.draw_right(list, &shown, w - 20.0, baseline, value);
-                list.fill(Rect::new(20.0, baseline + 11.0, w - 40.0, 1.0), 0.0, style.ink.alpha(0.08));
+                list.fill(Rect::new(x, baseline + 11.0, w - 20.0 - x, 1.0), 0.0, style.ink.alpha(0.08));
                 baseline += 32.0;
             }
             return;
         }
-        let mut area = Rect::new(0.0, top, w, h - top);
+        let mut area = Rect::new(left, top, w - left, h - top);
         if !prose.is_empty() {
-            let column = (w * 0.6).round();
+            // A page of words alone has the screen's width; one with
+            // choices keeps the right for their arc.
+            let alone = self.entries.is_empty() && !self.loading;
+            let column = if alone { w } else { (w * 0.6).round() };
             let text = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.86) };
-            let mut baseline = top + 12.0;
+            // Each line with the space above it; alone, the page scrolls
+            // a line at a time from `scroll`.
+            let mut lines: Vec<(String, f32)> = Vec::new();
             for para in prose.split('\n').filter(|p| !p.trim().is_empty()) {
-                for line in fonts.wrap(para.trim(), text, column - 30.0, 20) {
-                    fonts.draw(list, &line, 16.0, baseline, text);
-                    baseline += 17.0;
+                for (n, line) in fonts.wrap(para.trim(), text, column - 34.0, 40).into_iter().enumerate() {
+                    lines.push((line, if n == 0 && !lines.is_empty() { 24.0 } else { 17.0 }));
                 }
-                baseline += 7.0;
+            }
+            let first = if alone { self.scroll.min(lines.len().saturating_sub(1)) } else { 0 };
+            let mut baseline = top + 12.0 - 17.0;
+            let mut fit = 0;
+            for (line, gap) in &lines[first.min(lines.len())..] {
+                let next = baseline + if fit == 0 { 17.0 } else { *gap };
+                if next > h - 8.0 {
+                    break;
+                }
+                baseline = next;
+                fonts.draw(list, line, 18.0, baseline, text);
+                fit += 1;
+            }
+            self.lines.set((lines.len(), fit));
+            if alone && lines.len() > fit {
+                // How far down the page is, as a thin bar at the right.
+                let track = h - top - 16.0;
+                let bar = (track * fit as f32 / lines.len() as f32).max(16.0);
+                let at = (track - bar) * first as f32 / (lines.len() - fit).max(1) as f32;
+                list.fill(Rect::new(w - 8.0, top + 8.0 + at, 3.0, bar), 1.5, style.ink.alpha(0.25));
             }
             area = Rect::new(column, top, w - column, h - top);
         }
@@ -580,7 +657,10 @@ impl ListScreen {
                 detail: &e.detail,
                 mark: e.mark,
                 value: &e.value,
-                thumb: (self.thumbs).then(|| if e.art.is_empty() { None } else { Some(art_id(&e.art)).filter(|id| images.contains(*id)) }),
+                thumb: match e.picture {
+                    Some(id) => Some(Some(id).filter(|id| images.contains(*id))),
+                    None => (self.thumbs).then(|| if e.art.is_empty() { None } else { Some(art_id(&e.art)).filter(|id| images.contains(*id)) }),
+                },
                 dim: e.dim,
                 chip: e.chip,
             })

@@ -51,6 +51,9 @@ pub struct Player {
     pub host: String,
     #[serde(deserialize_with = "or_default")]
     pub online: bool,
+    /// The room (its coordinator's id) the speaker is part of.
+    #[serde(deserialize_with = "or_default")]
+    pub zone: String,
 }
 
 impl Player {
@@ -174,6 +177,27 @@ pub struct Transport {
     pub is_external_session: bool,
     pub alarm_running: bool,
     pub snooze_running: bool,
+    /// The speakers' number for the alarm sounding or snoozed.
+    pub alarm_id: String,
+    /// What the audio is, as the backend found it (audio_format.rs): the
+    /// encoding read from its header, the type a speaker named, whether it
+    /// is lossless, its bitrate (an average where `audio_variable`), bit
+    /// depth and sample rate; `audio_pending` while still being read.
+    #[serde(deserialize_with = "or_default")]
+    pub audio_codec: String,
+    #[serde(deserialize_with = "or_default")]
+    pub audio_mime: String,
+    pub audio_lossless: Option<bool>,
+    #[serde(deserialize_with = "or_default")]
+    pub audio_bitrate: f32,
+    #[serde(deserialize_with = "or_default")]
+    pub audio_variable: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub audio_bit_depth: f32,
+    #[serde(deserialize_with = "or_default")]
+    pub audio_sample_rate: f32,
+    #[serde(deserialize_with = "or_default")]
+    pub audio_pending: bool,
 }
 
 impl Transport {

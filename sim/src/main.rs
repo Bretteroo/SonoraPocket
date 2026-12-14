@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The Y2 interface in a desktop window.
+//! The Sonora Pocket interface in a desktop window, at the screen size of
+//! one of the players it runs on (`--device`; the first by id unless told).
 //!
 //! With no arguments it shows a made-up household and sends nothing
 //! anywhere. With `--backend URL` it controls a real Sonora backend, and
@@ -8,8 +9,10 @@
 //!
 //! Keys: Up and Down turn the wheel, Enter is Select (Shift+Enter holds
 //! it), Escape is Back (Shift+Escape holds it), Space is play/pause, Left
-//! and Right are previous and next, + and - are the volume keys, Q quits.
+//! and Right are previous and next, + and - are the volume keys, O holds
+//! the power key, Q quits.
 //!
+//!   --device ID       draw for this player, by its folder under devices/
 //!   --backend URL     talk to a backend, such as http://localhost:50205
 //!   --read-only       with --backend: look, but send no commands
 //!   --no-wifi         start with no Wi-Fi connection and made-up networks
@@ -21,9 +24,12 @@
 //!   --keys LIST       with --snapshot: press these first, comma separated:
 //!                     d u (wheel) s m (select, held) b h (back, held)
 //!                     p n r (play/pause, next, previous) + - (volume)
+//!                     O (power, held)
 //!                     =Title (turn to the first row of that title)
 //!   --settle SECONDS  with --snapshot: how long to wait for the backend
 //!                     after each key (default 1.5)
+//!   --boot-at SECONDS with --snapshot: show the screen coming on, this
+//!                     long after it starts
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -39,7 +45,6 @@ use sonora_ui::raster::Canvas;
 use sonora_ui::sample;
 use sonora_ui::text::Fonts;
 use sonora_ui::wifi::{self, Network, Security, Wifi};
-use sonora_ui::{SCREEN_H, SCREEN_W};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -141,6 +146,7 @@ fn key_for(letter: &str) -> Option<Input> {
         "r" => Input::Previous,
         "+" => Input::VolumeUp,
         "-" => Input::VolumeDown,
+        "O" => Input::PowerHeld,
         _ => return None,
     })
 }
@@ -158,7 +164,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(locale) = value("--locale") {
         settings.locale = locale.clone();
     }
-    let mut host = Host { app: App::new(settings), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None };
+    let device = match value("--device") {
+        Some(id) => sonora_ui::device::by_id(id).ok_or_else(|| format!("no player {id}; known: {}", sonora_ui::device::ALL.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")))?,
+        None => sonora_ui::device::ALL[0],
+    };
+    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None };
+    // A snapshot looks at the app itself, not at it coming on (--boot-at
+    // brings that back just before the frame is taken).
+    if flag("--snapshot") {
+        host.app.skip_boot();
+    }
     if flag("--no-wifi") {
         let wifi = Wifi { needed: true, scanning: true, ..Default::default() };
         host.app.set_wifi(wifi.clone());
@@ -216,6 +231,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             host.app.set_clock(1_797_198_090);
         }
         host.app.tick(0.0);
+        if let Some(at) = value("--boot-at") {
+            host.app.boot_at(at.parse()?);
+        }
         return snapshot(&host.app, path);
     }
 
@@ -238,7 +256,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         host,
         fonts,
         list: DrawList::default(),
-        canvas: Canvas::new(SCREEN_W, SCREEN_H),
+        canvas: Canvas::new(sonora_ui::screen().0, sonora_ui::screen().1),
         window: None,
         surface: None,
         last_tick: Instant::now(),
@@ -253,18 +271,18 @@ fn snapshot(app: &App, path: &str) -> Result<(), Box<dyn std::error::Error>> {
     host::add_fallback_fonts(&mut fonts);
     let mut list = DrawList::default();
     app.draw(&mut list, &mut fonts);
-    let mut canvas = Canvas::new(SCREEN_W, SCREEN_H);
+    let mut canvas = Canvas::new(sonora_ui::screen().0, sonora_ui::screen().1);
     canvas.draw(&list, &fonts, app.images());
 
-    let mut bytes = Vec::with_capacity((SCREEN_W * SCREEN_H * 3) as usize);
-    for y in 0..SCREEN_H {
-        for x in 0..SCREEN_W {
+    let mut bytes = Vec::with_capacity((sonora_ui::screen().0 * sonora_ui::screen().1 * 3) as usize);
+    for y in 0..sonora_ui::screen().1 {
+        for x in 0..sonora_ui::screen().0 {
             let rgb = canvas.rgb(x, y);
             bytes.extend_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
         }
     }
     let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut encoder = png::Encoder::new(file, SCREEN_W, SCREEN_H);
+    let mut encoder = png::Encoder::new(file, sonora_ui::screen().0, sonora_ui::screen().1);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(&bytes)?;
@@ -305,15 +323,15 @@ impl Sim {
             return;
         };
         // Whole-number scaling, centered, so every panel pixel stays square.
-        let scale = (size.width / SCREEN_W).min(size.height / SCREEN_H).max(1);
-        let left = (size.width.saturating_sub(SCREEN_W * scale)) / 2;
-        let top = (size.height.saturating_sub(SCREEN_H * scale)) / 2;
+        let scale = (size.width / sonora_ui::screen().0).min(size.height / sonora_ui::screen().1).max(1);
+        let left = (size.width.saturating_sub(sonora_ui::screen().0 * scale)) / 2;
+        let top = (size.height.saturating_sub(sonora_ui::screen().1 * scale)) / 2;
         for y in 0..size.height {
             let row = &mut buffer[(y * size.width) as usize..((y + 1) * size.width) as usize];
             let sy = y.wrapping_sub(top) / scale;
             for (x, out) in row.iter_mut().enumerate() {
                 let sx = (x as u32).wrapping_sub(left) / scale;
-                *out = if y >= top && x as u32 >= left && sx < SCREEN_W && sy < SCREEN_H { self.canvas.rgb(sx, sy) } else { 0x101010 };
+                *out = if y >= top && x as u32 >= left && sx < sonora_ui::screen().0 && sy < sonora_ui::screen().1 { self.canvas.rgb(sx, sy) } else { 0x101010 };
             }
         }
         window.pre_present_notify();
@@ -348,8 +366,8 @@ impl ApplicationHandler for Sim {
             return;
         }
         let attributes = Window::default_attributes()
-            .with_title("Sonora for the Y2 (simulator)")
-            .with_inner_size(PhysicalSize::new(SCREEN_W * WINDOW_SCALE, SCREEN_H * WINDOW_SCALE));
+            .with_title(format!("Sonora Pocket on the {} (simulator)", self.host.app.device().name))
+            .with_inner_size(PhysicalSize::new(sonora_ui::screen().0 * WINDOW_SCALE, sonora_ui::screen().1 * WINDOW_SCALE));
         let window = Rc::new(event_loop.create_window(attributes).expect("a window"));
         let context = softbuffer::Context::new(window.clone()).expect("a display connection");
         self.surface = Some(softbuffer::Surface::new(&context, window.clone()).expect("a window surface"));
@@ -408,6 +426,7 @@ impl ApplicationHandler for Sim {
                     Key::Named(NamedKey::ArrowLeft) => Input::Previous,
                     Key::Character("+") | Key::Character("=") => Input::VolumeUp,
                     Key::Character("-") => Input::VolumeDown,
+                    Key::Character("o") | Key::Character("O") => Input::PowerHeld,
                     Key::Character("q") | Key::Character("Q") => {
                         event_loop.exit();
                         return;

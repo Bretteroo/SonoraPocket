@@ -26,7 +26,8 @@ struct Job {
 pub struct Worker {
     jobs: Sender<Job>,
     done: Receiver<(u64, Image)>,
-    busy: bool,
+    /// Frames offered and not yet taken back.
+    waiting: usize,
 }
 
 impl Worker {
@@ -45,34 +46,38 @@ impl Worker {
                 }
             })
             .expect("a thread for the moving picture");
-        Worker { jobs, done, busy: false }
+        Worker { jobs, done, waiting: 0 }
     }
 
-    /// Whether a frame is being drawn.
+    /// Whether it has all it can take: a frame being drawn and the next
+    /// one waiting, so it goes from one to the next without waiting on
+    /// the tick.
     pub fn busy(&self) -> bool {
-        self.busy
+        self.waiting >= 2
     }
 
-    /// Draw the picture as it stands now, unless a frame is under way.
+    /// Draw the picture as it stands now, unless it has all it can take.
     #[allow(clippy::too_many_arguments)]
     pub fn offer(&mut self, generation: u64, engine: &Engine, w: u32, h: u32, screen_w: f32, screen_h: f32, quiet: bool) {
-        if self.busy {
+        if self.busy() {
             return;
         }
         let job = Job { generation, engine: Box::new(engine.clone()), w, h, screen_w, screen_h, quiet };
-        self.busy = self.jobs.send(job).is_ok();
+        if self.jobs.send(job).is_ok() {
+            self.waiting += 1;
+        }
     }
 
     /// The frame just finished, with the generation it was drawn for.
     pub fn take(&mut self) -> Option<(u64, Image)> {
         match self.done.try_recv() {
             Ok(done) => {
-                self.busy = false;
+                self.waiting = self.waiting.saturating_sub(1);
                 Some(done)
             }
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
-                self.busy = false;
+                self.waiting = 0;
                 None
             }
         }

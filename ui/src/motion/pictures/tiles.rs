@@ -7,6 +7,10 @@
 
 use crate::motion::glsl::*;
 use crate::motion::Stage;
+use crate::motion::PrepareFn;
+
+/// What the picture works out once a frame: nothing yet.
+pub const PREPARE: Option<PrepareFn> = None;
 
 pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
     let spark = V3::default();
@@ -22,14 +26,14 @@ pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
     // Turning over, a tile narrows to its edge and widens again. One is
     // turned over by itself now and then, too, and comes up as it was.
     let idle = fract(t * 0.1 + hash2(g + 19.0));
-    let flip = (3.14159 * k).cos().abs() * (3.14159 * (idle / 0.08).min(1.0)).cos().abs();
+    let flip = (3.14159 * k).fcos().abs() * (3.14159 * (idle / 0.08).min(1.0)).fcos().abs();
     let mut e = (f - 0.5).abs();
     e.x /= flip.max(0.03);
     let tile = smoothstep(0.47, 0.44, e.x.max(e.y));
     let mut paint = s3(1.0).mix(c, 0.62) * (0.95 + 0.07 * h);
     // Lit from the top left: each tile a little lighter on that side.
     paint *= 1.0 + 0.06 * ((0.5 - f.x) + (0.5 - f.y));
-    let mut sheen = 0.5 + 0.5 * ((p.x + p.y) * 0.006 - t * 0.8).sin();
+    let mut sheen = 0.5 + 0.5 * ((p.x + p.y) * 0.006 - t * 0.8).fsin();
     sheen *= sheen;
     sheen *= sheen;
     sheen *= sheen;

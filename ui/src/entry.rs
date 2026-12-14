@@ -48,6 +48,8 @@ pub enum Purpose {
     SharePass,
     /// The name of the scene being edited.
     SceneName,
+    /// The name of a game of Doom being saved.
+    DoomName,
 }
 
 pub struct EntryScreen {

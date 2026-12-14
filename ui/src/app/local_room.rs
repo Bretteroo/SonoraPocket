@@ -1,0 +1,649 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The room that is the player itself, as Sonora's "This browser" room
+//! is the browser: what it plays comes out of the player's own speaker or
+//! headphones. It looks like a room everywhere a room is drawn, and it is
+//! one only here: it belongs to no household and can never be grouped.
+//!
+//! The backend resolves a source to a URL the player can fetch
+//! (`/api/stream`), with the household's own service login, through the
+//! speaker the source was browsed from; the host fetches and decodes it
+//! (`LocalOut`) and says how far it has got. An album or a playlist comes
+//! back as a list and a session, and the session is how the next track, a
+//! jump in the list, and the list's edits are asked for.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+
+use super::*;
+
+/// The room's id, which no speaker has.
+pub const LOCAL_UUID: &str = "SONORA_POCKET_PLAYER";
+/// The room's name. Sonora's catalogs have no such string yet, so it is
+/// English in every language until one is added there and named in
+/// keys.txt in place of this.
+const LOCAL_NAME: &str = "This device";
+const LOCAL_GROUP: &str = "SONORA_POCKET_PLAYER:0";
+
+/// What the host is told to do with the player's own output.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LocalOut {
+    /// Fetch this and play it from the start: a backend path, or a URL.
+    Play(String),
+    Pause,
+    Resume,
+    Stop,
+    /// The level, 0.0 to 1.0, muting included.
+    Gain(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ask {
+    /// An answer that names something to play.
+    Stream,
+    /// An answer that is the list and where the room is in it.
+    List,
+}
+
+/// A track as the backend describes it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Track {
+    title: String,
+    artist: String,
+    album: String,
+    art: String,
+    show: String,
+    duration: serde_json::Value,
+}
+
+/// What `/api/stream` and the session's calls answer.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Answer {
+    url: String,
+    reason: String,
+    service: String,
+    session: String,
+    hls: bool,
+    host: String,
+    track: Option<Track>,
+    queue: Option<Vec<Item>>,
+    index: Option<i64>,
+}
+
+/// The room's own state.
+#[derive(Default)]
+pub(crate) struct Local {
+    /// The speaker the source was browsed through, whose household's
+    /// login fetches it.
+    home: String,
+    session: String,
+    /// The album or playlist playing, or the list "Add to Queue" began.
+    queue: Vec<Item>,
+    /// Where in `queue` the room is, from 0.
+    index: Option<usize>,
+    /// A station: the next track is asked of the session.
+    station: bool,
+    /// What was asked for, for the titles a station has no track for.
+    asked: Item,
+    url: String,
+    playing: bool,
+    muted: bool,
+    /// When the sleep timer pauses the room, in the app's UTC seconds.
+    sleep_at: Option<i64>,
+    tokens: HashMap<u64, Ask>,
+    out: Vec<LocalOut>,
+}
+
+fn seconds(value: &serde_json::Value) -> f32 {
+    match value {
+        serde_json::Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
+        serde_json::Value::String(s) => model::parse_time(s).or_else(|| s.parse().ok()).unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+fn clock(seconds: f32) -> String {
+    let s = seconds.max(0.0) as u32;
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+impl App {
+    /// The host can play: the room appears.
+    pub fn set_local_player(&mut self) {
+        self.local.get_or_insert_with(Local::default);
+        let gain = self.local_gain();
+        if let Some(local) = &mut self.local {
+            local.out.push(LocalOut::Gain(gain));
+        }
+        self.place_local();
+        if self.settings.room == LOCAL_UUID && self.room != LOCAL_UUID {
+            self.room = LOCAL_UUID.to_owned();
+            self.sync_position();
+        }
+        self.refresh(|k| *k == Kind::Rooms);
+        self.dirty = true;
+    }
+
+    /// What the host is to do with its output, oldest first.
+    pub fn take_local_out(&mut self) -> Vec<LocalOut> {
+        self.local.as_mut().map(|l| std::mem::take(&mut l.out)).unwrap_or_default()
+    }
+
+    /// How far the host has got: seconds in, the length when the audio
+    /// says it, and whether it is playing.
+    pub fn local_progress(&mut self, position: f32, length: f32, playing: bool) {
+        let now = self.now_utc;
+        let Some(local) = &mut self.local else { return };
+        local.playing = playing;
+        if local.sleep_at.is_some_and(|at| now >= at) {
+            local.sleep_at = None;
+            return self.local_pause();
+        }
+        let zone = self.local_zone();
+        if length > 0.0 && model::parse_time(&zone.transport.track_duration).unwrap_or(0.0) <= 0.0 {
+            zone.transport.track_duration = clock(length);
+        }
+        self.local_mark(Some(position));
+    }
+
+    /// The track came to its end, or could not be played.
+    pub fn local_ended(&mut self, failed: bool) {
+        let Some(local) = &mut self.local else { return };
+        local.playing = false;
+        if failed {
+            local.url.clear();
+            let detail = self.t(Key::LocalUnknown).to_owned();
+            self.local_refused(detail);
+        }
+        if !self.local_next() {
+            if let Some(local) = &mut self.local {
+                local.out.push(LocalOut::Stop);
+            }
+            self.local_mark(Some(0.0));
+        }
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        self.room == LOCAL_UUID && self.local.is_some()
+    }
+
+    /// The room a listing is fetched through: the room in hand, or for
+    /// the player itself a speaker of the household it last played from.
+    pub(crate) fn browse_room(&self) -> String {
+        if !self.is_local() {
+            return self.controlled().map(|z| z.uuid.clone()).unwrap_or_else(|| self.room.clone());
+        }
+        let home = self.local.as_ref().map(|l| l.home.clone()).unwrap_or_default();
+        if self.zone(&home).is_some() && home != LOCAL_UUID {
+            return home;
+        }
+        if self.zone(&self.last_speaker).is_some() {
+            return self.last_speaker.clone();
+        }
+        self.state.groups.iter().map(|g| g.coordinator.clone()).find(|u| u != LOCAL_UUID).unwrap_or_default()
+    }
+
+    fn local_gain(&self) -> f32 {
+        let muted = self.local.as_ref().is_some_and(|l| l.muted);
+        if muted {
+            return 0.0;
+        }
+        let level = self.settings.local_volume.min(100) as f32 / 100.0;
+        level * level
+    }
+
+    /// The room's zone, made where it is missing.
+    fn local_zone(&mut self) -> &mut Zone {
+        if !self.state.zones.iter().any(|z| z.uuid == LOCAL_UUID) {
+            self.place_local();
+        }
+        self.state.zones.iter_mut().find(|z| z.uuid == LOCAL_UUID).expect("placed")
+    }
+
+    /// Put the room among the rooms, after the speakers, as a group of
+    /// its own (after each snapshot, which knows nothing of it).
+    pub(super) fn place_local(&mut self) {
+        let Some(local) = &self.local else { return };
+        let name = LOCAL_NAME.to_owned();
+        let muted = local.muted;
+        let volume = self.settings.local_volume as i32;
+        if !self.state.zones.iter().any(|z| z.uuid == LOCAL_UUID) {
+            let mut zone = Zone { uuid: LOCAL_UUID.to_owned(), online: true, is_coordinator: true, ..Zone::default() };
+            zone.group_members = vec![LOCAL_UUID.to_owned()];
+            zone.transport.state = "STOPPED".to_owned();
+            zone.transport.can_pause = true;
+            zone.features = vec!["LOCAL".to_owned()];
+            self.state.zones.push(zone);
+            self.local_mark(None);
+        }
+        if !self.state.groups.iter().any(|g| g.coordinator == LOCAL_UUID) {
+            self.state.groups.push(model::Group { id: LOCAL_GROUP.to_owned(), coordinator: LOCAL_UUID.to_owned(), members: vec![LOCAL_UUID.to_owned()], name: name.clone(), ..Default::default() });
+        }
+        if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == LOCAL_UUID) {
+            zone.name = name;
+            zone.volume = volume;
+            zone.group_volume = volume;
+            zone.muted = muted;
+            zone.group_muted = muted;
+        }
+    }
+
+    /// Bring the zone's transport in line with the room's state, and the
+    /// position with it when `position` is given.
+    fn local_mark(&mut self, position: Option<f32>) {
+        let Some(local) = &self.local else { return };
+        let playing = local.playing;
+        let loaded = !local.url.is_empty();
+        let count = local.queue.len();
+        let index = local.index;
+        let can_next = local.station || index.is_some_and(|i| i + 1 < count);
+        let can_previous = index.is_some_and(|i| i > 0);
+        let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == LOCAL_UUID) else { return };
+        let t = &mut zone.transport;
+        let state = match (loaded, playing) {
+            (true, true) => "PLAYING",
+            (true, false) => "PAUSED_PLAYBACK",
+            _ => "STOPPED",
+        };
+        let changed = t.state != state;
+        t.state = state.to_owned();
+        t.is_playing = loaded && playing;
+        t.can_pause = true;
+        t.can_next = can_next;
+        t.can_previous = can_previous;
+        t.queue_length = count as u32;
+        t.track_number = index.map_or(0, |i| i as u32 + 1);
+        t.media_uri = if count > 0 { format!("x-rincon-queue:{LOCAL_UUID}#0") } else { String::new() };
+        if !loaded {
+            t.track_uri.clear();
+        }
+        if let Some(p) = position {
+            t.rel_time = clock(p);
+            t.position_age = 0.0;
+            t.position_exact = true;
+            t.position_waiting = false;
+        }
+        if self.is_local() {
+            self.sync_position();
+        }
+        // The rooms list says what each room plays.
+        if changed {
+            self.refresh(|_| false);
+        }
+        self.dirty = true;
+    }
+
+    fn local_ask(&mut self, path: String, ask: Ask) {
+        let token = self.next_id;
+        self.next_id += 1;
+        if let Some(local) = &mut self.local {
+            local.tokens.insert(token, ask);
+        }
+        self.requests.push(Request::Get { token, path });
+    }
+
+    fn local_post(&mut self, path: String, body: String, ask: Ask) {
+        let token = self.next_id;
+        self.next_id += 1;
+        if let Some(local) = &mut self.local {
+            local.tokens.insert(token, ask);
+        }
+        self.requests.push(Request::PostFor { token, path, body });
+    }
+
+    /// Whether this answer is the room's, which it then takes.
+    pub(super) fn local_reply(&mut self, token: u64, result: &Result<String, String>) -> bool {
+        let Some(ask) = self.local.as_mut().and_then(|l| l.tokens.remove(&token)) else { return false };
+        let answer: Answer = match result {
+            Ok(body) => serde_json::from_str(body).unwrap_or_default(),
+            Err(_) => Answer { reason: "unknown".into(), ..Answer::default() },
+        };
+        match ask {
+            Ask::Stream => self.local_take(answer),
+            Ask::List => self.local_list(answer),
+        }
+        true
+    }
+
+    /// A source refused, in Sonora's words.
+    fn local_refused(&mut self, detail: String) {
+        let title = self.t(Key::LocalCannotPlay).to_owned();
+        self.push(Kind::LocalRefused(detail), title, None);
+    }
+
+    fn refusal(&self, answer: &Answer) -> String {
+        let key = match answer.reason.as_str() {
+            "needs-speaker" => Key::LocalNeedsSpeaker,
+            "needs-queue" => Key::LocalNeedsQueue,
+            "needs-link" => Key::LocalNeedsLink,
+            "service-refused" => Key::LocalServiceRefused,
+            "protected" => Key::LocalProtected,
+            _ => Key::LocalUnknown,
+        };
+        strings::fill(self.t(key), &[("service", &answer.service)])
+    }
+
+    /// An answer that names a track or a station to play.
+    fn local_take(&mut self, answer: Answer) {
+        if answer.url.is_empty() || answer.hls {
+            if answer.reason == "ended" {
+                return self.local_ended(false);
+            }
+            let detail = self.refusal(&answer);
+            return self.local_refused(detail);
+        }
+        let Some(local) = &mut self.local else { return };
+        if !answer.session.is_empty() {
+            local.session = answer.session.clone();
+        }
+        if let Some(queue) = answer.queue.clone() {
+            local.queue = queue;
+            local.station = false;
+        } else if answer.index.is_none() && !answer.session.is_empty() && local.queue.is_empty() {
+            local.station = true;
+        }
+        if let Some(i) = answer.index {
+            local.index = usize::try_from(i).ok();
+        }
+        local.url = answer.url.clone();
+        local.playing = true;
+        local.out.push(LocalOut::Play(answer.url.clone()));
+        let asked = local.asked.clone();
+        let listed = local.index.and_then(|i| local.queue.get(i)).cloned();
+        let track = answer.track.clone().unwrap_or_default();
+        let station = local.station;
+        let zone = self.local_zone();
+        let t = &mut zone.transport;
+        let pick = |a: &str, b: &str, c: &str| [a, b, c].into_iter().find(|s| !s.is_empty()).unwrap_or("").to_owned();
+        let listed = listed.unwrap_or_default();
+        t.title = pick(&track.title, &listed.title, &asked.title);
+        if t.title.is_empty() {
+            t.title = answer.host.clone();
+        }
+        t.artist = if track.show.is_empty() { pick(&track.artist, &listed.artist, &asked.artist) } else { track.show.clone() };
+        t.album = pick(&track.album, &listed.album, &asked.album);
+        t.album_art_uri = pick(&track.art, &listed.art, &asked.art);
+        let length = seconds(&track.duration);
+        t.track_duration = if length > 0.0 { clock(length) } else { String::new() };
+        t.track_uri = answer.url;
+        t.source = if station { "service_radio" } else { "local" }.to_owned();
+        self.local_mark(Some(0.0));
+        self.refresh(|_| false);
+    }
+
+    /// An answer that is the list and where the room is in it.
+    fn local_list(&mut self, answer: Answer) {
+        if !answer.reason.is_empty() && answer.queue.is_none() {
+            let detail = self.refusal(&answer);
+            return self.local_refused(detail);
+        }
+        let Some(local) = &mut self.local else { return };
+        if !answer.session.is_empty() {
+            local.session = answer.session.clone();
+        }
+        if let Some(queue) = answer.queue {
+            local.queue = queue;
+            local.station = false;
+        }
+        if let Some(i) = answer.index {
+            local.index = usize::try_from(i).ok();
+        }
+        let start = local.url.is_empty() && !local.queue.is_empty();
+        self.local_mark(None);
+        self.refresh(|k| *k == Kind::Queue);
+        // A list begun with nothing playing starts at its first track.
+        if start {
+            self.local_jump(0);
+        }
+    }
+
+    /// Play the list's track at `index`, from 0.
+    fn local_jump(&mut self, index: usize) {
+        let Some(local) = &self.local else { return };
+        if local.session.is_empty() {
+            return;
+        }
+        let path = format!("/api/stream/jump?session={}&index={index}", encode(&local.session));
+        self.local_ask(path, Ask::Stream);
+    }
+
+    /// On to the next track, if there is one to go to.
+    fn local_next(&mut self) -> bool {
+        let Some(local) = &self.local else { return false };
+        if local.session.is_empty() {
+            return false;
+        }
+        if let Some(i) = local.index.filter(|i| i + 1 < local.queue.len()) {
+            self.local_jump(i + 1);
+            return true;
+        }
+        if local.station {
+            let path = format!("/api/stream/next?session={}", encode(&local.session));
+            self.local_ask(path, Ask::Stream);
+            return true;
+        }
+        false
+    }
+
+    /// A command for the room in hand, when that is the player itself.
+    pub(super) fn local_command(&mut self, verb: &str, body: &str) {
+        let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        let Some(local) = &mut self.local else { return };
+        match verb {
+            "transport/play" if !local.url.is_empty() => {
+                local.playing = true;
+                local.out.push(LocalOut::Resume);
+                self.local_mark(None);
+            }
+            "transport/pause" | "transport/stop" => {
+                local.playing = false;
+                local.out.push(LocalOut::Pause);
+                self.local_mark(None);
+            }
+            "transport/next" => {
+                self.local_next();
+            }
+            "transport/previous" => {
+                if let Some(i) = local.index.filter(|i| *i > 0) {
+                    self.local_jump(i - 1);
+                }
+            }
+            "seek" => {
+                if let Some(n) = value.get("track").and_then(|v| v.as_u64()).filter(|n| *n > 0) {
+                    self.local_jump(n as usize - 1);
+                }
+            }
+            "volume" => {
+                if let Some(level) = value.get("level").and_then(|v| v.as_i64()) {
+                    self.settings.local_volume = level.clamp(0, 100) as u8;
+                    self.settings_dirty = true;
+                    self.local_level();
+                }
+            }
+            "mute" => {
+                local.muted = value.get("muted").and_then(|v| v.as_bool()).unwrap_or(!local.muted);
+                self.local_level();
+            }
+            "source" => self.local_source(&value),
+            // A sleep timer of its own: "H:MM:SS", or null for none.
+            "sleep" => {
+                let left = value.get("duration").and_then(|v| v.as_str()).and_then(model::parse_time);
+                local.sleep_at = left.map(|s| self.now_utc + s as i64);
+            }
+            _ => {
+                let title = self.t(Key::LocalCannotDo).to_owned();
+                let detail = self.t(Key::LocalCannotDoMore).to_owned();
+                self.push(Kind::LocalRefused(detail), title, None);
+            }
+        }
+    }
+
+    /// Pause the player's own output, if it plays (Pause All, the sleep timer).
+    pub(super) fn local_pause(&mut self) {
+        let Some(local) = &mut self.local else { return };
+        if local.playing {
+            local.playing = false;
+            local.out.push(LocalOut::Pause);
+            self.local_mark(None);
+        }
+    }
+
+    fn local_level(&mut self) {
+        let gain = self.local_gain();
+        if let Some(local) = &mut self.local {
+            local.out.push(LocalOut::Gain(gain));
+        }
+        self.place_local();
+        self.dirty = true;
+    }
+
+    /// Something chosen to play, or to add to the room's list.
+    fn local_source(&mut self, value: &serde_json::Value) {
+        let text = |k: &str| value.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let flag = |k: &str| value.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+        let uri = text("uri");
+        if uri.is_empty() {
+            return;
+        }
+        let home = self.browse_room();
+        let Some(local) = &mut self.local else { return };
+        local.home = home.clone();
+        if flag("enqueue") {
+            let next = flag("next");
+            if !local.session.is_empty() && !local.station {
+                let path = format!("/api/stream/{}/queue", encode(&local.session));
+                let body = serde_json::json!({ "action": "add", "uri": uri, "zone": home, "next": next }).to_string();
+                return self.local_post(path, body, Ask::List);
+            }
+            // No list yet: one begins, headed by the track playing.
+            let now = if local.station || local.url.is_empty() { String::new() } else { local.asked.uri.clone() };
+            let body = serde_json::json!({ "uri": uri, "zone": home, "now_uri": now, "now_zone": home }).to_string();
+            return self.local_post("/api/stream/queue".to_owned(), body, Ask::List);
+        }
+        local.asked = Item { uri: uri.clone(), title: text("title"), metadata: text("metadata"), ..Item::default() };
+        local.session.clear();
+        local.queue.clear();
+        local.index = None;
+        local.station = false;
+        let path = format!("/api/stream?uri={}&zone={}", encode(&uri), encode(&home));
+        self.local_ask(path, Ask::Stream);
+    }
+
+    /// The rows of the room's list, numbered as a speaker's queue is.
+    pub(super) fn local_queue_rows(&self) -> Vec<Entry> {
+        let Some(local) = &self.local else { return Vec::new() };
+        local.queue.iter().enumerate().map(|(i, item)| self.item_entry(item.clone(), None, Some(i + 1))).collect()
+    }
+
+    /// A track taken out of the room's list (`n` from 1), or the list
+    /// emptied, which stops the room.
+    pub(super) fn local_edit(&mut self, remove: Option<u32>) {
+        let Some(local) = &mut self.local else { return };
+        if local.session.is_empty() {
+            return;
+        }
+        let path = format!("/api/stream/{}/queue", encode(&local.session));
+        let body = match remove {
+            Some(n) => serde_json::json!({ "action": "remove", "index": n.saturating_sub(1) }),
+            None => {
+                local.out.push(LocalOut::Stop);
+                local.url.clear();
+                local.playing = false;
+                serde_json::json!({ "action": "clear" })
+            }
+        };
+        self.local_post(path, body.to_string(), Ask::List);
+        self.local_mark(Some(0.0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        let mut app = App::new(Settings::default(), crate::device::TEST);
+        app.set_local_player();
+        app.set_room(LOCAL_UUID.to_owned());
+        app.take_requests();
+        app.take_local_out();
+        app
+    }
+
+    fn answer(app: &mut App, body: &str) {
+        let token = app
+            .take_requests()
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Get { token, .. } | Request::PostFor { token, .. } => Some(token),
+                _ => None,
+            })
+            .expect("a request");
+        assert!(app.local_reply(token, &Ok(body.to_owned())));
+    }
+
+    #[test]
+    fn a_station_plays_on_the_player_and_asks_for_its_next_track() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-sonosapi-radio:s1?sid=9","title":"Morning Mix"}"#);
+        let asked = app.take_requests();
+        assert!(matches!(&asked[0], Request::Get { path, .. } if path.starts_with("/api/stream?uri=x-sonosapi-radio")));
+        app.requests = asked;
+        answer(&mut app, r#"{"url":"/api/stream/audio/k1","session":"s9","track":{"title":"Song A","artist":"Band","duration":200}}"#);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Play("/api/stream/audio/k1".into())]);
+        let zone = app.controlled().unwrap();
+        assert_eq!(zone.transport.title, "Song A");
+        assert!(zone.transport.is_playing && zone.transport.can_next);
+        app.local_ended(false);
+        assert!(matches!(&app.take_requests()[0], Request::Get { path, .. } if path == "/api/stream/next?session=s9"));
+    }
+
+    #[test]
+    fn an_album_lists_its_tracks_and_jumps_among_them() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-rincon-cpcontainer:album","title":"Album"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/a","session":"s1","index":0,"queue":[{"title":"One"},{"title":"Two"}]}"#);
+        assert_eq!(app.local_queue_rows().len(), 2);
+        assert_eq!(app.controlled().unwrap().transport.track_number, 1);
+        app.local_command("seek", r#"{"track":2}"#);
+        assert!(matches!(&app.take_requests()[0], Request::Get { path, .. } if path == "/api/stream/jump?session=s1&index=1"));
+    }
+
+    #[test]
+    fn a_refusal_is_explained_and_nothing_plays() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-file-cifs://share/a.mp3"}"#);
+        answer(&mut app, r#"{"url":"","reason":"needs-speaker"}"#);
+        assert!(app.take_local_out().is_empty());
+        assert!(matches!(app.top(), Screen::List(l) if matches!(l.kind, Kind::LocalRefused(_))));
+    }
+
+    #[test]
+    fn the_sleep_timer_pauses_the_player() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/live"}"#);
+        answer(&mut app, r#"{"url":"http://example.invalid/live"}"#);
+        app.take_local_out();
+        app.local_command("sleep", r#"{"duration":"0:15:00"}"#);
+        app.now_utc += 14 * 60;
+        app.local_progress(10.0, 0.0, true);
+        assert!(app.take_local_out().is_empty());
+        app.now_utc += 60;
+        app.local_progress(11.0, 0.0, true);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Pause]);
+        assert!(!app.controlled().unwrap().transport.is_playing);
+    }
+
+    #[test]
+    fn volume_and_mute_stay_on_the_player() {
+        let mut app = app();
+        app.local_command("volume", r#"{"level":50}"#);
+        app.local_command("mute", r#"{"muted":true}"#);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Gain(0.25), LocalOut::Gain(0.0)]);
+        assert!(app.take_requests().is_empty());
+        assert_eq!(app.settings().local_volume, 50);
+    }
+}

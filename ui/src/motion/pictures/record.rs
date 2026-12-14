@@ -6,6 +6,10 @@
 
 use crate::motion::glsl::*;
 use crate::motion::Stage;
+use crate::motion::PrepareFn;
+
+/// What the picture works out once a frame: nothing yet.
+pub const PREPARE: Option<PrepareFn> = None;
 
 pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
     let t = s.time;
@@ -31,9 +35,9 @@ pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
     let disc = smoothstep(edge + 0.8, edge - 0.8, r);
     // What turns with it: a warp no pressing is quite without, and so the light across it rocks.
     let turned = th - s.spin;
-    let warp = (turned * 2.0 + rr * 5.0).sin() + 0.5 * (turned + 1.3).sin();
-    let from = -0.95 + 0.2 * (t * 0.07).sin() + 0.05 * warp;
-    let fan = (th - from).cos().abs().powi(20) + 0.45 * (th - from - 1.85).cos().abs().powi(44);
+    let warp = (turned * 2.0 + rr * 5.0).fsin() + 0.5 * (turned + 1.3).fsin();
+    let from = -0.95 + 0.2 * (t * 0.07).fsin() + 0.05 * warp;
+    let fan = (th - from).fcos().abs().powi(20) + 0.45 * (th - from - 1.85).fcos().abs().powi(44);
     // The bands of music with the gaps between tracks, and no two grooves quite alike.
     let gaps = smoothstep(0.004, 0.0015, (rr - 0.5).abs())
         + smoothstep(0.004, 0.0015, (rr - 0.635).abs())
@@ -43,14 +47,14 @@ pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
     let music = smoothstep(0.36, 0.385, rr) * smoothstep(0.985, 0.965, rr);
     // The pressing's uneven sheen, which goes round with it. A groove is a circle and looks the
     // same turned, so without it the record seems to stand still under its turning label.
-    let (sn, cs) = s.spin.sin_cos();
+    let (sn, cs) = s.spin.fsin_cos();
     let q = mat2(cs, -sn, sn, cs, d) / unit;
     let sheen = 0.78 + 0.44 * noise(q * 0.011 + 5.0) * (0.7 + 0.3 * noise(q * 0.04 + 11.0));
     let mut vinyl = s.c[2] + s.c[3] * (fan * groove * sheen * music * (1.0 - 0.7 * gaps));
     vinyl += s.c[3] * (0.05 * smoothstep(0.97, 1.0, rr));
     // The label: two colors of the cover, a ring, and print that goes round with it.
     let label = smoothstep(0.342, 0.336, rr);
-    let mut lab = s.c[4].mix(s.c[5], smoothstep(0.02, -0.02, turned.sin()) * smoothstep(0.2, 0.21, rr));
+    let mut lab = s.c[4].mix(s.c[5], smoothstep(0.02, -0.02, turned.fsin()) * smoothstep(0.2, 0.21, rr));
     lab = lab.mix(s.c[5], 0.8 * smoothstep(0.006, 0.002, (rr - 0.3).abs()));
     lab *= 0.82 + 0.18 * step(0.5, fract(turned * 3.5 / TAU * 6.0)) * smoothstep(0.012, 0.006, (rr - 0.255).abs());
     lab = lab.mix(s.c[2], smoothstep(0.03, 0.024, rr));

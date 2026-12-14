@@ -11,6 +11,15 @@ pub fn text(locale: usize, key: Key) -> &'static str {
 }
 
 /// Replace `{name}` placeholders with their values.
+/// A number with at most one decimal, written as `locale` writes it.
+pub fn decimal(value: f32, locale: usize) -> String {
+    let rounded = (value * 10.0).round() / 10.0;
+    let text = if rounded.fract() == 0.0 { format!("{}", rounded as i64) } else { format!("{rounded:.1}") };
+    let tag = LOCALES[locale.min(LOCALES.len() - 1)];
+    let point = ["en-", "ja-", "ko-", "zh-"].iter().any(|p| tag.starts_with(p));
+    if point { text } else { text.replace('.', ",") }
+}
+
 pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
     let mut out = template.to_owned();
     for (name, value) in values {

@@ -251,9 +251,12 @@ fn art(base: &str, path: &str, size: u32, kept: &Mutex<Vec<(String, Arc<Image>)>
     if let Some((_, image)) = kept.lock().unwrap().iter().find(|(k, _)| *k == key) {
         return Some(Image { w: image.w, h: image.h, rgba: image.rgba.clone() });
     }
+    // A speaker's own picture stands on the page as it is; a cover is
+    // drawn opaque.
+    let opaque = !(path.starts_with("/api/players/") || path.starts_with("/api/products/"));
     let image = match provider_url(path) {
-        Some(url) => fetch_art(&url, size).or_else(|| fetch_art(&format!("{base}{path}"), size)),
-        None => fetch_art(&format!("{base}{path}"), size),
+        Some(url) => fetch_art(&url, size, opaque).or_else(|| fetch_art(&format!("{base}{path}"), size, opaque)),
+        None => fetch_art(&format!("{base}{path}"), size, opaque),
     }?;
     let mut kept = kept.lock().unwrap();
     kept.push((key, Arc::new(Image { w: image.w, h: image.h, rgba: image.rgba.clone() })));
@@ -297,7 +300,7 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn fetch_art(url: &str, size: u32) -> Option<Image> {
+fn fetch_art(url: &str, size: u32, opaque: bool) -> Option<Image> {
     let started = Instant::now();
     let response = match agent(ART_TIMEOUT).get(url).call() {
         Ok(response) => response,
@@ -309,7 +312,7 @@ fn fetch_art(url: &str, size: u32) -> Option<Image> {
     let mut bytes = Vec::new();
     response.into_reader().take(ART_LIMIT).read_to_end(&mut bytes).ok()?;
     let fetched = started.elapsed().as_secs_f32();
-    let image = decode_art(&bytes, size);
+    let image = decode_art(&bytes, size, opaque);
     if image.is_none() {
         log(&format!("art not decoded: {} bytes", bytes.len()));
     } else {
@@ -325,13 +328,13 @@ fn log(message: &str) {
     }
 }
 
-/// Decode a picture and shrink it to fit a square of `size` pixels.
-pub fn decode_art(bytes: &[u8], size: u32) -> Option<Image> {
+/// Decode a picture and shrink it to fit a square of `size` pixels; with
+/// `opaque`, any transparency is laid over black.
+pub fn decode_art(bytes: &[u8], size: u32, opaque: bool) -> Option<Image> {
     let decoded = image::load_from_memory(bytes).ok()?;
     let small = if decoded.width() > size || decoded.height() > size { decoded.thumbnail(size, size) } else { decoded };
     let mut rgba = small.to_rgba8();
-    // Pictures are drawn opaque: lay any transparency over black.
-    for pixel in rgba.pixels_mut() {
+    for pixel in rgba.pixels_mut().filter(|_| opaque) {
         let a = pixel[3] as u32;
         if a != 255 {
             for c in 0..3 {
@@ -454,11 +457,13 @@ mod tests {
         let mut png = Vec::new();
         let picture = image::RgbaImage::from_fn(40, 20, |x, _| if x < 20 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 0]) });
         image::DynamicImage::ImageRgba8(picture).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        let art = decode_art(&png, 10).unwrap();
+        let art = decode_art(&png, 10, true).unwrap();
         assert_eq!((art.w, art.h), (10, 5));
         assert_eq!(&art.rgba[..4], &[255, 0, 0, 255]);
         let last = &art.rgba[art.rgba.len() - 4..];
         assert_eq!(last, &[0, 0, 0, 255]);
-        assert!(decode_art(b"not a picture", 10).is_none());
+        let kept = decode_art(&png, 10, false).unwrap();
+        assert_eq!(kept.rgba[kept.rgba.len() - 1], 0, "transparency is kept when asked");
+        assert!(decode_art(b"not a picture", 10, true).is_none());
     }
 }

@@ -18,4 +18,8 @@ pub enum Input {
     VolumeUp,
     VolumeDown,
     Power,
+    /// The power key held down.
+    PowerHeld,
+    /// A key down or up, while a game has the keys.
+    Pad(crate::doom::Pad, bool),
 }

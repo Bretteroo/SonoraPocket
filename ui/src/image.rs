@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 pub type ImageId = u64;
 
-/// Opaque pixels, four bytes each: red, green, blue, and an unused 255.
+/// Pixels, four bytes each: red, green, blue, and how opaque (not
+/// multiplied in). Pictures from outside are opaque; the screen coming on
+/// draws with some that are not.
 pub struct Image {
     pub w: u32,
     pub h: u32,

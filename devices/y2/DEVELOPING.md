@@ -1,0 +1,84 @@
+# Working on Sonora Pocket with a Y2
+
+For owners, [INSTALL.md](INSTALL.md) is the whole install. This page is for working on the app with a Y2: reaching the player over SSH, installing builds by hand and over Wi-Fi, and the owners' package. Building and releases are in [docs/DEVELOPING.md](../../docs/DEVELOPING.md). The owners' package also needs e2fsprogs.
+
+## SSH to the player
+
+Y2Linux allows SSH only to a key built into its data image, and the public release image has none. Make a key, then a data image with it:
+
+```
+ssh-keygen -t ed25519 -f ~/.ssh/y2linux_ed25519
+git clone https://github.com/SchulzCode/Y2Linux
+cd Y2Linux
+python3 tools/production/first_owner.py --help
+```
+
+With Y2Linux 1.0 Beta 9.3.69 that tool refused the public first-install package. Calling its two functions directly made a working image:
+
+```
+python3 -c "
+from pathlib import Path
+from tools.production.first_owner import make_seed
+from tools.production.owner_data import public_key, validate_seed
+key = public_key(Path.home() / '.ssh/y2linux_ed25519.pub')
+image = Path('Y2DATA.img')
+make_seed(image, key); validate_seed(image, key)
+"
+```
+
+Flash it to the USRDATA row with SP Flash Tool (Download Only). That erases the player's data partition, Sonora Pocket included if it was installed from the owners' package, so install it afterward with `devices/y2/scripts/install.sh --boot`.
+
+Plugged in and awake, the player is a USB network adapter at `10.42.0.1`. Give the computer's new interface `10.42.0.2`:
+
+```
+ip -br link
+sudo ip address add 10.42.0.2/24 dev <interface>
+export Y2_SSH="ssh -i $HOME/.ssh/y2linux_ed25519 -o BatchMode=yes root@10.42.0.1"
+```
+
+The interface is new each time the cable goes in. SSH works only over USB and only while the player is awake; if a command hangs, press a key on the player.
+
+## The owners' package
+
+```
+Y2LINUX_RELEASE=path/to/Y2Linux-…-first-install.zip scripts/build-release.sh y2
+```
+
+Besides the update ([docs/DEVELOPING.md](../../docs/DEVELOPING.md)), `dist/` then holds the owners' package, `Sonora-Pocket-Y2-VERSION.zip`. The package is Y2Linux's first-install release with Sonora Pocket installed in its data image and made the app its system image starts (`devices/y2/scripts/make-firmware.py`). It is made only from the Y2Linux release named in `devices/y2/PLATFORM`; `devices/y2/scripts/check-platform.sh` shows what changed in a newer Y2Linux in the parts this app depends on.
+
+## Bundling a system update
+
+A Sonora Pocket release can carry a Y2Linux release for the player's own updater to install. Most releases do not.
+
+1. Test Sonora Pocket on the new Y2Linux (`devices/y2/scripts/check-platform.sh`, then on a player), and move `release` and `source` in `devices/y2/PLATFORM`. Keep its `api` unless Y2Linux changed the app contract: a release whose `api` the old system does not have is not offered to it, and then its system part never is either.
+2. `devices/y2/scripts/bundle-system.sh TAG` (the Y2Linux release's tag, such as `baseline-322`) writes `devices/y2/SYSTEM-UPDATE`: the release's name, its sequence, its manifest's address and SHA-256. `scripts/build-release.sh y2` signs those into the manifest. Nothing of Y2Linux is copied; the player's updater fetches the package from Y2Linux's release and checks it against Y2Linux's own keys, after Sonora Pocket has checked that it is the release named.
+3. Build the restore package from the same Y2Linux release's first-install zip: `devices/y2/scripts/make-firmware.py --restore Y2Linux-…-first-install.zip`. Publish `Sonora-Pocket-Y2-restore-….zip` with the release and name it in the release notes.
+4. After the release, `devices/y2/scripts/bundle-system.sh --none`, so the next one bundles nothing.
+
+On the player: the Sonora Pocket half installs first, as any update. Once that version runs, it offers the system part on the Updates page and installs it only when the owner chooses (`y2-platform update check`, `stage --sequence`, `apply`). The system update replaces the root, so Reborn starts afterward; the restore package (BOOTIMG and Y2ROOT only, Y2Linux's preserve-data profile) puts Sonora Pocket back in front and keeps `/data`. The radio firmware lives on `/data/firmware/mt6582` and survives both.
+
+## Installing a build by hand
+
+```
+devices/y2/scripts/install.sh            # copy to /data/apps/sonora
+devices/y2/scripts/install.sh --boot     # also make Sonora Pocket the app the player starts
+devices/y2/scripts/install.sh --unboot   # Reborn again
+devices/y2/scripts/install.sh --remove   # Reborn again, and delete Sonora Pocket
+```
+
+`--boot` moves `/usr/bin/reborn` aside to `/usr/bin/reborn.orig`, links Sonora Pocket in its place, and installs `/etc/init.d/S91sonora-keys`, which switches from Reborn to Sonora Pocket when both volume keys are held for three seconds. A Y2Linux system update replaces both; run `--boot` again afterward.
+
+`devices/y2/scripts/dev-run.sh ARGS` builds, copies the program over USB and runs it once with Reborn stopped. For day-to-day work, `devices/y2/scripts/push-wifi.sh` installs a build over Wi-Fi: `--setup` once over USB points the player's updater at this computer, and after that each run builds, signs and serves a new version and nudges the player to take it.
+
+## If something goes wrong
+
+- "Connecting" never goes away: look at `/data/apps/sonora/logs/backend.log`, and check the player's network in `/run/y2/network.json`. A backend starting up waits for every speaker to answer before it serves, so one speaker that has stopped answering holds it for a minute or two.
+- The backend outlives the app. `/data/apps/sonora/state/backend` records its process, the build it came from and the fingerprint of its files (`BACKEND` in each build). An app whose build has the same fingerprint takes over the running backend; one with another fingerprint stops it and starts its own. The backend stops when the app switches to the stock player or shuts the player down, and `install.sh --unboot` stops it too. To start it afresh, kill the recorded process.
+- "No speakers found": the player is on another network, or on a guest network that isolates devices.
+- "Couldn't Start": Sonora Pocket exited five times in a row. Y2Linux saves an error report to Internal Storage, `Error Reports`. `devices/y2/scripts/install.sh --unboot` brings Reborn back.
+- The app's own messages: `/data/reborn/logs/startup-last.jsonl`.
+- Radio firmware: `/run/y2/radio-firmware.json`, or `y2-platform firmware status`.
+
+## Going back to stock
+
+Flash the Innioasis firmware package with SP Flash Tool, as Y2Linux's own install guide describes.

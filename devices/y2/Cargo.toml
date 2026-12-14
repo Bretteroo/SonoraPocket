@@ -1,0 +1,18 @@
+[package]
+name = "sonora-pocket-y2"
+description = "Sonora Pocket on the Innioasis Y2 under Y2Linux: its keys, sound card, panel, the platform's duties, and the way back to Reborn."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sonora-pocket"
+path = "src/main.rs"
+
+[dependencies]
+sonora-runtime = { path = "../../runtime" }
+sonora-ui = { path = "../../ui" }
+sonora-update = { path = "../../update" }
+libc = "0.2"
+serde_json = "1"

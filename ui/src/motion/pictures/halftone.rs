@@ -5,6 +5,10 @@
 
 use crate::motion::glsl::*;
 use crate::motion::Stage;
+use crate::motion::PrepareFn;
+
+/// What the picture works out once a frame: nothing yet.
+pub const PREPARE: Option<PrepareFn> = None;
 
 pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
     let spark = V3::default();
@@ -14,8 +18,8 @@ pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
     let g = q.floor();
     let f = q - g - 0.5;
     let at = turn((g + 0.5) * cell, -0.26);
-    let c = s.sleeve_ink(at / 760.0 + 0.5 + 0.07 * v2((t * 0.09 + s.own(1.0).x).sin(), (t * 0.075).cos()));
-    let swell = 1.0 + 0.24 * (t * 0.9 + 0.4 * (g.x + g.y)).sin();
+    let c = s.sleeve_ink(at / 760.0 + 0.5 + 0.07 * v2((t * 0.09 + s.own(1.0).x).fsin(), (t * 0.075).fcos()));
+    let swell = 1.0 + 0.24 * (t * 0.9 + 0.4 * (g.x + g.y)).fsin();
     let r = 0.62 * clamp(luma(c), 0.0, 1.0).sqrt() * swell;
     let dot1 = smoothstep(r + 0.07, r - 0.07, f.length());
     let ink = c / c.x.max(c.y).max(c.z).max(0.05);

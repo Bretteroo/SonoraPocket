@@ -12,9 +12,10 @@
 //! What a picture is told (the time, the page, the cover, the six colors)
 //! is worked out as motion.js works it out.
 //!
-//! A picture sees the screen as Sonora's, 800 by 450 points; the Y2's
-//! screen is its middle 600 by 450, at four fifths the size. The lens is
-//! where the Y2 draws it.
+//! A picture sees the screen as Sonora's, 800 by 450 points; a player's
+//! screen is its middle, as tall as Sonora's and as wide as its own shape
+//! allows (on a 4:3 screen, the middle 600 by 450). The
+//! lens is where the player draws it.
 
 pub mod glsl;
 mod pictures;
@@ -58,7 +59,7 @@ pub struct CoverUse {
     pub idle: &'static [u32],
 }
 
-/// Sonora's screen, and the Y2's lens on it.
+/// Sonora's screen, the space every picture is worked out in.
 pub const W: f32 = 800.0;
 pub const H: f32 = 450.0;
 pub const WX: f32 = 677.5;
@@ -66,9 +67,15 @@ pub const WY: f32 = 242.5;
 pub const ARC: f32 = 562.5;
 pub const LX: f32 = 475.0;
 
-/// Where a point of the Y2's screen is on Sonora's.
+/// How large a point of Sonora's screen is on the player's.
+pub fn scale() -> f32 {
+    crate::screen().1 as f32 / H
+}
+
+/// Where a point of the player's screen is on Sonora's.
 pub fn to_sonora(x: f32, y: f32) -> V2 {
-    v2(x / 0.8 + 100.0, y / 0.8)
+    let k = scale();
+    v2(x / k + (W - crate::screen().0 as f32 / k) / 2.0, y / k)
 }
 
 /// The names the frames of a picture are kept under, in turn.
@@ -135,7 +142,7 @@ pub struct Stage<'a> {
     pub place: f32,
     /// The cover on Now Playing: its middle, half its side, how much it is there.
     pub art: [f32; 4],
-    /// The same for a cover among the rooms (none on the Y2's list).
+    /// The same for a cover among the rooms (none on the list as it is).
     pub ring: [f32; 4],
     pub spin: f32,
     pub seed: f32,
@@ -155,6 +162,8 @@ pub struct Stage<'a> {
     pub sleeve_was: &'a Tex,
     pub photo: &'a Tex,
     pub photo_on: f32,
+    /// What the picture worked out once for this frame (its `prepare`).
+    pub prep: Option<Prep>,
     /// How far what is nearest has slid.
     pub pan: V2,
 }
@@ -176,7 +185,7 @@ impl Stage<'_> {
         let i = at.floor();
         let f = at.fract();
         let f = f * f * (3.0 - 2.0 * f);
-        self.cover.sample((i + f - 0.5) / 32.0).powf(2.2)
+        self.cover.sample((i + f - 0.5) / 32.0).fpowf(2.2)
     }
 
     /// The cover itself as light, mirrored past its edges.
@@ -186,7 +195,7 @@ impl Stage<'_> {
         if k < 0.999 {
             c = self.sleeve_was.sample(uv).mix(c, k);
         }
-        c.powf(2.2)
+        c.fpowf(2.2)
     }
 
     pub fn sleeve_at(&self, uv: V2) -> V3 {
@@ -214,10 +223,10 @@ impl Stage<'_> {
     fn rings(&self, p: V2, art: [f32; 4], circle: f32) -> f32 {
         let large = smoothstep(84.0, 150.0, art[2]);
         let d = mix(self.edge_of(p, art, 0.0), (p - v2(art[0], art[1])).length() - art[2] * 1.16, circle.max(0.5 * large));
-        let mut swell = 0.5 + 0.5 * ((d - self.time * 12.0) / 15.0).sin();
+        let mut swell = 0.5 + 0.5 * ((d - self.time * 12.0) / 15.0).fsin();
         swell *= swell;
         swell *= swell;
-        art[3] * (1.0 - 0.3 * large) * swell * (-d.max(0.0) / 58.0).exp() * smoothstep(5.0, 34.0, d)
+        art[3] * (1.0 - 0.3 * large) * swell * (-d.max(0.0) / 58.0).fexp() * smoothstep(5.0, 34.0, d)
     }
 
     /// The finished color of one point (pictures.js, FOOT): the picture,
@@ -226,20 +235,40 @@ impl Stage<'_> {
     fn finish(&self, picture: PictureFn, p: V2, spacing: f32) -> V3 {
         let (col, spark) = picture(self, p);
         let mut col = col.maxs(0.0);
-        let soft = (spacing / 2.0).max(1.0);
-        let d = (p.distance(v2(WX, WY)) - ARC) / soft;
-        let up = atan2(p.y - WY, WX - p.x);
-        let at = 0.3 * (self.time * 0.043).sin() + 0.06 * (self.time * 0.117).sin();
-        let along = (up - at) / 0.085;
         let rim = v3(self.rim[0], self.rim[1], self.rim[2]);
-        col += rim * (self.rim[3] * self.page[0] * (-along * along).exp() * ((-d * d / 5.0).exp() + 0.3 * (-d.abs() / 9.0).exp() * step(d, 0.0)));
-        col += rim * (self.look[1] * self.page[2] * (self.rings(p, self.art, 0.0) + 0.7 * self.rings(p, self.ring, 1.0)));
+        // The light on the lens's rim, only where it is more than a ten
+        // thousandth: near the rim, and on its inner side.
+        let lens = self.rim[3] * self.page[0];
+        if lens > 1e-4 {
+            let soft = (spacing / 2.0).max(1.0);
+            let d = (p.distance(v2(WX, WY)) - ARC) / soft;
+            if d < 7.0 && d > -90.0 {
+                let up = atan2(p.y - WY, WX - p.x);
+                let at = 0.3 * (self.time * 0.043).fsin() + 0.06 * (self.time * 0.117).fsin();
+                let along = (up - at) / 0.085;
+                if along.abs() < 3.5 {
+                    col += rim * (lens * (-along * along).fexp() * ((-d * d / 5.0).fexp() + 0.3 * (-d.abs() / 9.0).fexp() * step(d, 0.0)));
+                }
+            }
+        }
+        // The rings, where a cover is there to send them out.
+        let strength = self.look[1] * self.page[2];
+        if strength > 1e-4 {
+            let mut rings = 0.0;
+            if self.art[3] > 1e-4 {
+                rings += self.rings(p, self.art, 0.0);
+            }
+            if self.ring[3] > 1e-4 {
+                rings += 0.7 * self.rings(p, self.ring, 1.0);
+            }
+            col += rim * (strength * rings);
+        }
         let l = luma(col);
         if self.look[3] < 0.5 {
             let most = self.look[0];
             let knee = 0.55 * most;
             if l > knee {
-                col = col * ((knee + (most - knee) * (1.0 - (-(l - knee) / (most - knee)).exp())) / l);
+                col = col * ((knee + (most - knee) * (1.0 - (-(l - knee) / (most - knee)).fexp())) / l);
             }
             col + spark
         } else {
@@ -247,7 +276,7 @@ impl Stage<'_> {
             let most = 1.0 - self.look[0];
             let knee = 0.55 * most;
             if m > knee {
-                col = s3(1.0) - (s3(1.0) - col) * ((knee + (most - knee) * (1.0 - (-(m - knee) / (most - knee)).exp())) / m);
+                col = s3(1.0) - (s3(1.0) - col) * ((knee + (most - knee) * (1.0 - (-(m - knee) / (most - knee)).fexp())) / m);
             }
             (col + spark).mins(1.0)
         }
@@ -256,11 +285,34 @@ impl Stage<'_> {
 
 pub type PictureFn = fn(&Stage, V2) -> (V3, V3);
 
+/// What a picture works out once a frame, for every point to read.
+pub type Prep = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+pub type PrepareFn = fn(&Stage) -> Prep;
+
+impl Stage<'_> {
+    /// What the picture's `prepare` made for this frame.
+    pub fn prepared<T: 'static>(&self) -> &T {
+        self.prep.as_ref().and_then(|p| p.downcast_ref::<T>()).expect("the picture's prepare ran for this frame")
+    }
+}
+
 /// The light as the screen shows it.
-fn shown(v: f32) -> u8 {
+fn shown_exactly(v: f32) -> u8 {
     let v = v.clamp(0.0, 1.0);
     let s = if v < 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
     (s * 255.0 + 0.5) as u8
+}
+
+/// How finely the light is read in the table below: fine enough that
+/// the darkest, steepest part is still within a step of the exact value.
+const SHOWN_STEPS: usize = 16_384;
+
+/// The same from a table worked out once, as every point of every frame
+/// needs three of these.
+fn shown(v: f32) -> u8 {
+    static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| (0..=SHOWN_STEPS).map(|i| shown_exactly(i as f32 / SHOWN_STEPS as f32)).collect());
+    table[(v.clamp(0.0, 1.0) * SHOWN_STEPS as f32 + 0.5) as usize]
 }
 
 /// What the screen shows, as the picture needs it.
@@ -272,7 +324,7 @@ pub struct Want {
     pub quiet: bool,
     pub depth: f32,
     pub place: f32,
-    /// Where the cover stands on Now Playing, in the Y2's own pixels:
+    /// Where the cover stands on Now Playing, in the player's own pixels:
     /// its middle and half its side.
     pub art: Option<(f32, f32, f32)>,
     pub playing: bool,
@@ -351,8 +403,8 @@ fn hues_of(px: &[V3]) -> Vec<(f32, f32)> {
         let w = (d / max) * d * (0.4 + max);
         let bin = &mut bins[(h / 30.0) as usize % 12];
         bin.0 += w;
-        bin.1 += h.to_radians().cos() * w;
-        bin.2 += h.to_radians().sin() * w;
+        bin.1 += h.to_radians().fcos() * w;
+        bin.2 += h.to_radians().fsin() * w;
         bin.3 += (d / max) * w;
     }
     let mut found = Vec::new();
@@ -362,7 +414,7 @@ fn hues_of(px: &[V3]) -> Vec<(f32, f32)> {
         let best = (0..12).filter(|&i| !taken[i] && bins[i].0 > floor).max_by(|&a, &b| bins[a].0.total_cmp(&bins[b].0));
         let Some(best) = best else { break };
         let bin = bins[best];
-        found.push(((bin.2.atan2(bin.1).to_degrees() + 360.0) % 360.0, (bin.3 / bin.0).clamp(0.35, 1.0)));
+        found.push(((bin.2.fatan2(bin.1).to_degrees() + 360.0) % 360.0, (bin.3 / bin.0).clamp(0.35, 1.0)));
         for near in [11, 0, 1] {
             taken[(best + near) % 12] = true;
         }
@@ -374,7 +426,7 @@ fn hsl_light(h: f32, s: f32, l: f32) -> V3 {
     let k = |n: f32| (n + h / 30.0) % 12.0;
     let a = s * l.min(1.0 - l);
     let f = |n: f32| l - a * (k(n) - 3.0).min(9.0 - k(n)).min(1.0).max(-1.0);
-    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).fpowf(2.4) };
     v3(lin(f(0.0)), lin(f(8.0)), lin(f(4.0)))
 }
 
@@ -384,7 +436,7 @@ fn stored(hex: u32) -> V3 {
 
 fn finish_read(mut field: Vec<V3>, hues: Vec<(f32, f32)>, sharp: Tex) -> Read {
     blur(&mut field);
-    let most = field.iter().map(|c| 0.2126 * c.x.powf(2.2) + 0.7152 * c.y.powf(2.2) + 0.0722 * c.z.powf(2.2)).fold(0.0, f32::max);
+    let most = field.iter().map(|c| 0.2126 * c.x.fpowf(2.2) + 0.7152 * c.y.fpowf(2.2) + 0.0722 * c.z.fpowf(2.2)).fold(0.0, f32::max);
     Read { field, hues, most, sharp }
 }
 
@@ -427,7 +479,7 @@ fn stand_in(colors: &[u32]) -> Read {
 }
 
 fn ease(from: f32, to: f32, dt: f32, tau: f32) -> f32 {
-    from + (to - from) * (1.0 - (-dt / tau).exp())
+    from + (to - from) * (1.0 - (-dt / tau).fexp())
 }
 
 /// A number for a name: the same name, the same number.
@@ -453,6 +505,7 @@ pub struct Engine {
     drawing: Option<Drawing>,
     motion: &'static Motion,
     picture: PictureFn,
+    prepare: Option<PrepareFn>,
     fine: bool,
     light: bool,
     ground: V3,
@@ -497,7 +550,7 @@ pub struct Engine {
 impl Engine {
     /// The style's picture, if this build has it. `day` names the day.
     pub fn new(motion: &'static Motion, light: bool, ground: u32, day: &str) -> Option<Engine> {
-        let (picture, fine) = pictures::get(motion.picture)?;
+        let (picture, fine, prepare) = pictures::get(motion.picture)?;
         let seed = number_of(day);
         let rim = light_of(motion.rim.0);
         let photo = motion.photo.and_then(crate::style::decode).map(|i| Tex::from_rgba(i.w as usize, i.h as usize, &i.rgba).with_levels()).unwrap_or_default();
@@ -506,6 +559,7 @@ impl Engine {
             drawing: None,
             motion,
             picture,
+            prepare,
             fine,
             light,
             ground: light_of(ground),
@@ -620,7 +674,7 @@ impl Engine {
         self.playing = ease(self.playing, want.playing as u8 as f32, dt, 0.7);
         let art = want.art.map(|(x, y, r)| {
             let at = to_sonora(x, y);
-            (at.x, at.y, r / 0.8)
+            (at.x, at.y, r / scale())
         });
         if let Some(at) = art {
             self.at = at;
@@ -637,7 +691,7 @@ impl Engine {
         self.progress = ease(self.progress, self.toward, dt, 1.5);
         self.tune.2 = (self.tune.2 + dt / 2.6).min(1.0);
         // The colors and the field, each a little nearer.
-        let k = 1.0 - (-dt / HUE_S).exp();
+        let k = 1.0 - (-dt / HUE_S).fexp();
         for i in 0..6 {
             self.shown_colors[i] = self.shown_colors[i] + (self.colors[i] - self.shown_colors[i]) * k;
         }
@@ -685,6 +739,7 @@ impl Engine {
             sleeve_was: &self.sleeve_was,
             photo: &self.photo,
             photo_on: if self.photo.px.is_empty() { 0.0 } else { 1.0 },
+            prep: None,
             pan: v2(self.depth * 26.0, 70.0 * (2.0 * self.place - 1.0)),
         }
     }
@@ -697,15 +752,23 @@ impl Engine {
         (w / k, h / k)
     }
 
+    /// Let the picture work out what it does once a frame.
+    fn prepare(&self, stage: &mut Stage) {
+        if let Some(prepare) = self.prepare {
+            stage.prep = Some(prepare(stage));
+        }
+    }
+
     /// The picture as it stands, `w` by `h` points, covering a screen of
-    /// `screen_w` by `screen_h` (the Y2's pixels).
+    /// `screen_w` by `screen_h` (the player's pixels).
     pub fn render(&self, w: u32, h: u32, screen_w: f32, screen_h: f32, quiet: bool) -> Image {
         self.render_on(w, h, screen_w, screen_h, quiet, CORES)
     }
 
     /// The same, shared among `threads` threads.
     pub fn render_on(&self, w: u32, h: u32, screen_w: f32, screen_h: f32, quiet: bool, threads: usize) -> Image {
-        let stage = self.stage(quiet);
+        let mut stage = self.stage(quiet);
+        self.prepare(&mut stage);
         let mut rgba = vec![255u8; (w * h * 4) as usize];
         self.draw_rows(&stage, &mut rgba, 0, w, h, screen_w, screen_h, threads);
         Image { w, h, rgba }
@@ -723,6 +786,7 @@ impl Engine {
         let mut drawing = self.drawing.take()?;
         let mut stage = self.stage(quiet);
         drawing.pose.put(&mut stage);
+        self.prepare(&mut stage);
         let end = (drawing.row + rows.max(1)).min(h);
         let (from, to) = ((drawing.row * w * 4) as usize, (end * w * 4) as usize);
         self.draw_rows(&stage, &mut drawing.rgba[from..to], drawing.row, w, h, screen_w, screen_h, CORES);
@@ -739,24 +803,39 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     fn draw_rows(&self, stage: &Stage, rgba: &mut [u8], y0: u32, w: u32, h: u32, screen_w: f32, screen_h: f32, threads: usize) {
         let picture = self.picture;
-        let spacing = screen_w / w as f32 / 0.8;
-        let rows = rgba.len() / (w as usize * 4);
+        let spacing = screen_w / w as f32 / scale();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let rows_per = rows.div_ceil(threads.min(cores).max(1)).max(1);
-        std::thread::scope(|scope| {
-            for (band, chunk) in rgba.chunks_mut(rows_per * w as usize * 4).enumerate() {
-                scope.spawn(move || {
-                    for (i, px) in chunk.chunks_mut(4).enumerate() {
-                        let x = (i % w as usize) as f32;
-                        let y = (y0 as usize + band * rows_per + i / w as usize) as f32;
-                        let p = to_sonora((x + 0.5) / w as f32 * screen_w, (y + 0.5) / h as f32 * screen_h);
-                        let c = stage.finish(picture, p, spacing);
-                        px[0] = shown(c.x);
-                        px[1] = shown(c.y);
-                        px[2] = shown(c.z);
-                    }
-                });
+        let lanes_n = threads.min(cores).max(1);
+        // Rows dealt out in turn, so a picture busier in one part than
+        // another still keeps every core at work to the end.
+        let mut lanes: Vec<Vec<(usize, &mut [u8])>> = (0..lanes_n).map(|_| Vec::new()).collect();
+        for (i, row) in rgba.chunks_mut(w as usize * 4).enumerate() {
+            lanes[i % lanes_n].push((i, row));
+        }
+        let draw = move |lane: Vec<(usize, &mut [u8])>| {
+            for (i, row) in lane {
+                let y = (y0 as usize + i) as f32;
+                for (x, px) in row.chunks_mut(4).enumerate() {
+                    let p = to_sonora((x as f32 + 0.5) / w as f32 * screen_w, (y + 0.5) / h as f32 * screen_h);
+                    let c = stage.finish(picture, p, spacing);
+                    px[0] = shown(c.x);
+                    px[1] = shown(c.y);
+                    px[2] = shown(c.z);
+                }
             }
+        };
+        if lanes_n == 1 {
+            draw(lanes.pop().unwrap_or_default());
+            return;
+        }
+        std::thread::scope(|scope| {
+            let mut lanes = lanes.into_iter();
+            let mine = lanes.next().unwrap_or_default();
+            for lane in lanes {
+                scope.spawn(move || draw(lane));
+            }
+            // The calling thread takes a share too.
+            draw(mine);
         });
     }
 }
@@ -779,6 +858,14 @@ mod tests {
             if let Some(motion) = style.motion {
                 assert!(pictures::get(motion.picture).is_some(), "{} has no picture {}", style.id, motion.picture);
             }
+        }
+    }
+
+    #[test]
+    fn the_table_of_light_shown_is_within_a_step_of_the_exact() {
+        for i in 0..=200_000 {
+            let v = i as f32 / 200_000.0;
+            assert!((shown(v) as i32 - shown_exactly(v) as i32).abs() <= 1, "{v}");
         }
     }
 
@@ -810,7 +897,8 @@ mod tests {
             let want = Want { lens: true, depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
             engine.step(0.1, &want);
             let (w, h) = engine.size(480, 360);
-            let stage = engine.stage(false);
+            let mut stage = engine.stage(false);
+            engine.prepare(&mut stage);
             let started = std::time::Instant::now();
             let mut sum = 0.0;
             for y in 0..h {
@@ -819,8 +907,67 @@ mod tests {
                     sum += (engine.picture)(&stage, p).0.x;
                 }
             }
-            eprintln!("{:<16} {:>3}x{:<3} {:>6.1} ms {}", style.id, w, h, started.elapsed().as_secs_f64() * 1000.0, sum > -1.0);
+            let one = started.elapsed().as_secs_f64() * 1000.0;
+            let started = std::time::Instant::now();
+            let _ = engine.render_on(w, h, 480.0, 360.0, false, 1);
+            let whole = started.elapsed().as_secs_f64() * 1000.0;
+            let started = std::time::Instant::now();
+            let _ = engine.render_on(w, h, 480.0, 360.0, false, 3);
+            let three = started.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("{:<16} {:>3}x{:<3} {:>6.1} ms, {:>6.1} ms finished, {:>6.1} ms on three {}", style.id, w, h, one, whole, three, sum > -1.0);
         }
+    }
+
+    /// Every picture at a few set moments, written as raw RGBA to the
+    /// folder MOTION_DUMP names, to hold one build's pictures against
+    /// another's. `MOTION_DUMP=dir cargo test --release -p sonora-ui dump_frames -- --ignored`
+    #[test]
+    #[ignore]
+    fn dump_frames() {
+        let Ok(dir) = std::env::var("MOTION_DUMP") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        for style in crate::style::ALL.iter() {
+            let Some(motion) = style.motion else { continue };
+            let Some(mut engine) = Engine::new(motion, style.light, 0x000000, "2026-12-13") else { continue };
+            for (n, (lens, art)) in [(true, None), (false, Some((120.0, 150.0, 90.0))), (true, None)].into_iter().enumerate() {
+                let want = Want { lens, depth: 1.0, place: 0.3, playing: true, art, song: Some((0.4, 0.004)), ..Want::default() };
+                for _ in 0..(1 + n * 37) {
+                    engine.step(0.1 + n as f32 * 0.9, &want);
+                }
+                let (w, h) = engine.size(480, 360);
+                let frame = engine.render_on(w, h, 480.0, 360.0, false, 1);
+                std::fs::write(format!("{dir}/{}-{n}.rgba", style.id), &frame.rgba).unwrap();
+            }
+        }
+    }
+
+    /// What the functions the pictures lean on cost, a million calls each.
+    #[test]
+    #[ignore]
+    fn math_costs() {
+        let n = 1_000_000;
+        let time = |name: &str, f: &dyn Fn(f32) -> f32| {
+            let started = std::time::Instant::now();
+            let mut sum = 0.0;
+            for i in 0..n {
+                sum += f(std::hint::black_box(i as f32 * 0.001 - 300.0));
+            }
+            eprintln!("{name:<8} {:>6.1} ns {}", started.elapsed().as_secs_f64() * 1e9 / n as f64, sum > f32::MIN);
+        };
+        time("add", &|x| x + 1.0);
+        time("sin", &f32::sin);
+        time("fsin", &|x| x.fsin());
+        time("cos", &f32::cos);
+        time("fcos", &|x| x.fcos());
+        time("exp", &|x| (x * 0.01).exp());
+        time("fexp", &|x| (x * 0.01).fexp());
+        time("powf", &|x| x.abs().powf(2.2));
+        time("fpowf", &|x| x.abs().fpowf(2.2));
+        time("sqrt", &|x| x.abs().sqrt());
+        time("atan2", &|x| x.atan2(3.0));
+        time("fatan2", &|x| x.fatan2(3.0));
+        time("floor", &f32::floor);
+        time("hash1", &hash1);
     }
 
     #[test]

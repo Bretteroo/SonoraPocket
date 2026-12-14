@@ -64,7 +64,7 @@ fn render(pixmap: &mut Pixmap, file: &Path, transform: Transform) {
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 }
 
-/// Sonora's own picture of a ground, scaled to the Y2's height with its
+/// Sonora's own picture of a ground, scaled to the layout's height with its
 /// middle kept. It is drawn at Sonora's size first and scaled as pixels:
 /// a filter drawn under a scale does not come out as browsers draw it.
 fn draw_ground(canvas: &mut Pixmap, file: &Path, color: Color) {
@@ -216,4 +216,151 @@ pub fn build(dir: &Path, out: &Path) {
     }
     writeln!(code, "\npub static ALL: [Style; {}] = [\n{rows}];", styles.len()).unwrap();
     fs::write(out.join("styles.rs"), code).unwrap();
+}
+
+/// The letters of the name as CR300 writes them when it comes on
+/// (`NAME_LETTERS` in its glyphs.jsx), each drawn at the layout's size and
+/// cut to the part it covers: `boot_letters.rs` lists where each goes and
+/// names a file of its coverage, one byte a pixel.
+pub fn boot_letters(source: &Path, out: &Path) {
+    let file = source.join("app/themes/cr300/glyphs.jsx");
+    println!("cargo:rerun-if-changed={}", file.display());
+    let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let start = text.find("export const NAME_LETTERS = [").unwrap_or_else(|| panic!("{} has no NAME_LETTERS", file.display()));
+    let list = &text[start..];
+    let list = &list[..list.find("]").expect("the end of NAME_LETTERS")];
+    let paths: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
+    assert_eq!(paths.len(), 6, "{}: NAME_LETTERS should hold six letters", file.display());
+    // The layout's screen is the middle 600 by 450 of Sonora's 800 by 450,
+    // at four fifths the size (see src/motion/mod.rs).
+    let scale = H as f32 / 450.0;
+    let left = (800.0 - W as f32 / scale) / 2.0;
+    let mut code = String::from("// Made by build_styles.rs from CR300's glyphs.jsx.\n\npub const LETTERS: &[Letter] = &[\n");
+    for (i, d) in paths.iter().enumerate() {
+        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" width="800" height="450"><path d="{d}" fill="#fff"/></svg>"##);
+        let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("letter {i}: {e}"));
+        let mut pixmap = Pixmap::new(W, H).unwrap();
+        resvg::render(&tree, Transform::from_row(scale, 0.0, 0.0, scale, -left * scale, 0.0), &mut pixmap.as_mut());
+        let alpha: Vec<u8> = pixmap.pixels().iter().map(|p| p.alpha()).collect();
+        let (mut x0, mut y0, mut x1, mut y1) = (W, H, 0, 0);
+        for y in 0..H {
+            for x in 0..W {
+                if alpha[(y * W + x) as usize] > 0 {
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+                }
+            }
+        }
+        assert!(x1 > x0 && y1 > y0, "letter {i} draws nothing");
+        // A pixel of room each side, so the edge eases out when scaled.
+        let (x0, y0, x1, y1) = (x0.saturating_sub(1), y0.saturating_sub(1), (x1 + 1).min(W), (y1 + 1).min(H));
+        let mut cut = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
+        for y in y0..y1 {
+            cut.extend_from_slice(&alpha[(y * W + x0) as usize..(y * W + x1) as usize]);
+        }
+        let name = format!("boot-letter-{i}.a");
+        fs::write(out.join(&name), cut).unwrap();
+        writeln!(code, "    Letter {{ x: {x0}, y: {y0}, w: {}, h: {}, coverage: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}\")) }},", x1 - x0, y1 - y0).unwrap();
+    }
+    code += "];\n";
+    fs::write(out.join("boot_letters.rs"), code).unwrap();
+}
+
+/// CR300's glyphs that the home ring draws (`glyphs.jsx`: a 24-unit grid of
+/// plain shapes, stroked 1.8 with round ends unless marked solid), each at
+/// the sizes it is drawn at on the layout's screen: `glyphs.rs` lists
+/// them, with files of their coverage, one byte a pixel.
+pub fn glyphs(source: &Path, out: &Path) {
+    let file = source.join("app/themes/cr300/glyphs.jsx");
+    let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let wanted: &[(&str, &[u32])] = &[("Gear", &[6, 7, 8, 10, 11, 45]), ("Note", &[45]), ("Tv", &[51])];
+    let mut code = String::from("// Made by build_styles.rs from CR300's glyphs.jsx.\n\npub const GLYPHS: &[Glyph] = &[\n");
+    for (name, sizes) in wanted {
+        let start = format!("export const {name} = glyph('{name}', ");
+        let at = text.find(&start).unwrap_or_else(|| panic!("{}: no glyph {name}", file.display())) + start.len();
+        let rest = &text[at..];
+        let end = rest.find("\n)").or_else(|| rest.find(")\n")).unwrap_or_else(|| panic!("{name}: no end"));
+        let shapes = rest[..end].trim().trim_start_matches("<>").trim_end_matches(')').trim_end_matches("</>");
+        let shapes = jsx_shapes(shapes);
+        for &size in *sizes {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"##
+            );
+            let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("glyph {name}: {e}\n{svg}"));
+            let mut pixmap = Pixmap::new(size, size).unwrap();
+            resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
+            let alpha: Vec<u8> = pixmap.pixels().iter().map(|p| p.alpha()).collect();
+            assert!(alpha.iter().any(|&a| a > 128), "glyph {name} draws nothing at {size}");
+            let path = format!("glyph-{name}-{size}.a");
+            fs::write(out.join(&path), alpha).unwrap();
+            writeln!(code, "    Glyph {{ name: \"{name}\", size: {size}, coverage: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{path}\")) }},").unwrap();
+        }
+    }
+    code += "];\n";
+    fs::write(out.join("glyphs.rs"), code).unwrap();
+}
+
+/// Plain SVG from the shapes of one of CR300's drawings, as JSX writes
+/// them: its attribute names, its colors and its two shorthands.
+fn jsx_shapes(shapes: &str) -> String {
+    let mut out = shapes
+        .replace("{...SOLID}", r##"fill="#fff" stroke="none""##)
+        .replace("{...SOFT}", r##"fill="#fff" stroke-width="1.6""##)
+        .replace("currentColor", "#fff");
+    for (jsx, svg) in [("strokeWidth=", "stroke-width="), ("strokeLinecap=", "stroke-linecap="), ("strokeLinejoin=", "stroke-linejoin="), ("fillRule=", "fill-rule="), ("clipRule=", "clip-rule=")] {
+        out = out.replace(jsx, svg);
+    }
+    out
+}
+
+/// The pictures a room carries in CR300 (`roomicons.jsx`): which picture
+/// each of the speakers' room names has, and each picture at the sizes it
+/// is drawn at here, as files of coverage, one byte a pixel, listed in
+/// `room_icons.rs`.
+pub fn room_icons(source: &Path, out: &Path) {
+    let file = source.join("app/themes/cr300/roomicons.jsx");
+    println!("cargo:rerun-if-changed={}", file.display());
+    let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let block = |start: &str| -> &str {
+        let at = text.find(start).unwrap_or_else(|| panic!("{}: no {start}", file.display())) + start.len();
+        let rest = &text[at..];
+        &rest[..rest.find("\n}").expect("the end of the table")]
+    };
+    let mut code = String::from("// Made by build_styles.rs from CR300's roomicons.jsx.\n\npub const KINDS: &[(&str, &str)] = &[\n");
+    for pair in block("const KIND = {").split(',') {
+        let Some((key, value)) = pair.split_once(':') else { continue };
+        let (key, value) = (key.trim(), value.trim().trim_matches('\''));
+        if !key.is_empty() && !value.is_empty() {
+            writeln!(code, "    (\"{key}\", \"{value}\"),").unwrap();
+        }
+    }
+    code += "];\n\npub const PICTURES: &[Picture] = &[\n";
+    let table = block("const PICTURES = {");
+    let mut names = Vec::new();
+    let mut lines = table.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(name) = line.strip_prefix("  ").and_then(|l| l.strip_suffix(": (")) else { continue };
+        let mut shapes = String::new();
+        for line in lines.by_ref() {
+            if line == "  )," || line == "  )" {
+                break;
+            }
+            shapes.push_str(line.trim());
+        }
+        let shapes = jsx_shapes(shapes.trim().trim_start_matches("<>").trim_end_matches("</>"));
+        for size in [18u32, 22, 26, 30, 36] {
+            let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 32 32" fill="#fff">{shapes}</svg>"##);
+            let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("room picture {name}: {e}\n{svg}"));
+            let mut pixmap = Pixmap::new(size, size).unwrap();
+            resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
+            let alpha: Vec<u8> = pixmap.pixels().iter().map(|p| p.alpha()).collect();
+            assert!(alpha.iter().any(|&a| a > 128), "room picture {name} draws nothing at {size}");
+            let path = format!("room-{name}-{size}.a");
+            fs::write(out.join(&path), alpha).unwrap();
+            writeln!(code, "    Picture {{ name: \"{name}\", size: {size}, coverage: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{path}\")) }},").unwrap();
+        }
+        names.push(name.to_owned());
+    }
+    assert!(names.iter().any(|n| n == "lamp") && names.len() > 20, "{}: pictures not found ({names:?})", file.display());
+    code += "];\n";
+    fs::write(out.join("room_icons.rs"), code).unwrap();
 }

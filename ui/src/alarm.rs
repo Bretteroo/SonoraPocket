@@ -31,6 +31,9 @@ pub struct Form {
     pub duration: String,
     pub linked: bool,
     pub shuffle: bool,
+    /// The clock comes up on this player when it sounds. This player's
+    /// own answer, not the speakers'.
+    pub show_clock: bool,
 }
 
 impl Form {
@@ -53,6 +56,7 @@ impl Form {
             duration: "02:00".into(),
             linked: false,
             shuffle: false,
+            show_clock: true,
         }
     }
 
@@ -90,6 +94,7 @@ impl Form {
             duration: if alarm.duration.is_empty() { "02:00".into() } else { alarm.duration.get(..5).unwrap_or("02:00").to_owned() },
             linked: alarm.include_linked_zones == "1",
             shuffle: alarm.play_mode.contains("SHUFFLE"),
+            show_clock: true,
         }
     }
 
@@ -137,6 +142,12 @@ impl Form {
 }
 
 /// Minutes in an "HH:MM" length.
+/// The speakers' own number for an alarm, which is what a sounding room
+/// reports. Sonora's list may put the system before it: "system|number".
+pub fn own_id(id: &str) -> &str {
+    id.rsplit('|').next().unwrap_or(id)
+}
+
 pub fn minutes(hhmm: &str) -> u32 {
     let h: u32 = hhmm.get(..2).and_then(|h| h.parse().ok()).unwrap_or(0);
     let m: u32 = hhmm.get(3..5).and_then(|m| m.parse().ok()).unwrap_or(0);

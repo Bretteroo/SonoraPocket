@@ -1,10 +1,11 @@
-# The strings the Y2 interface uses, each named for the code and tied to a
+# The strings the interface uses, each named for the code and tied to a
 # key in Sonora's catalogs. The text itself is read from the pinned Sonora
 # sources at build time; no translation is kept here.
 #
 #   Name = sonora.key
 
 Rooms = desk.rooms.title
+SplitRings = c3.set.splitRings
 NowPlaying = desk.now.title
 Queue = desk.queue.title
 Settings = common.settings
@@ -90,6 +91,11 @@ OnlineUpdates = c3.set.onlineUpdates
 UpToDate = c3.set.statusOk
 UpdateAvailable = c3.set.statusDue
 UpdateStart = desk.update.start
+AudioKbps = c3.audio.kbps
+AudioKbpsVariable = c3.audio.kbpsVariable
+AudioResolution = c3.audio.resolution
+AudioRate = c3.audio.rate
+CheckUpdates = desk.menu.checkUpdates
 VersionOf = desk.update.version
 Wifi = net.onWifi
 Password = account.password
@@ -165,6 +171,7 @@ AlarmDuration = win.alarm.duration
 NoLimit = win.alarm.noLimit
 IncludeGrouped = desk.room.autoplayLinked
 AlarmShuffle = win.alarm.shuffle
+ShowClock = c3.alarm.showClock
 AlarmDailyShort = c3.alarm.daily
 NewAlarm = c3.alarm.new
 SelectMusic = c3.alarm.selectMusic
@@ -277,6 +284,8 @@ AboutTrademark = about.trademark
 HardwareVersion = desk.about.hardware
 Address = desk.about.address
 Serial = desk.about.serial
+RoomColor = c3.room.color
+MaxVolume = c3.room.maxVolume
 DateTime = desk.prefs.dateTime
 TimeLoading = desk.time.loading
 SysTimeZone = desk.time.timeZone
@@ -491,3 +500,30 @@ DayLong3 = win.alarm.day.3
 DayLong4 = win.alarm.day.4
 DayLong5 = win.alarm.day.5
 DayLong6 = win.alarm.day.6
+DoomAsk = c3.doom.ask
+DoomAskMore = c3.doom.askMore
+DoomDownload = c3.doom.download
+DoomFetching = c3.doom.fetching
+DoomFailed = c3.doom.failed
+DoomAgain = c3.doom.again
+DoomUnavailable = c3.doom.unavailable
+DoomLeaveAsk = c3.doom.leaveAsk
+DoomLeaveMore = c3.doom.leaveMore
+DoomSaveName = c3.doom.saveName
+LocalCannotPlay = local.cannotPlay.title
+LocalNeedsSpeaker = local.cannotPlay.needsSpeaker
+LocalNeedsQueue = local.cannotPlay.needsQueue
+LocalNeedsLink = local.cannotPlay.needsLink
+LocalServiceRefused = local.cannotPlay.serviceRefused
+LocalProtected = local.cannotPlay.protected
+LocalUnknown = local.cannotPlay.unknown
+LocalCannotDo = local.cannotDo.title
+LocalCannotDoMore = local.cannotDo.detail
+DoomTurn = c3.doom.turn
+DoomFire = c3.doom.fire
+DoomForward = c3.doom.forward
+DoomBack = c3.doom.back
+DoomUse = c3.doom.use
+DoomWeapon = c3.doom.weapon
+DoomMenu = c3.doom.menu
+DoomLeave = c3.doom.leave

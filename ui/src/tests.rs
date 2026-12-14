@@ -2,19 +2,21 @@
 
 //! The app driven end to end: input and backend events in, requests out.
 
-use crate::app::{App, Screen, Settings};
+use crate::app::{App, Screen, Settings, SystemUpdate, Update};
 use crate::draw::DrawList;
 use crate::drum::Mark;
 use crate::gpu::Tessellator;
 use crate::input::Input;
-use crate::list::Kind;
+use crate::list::{Action, HostAction, Kind};
 use crate::entry::Purpose;
 use crate::model::{Event, Request, Zone};
 use crate::sample;
 use crate::text::Fonts;
+use crate::strings::Key;
 
 fn app() -> App {
-    let mut app = App::new(Settings { room_name: "Study".into(), ..Default::default() });
+    let mut app = App::new(Settings { room_name: "Study".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
     app.event(Event::Online(true));
     app.event(Event::Snapshot(Box::new(sample::state())));
     app.take_requests();
@@ -87,7 +89,7 @@ fn rooms_list_groups_and_starts_on_the_remembered_room() {
 
 #[test]
 fn before_any_state_it_says_connecting_and_draws() {
-    let app = App::new(Settings::default());
+    let app = App::new(Settings::default(), crate::device::TEST);
     let mut fonts = Fonts::new();
     let mut draw = DrawList::default();
     app.draw(&mut draw, &mut fonts);
@@ -563,7 +565,7 @@ mod wifi {
 
     #[test]
     fn with_no_connection_the_networks_show_unasked_even_before_any_speakers() {
-        let mut app = App::new(Settings::default());
+        let mut app = App::new(Settings::default(), crate::device::TEST);
         app.set_wifi(Wifi { needed: true, scanning: true, ..Default::default() });
         assert_eq!(list(&app).kind, Kind::Wifi);
         assert_eq!(app.take_wifi_requests(), [Request::Scan]);
@@ -646,9 +648,9 @@ fn another_app_gets_a_settings_row_that_asks_first() {
     let mut app = app();
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
-    assert!(!titles(&app).contains(&"Reborn"));
-    app.set_other_app(Some("Reborn".into()));
-    focus(&mut app, "Reborn");
+    assert!(!titles(&app).contains(&"Stock Player"));
+    app.set_other_app(Some("Stock Player".into()));
+    focus(&mut app, "Stock Player");
     keys(&mut app, &[Input::Select]);
     assert_eq!(titles(&app), ["Cancel", "OK"]);
     keys(&mut app, &[Input::Select]);
@@ -1021,9 +1023,10 @@ fn room_settings_show_what_the_room_reports_and_change_it() {
     serve(&mut app);
     assert_eq!(
         titles(&app),
-        ["Room Name (Study)", "Room Icon", "White Status Light", "Music Equalization", "Line-In Source Name (Turntable)", "Line-In Source Level", "Create Stereo Pair"]
+        ["About", "Room Name (Study)", "Room Icon", "White Status Light", "Music Equalization", "Line-In Source Name (Turntable)", "Line-In Source Level", "Create Stereo Pair"]
     );
-    assert_eq!(list(&app).entries[1].value, "Office");
+    assert_eq!(list(&app).entries[0].value, "Five", "the speaker's page is first, with its model");
+    assert_eq!(list(&app).entries[2].value, "Office");
     focus(&mut app, "White Status Light");
     keys(&mut app, &[Input::Select]);
     let sent: Vec<_> = app.take_requests().into_iter().filter_map(|r| match r { Request::PostFor { path, body, .. } => Some((path, body)), _ => None }).collect();
@@ -1387,4 +1390,328 @@ fn the_library_root_lists_contributing_artists_only_when_asked() {
     focus(&mut app, "Music Library");
     keys(&mut app, &[Input::Select]);
     assert_eq!(titles(&app)[2], "Contributing Artists");
+}
+
+#[test]
+fn a_sounding_alarm_brings_up_the_clock_in_its_room_once() {
+    let mut app = app();
+    let held = app.settings().room.clone();
+    let mut zone: Zone = app.zones().iter().find(|z| z.is_coordinator && z.uuid != held).unwrap().clone();
+    let room = zone.uuid.clone();
+    app.take_host_actions();
+    zone.transport.alarm_running = true;
+    zone.transport.alarm_id = "7".into();
+    app.event(Event::Zone(Box::new(zone.clone())));
+    assert!(matches!(app.top(), Screen::Clock));
+    assert_eq!(app.settings().room, room, "the clock is of the room the alarm sounds in");
+    assert!(app.take_host_actions().contains(&HostAction::Wake), "the screen is lit");
+
+    // Left, it does not come back while the same alarm goes on sounding.
+    keys(&mut app, &[Input::Back]);
+    app.event(Event::Zone(Box::new(zone.clone())));
+    assert!(!matches!(app.top(), Screen::Clock));
+    assert!(app.take_host_actions().is_empty());
+
+    // An alarm set not to show the clock here sounds without it.
+    zone.transport.alarm_running = false;
+    app.event(Event::Zone(Box::new(zone.clone())));
+    app.settings_mut().alarm_clock_off = vec!["7".into()];
+    zone.transport.alarm_running = true;
+    app.event(Event::Zone(Box::new(zone)));
+    assert!(!matches!(app.top(), Screen::Clock));
+    assert!(app.take_host_actions().is_empty());
+}
+
+#[test]
+fn doom_asks_for_its_data_then_plays_and_asks_before_leaving() {
+    let mut app = app();
+    app.set_doom_program(true);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Doom");
+    keys(&mut app, &[Input::Select]);
+    let token = match app.take_requests().as_slice() {
+        [Request::Get { token, path }] if path == "/api/doom" => *token,
+        other => panic!("asked {other:?}"),
+    };
+    app.event(Event::Reply { token, result: Ok(r#"{"program":false,"wad":false,"state":"idle"}"#.into()) });
+    assert_eq!(titles(&app), ["Download", "Cancel"]);
+    assert!(app.prose(list(&app)).contains("DOOM1.WAD"));
+    assert!(!app.prose(list(&app)).contains('['), "the link's brackets go");
+
+    keys(&mut app, &[Input::Select]);
+    let token = match app.take_requests().as_slice() {
+        [Request::PostFor { token, path, .. }] if path == "/api/doom/wad" => *token,
+        other => panic!("asked {other:?}"),
+    };
+    app.event(Event::Reply { token, result: Ok(r#"{"wad":false,"state":"fetching","received":1,"total":4}"#.into()) });
+    assert!(app.prose(list(&app)).contains("25%"));
+    app.tick(1.0);
+    let token = match app.take_requests().as_slice() {
+        [Request::Get { token, path }] if path == "/api/doom" => *token,
+        other => panic!("asked {other:?}"),
+    };
+    app.take_host_actions();
+    app.event(Event::Reply { token, result: Ok(r#"{"wad":true,"state":"idle"}"#.into()) });
+    assert!(matches!(app.top(), Screen::Game), "the game takes the page's place");
+    assert!(app.take_host_actions().contains(&HostAction::DoomStart));
+    assert!(app.wants_pad());
+
+    // The wheel is the game's, not the list's.
+    keys(&mut app, &[Input::Pad(crate::doom::Pad::Select, true)]);
+    app.tick(0.02);
+    assert_eq!(app.take_doom_messages().first(), Some(&crate::doom::Message::Key { down: true, key: crate::doom::key::ENTER }), "at the title, Select chooses");
+
+    keys(&mut app, &[Input::Home]);
+    assert_eq!(titles(&app), ["Yes", "No"]);
+    assert!(!app.wants_pad());
+    keys(&mut app, &[Input::Back]);
+    assert!(matches!(app.top(), Screen::Game), "Back plays on");
+    keys(&mut app, &[Input::Home]);
+    focus(&mut app, "Yes");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.take_host_actions().contains(&HostAction::DoomStop));
+    assert!(!app.doom_running());
+    assert!(matches!(app.top(), Screen::List(_)));
+}
+
+#[test]
+fn doom_says_so_when_it_is_not_on_the_player() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Doom");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.take_requests().is_empty());
+    assert_eq!(titles(&app), ["OK"]);
+}
+
+#[test]
+fn the_screen_comes_on_with_the_name_and_then_leaves_the_app() {
+    let mut app = App::new(Settings::default(), crate::device::TEST);
+    assert!(app.boot.is_some());
+    assert!(app.images().ids().any(|id| id >> 32 == 0x424f_4f54));
+    assert_eq!(app.wake_in(), Some(0.0));
+    let mut age = 0.0;
+    while age < crate::boot::LENGTH + 0.2 {
+        app.tick(1.0 / 30.0);
+        age += 1.0 / 30.0;
+    }
+    assert!(app.boot.is_none());
+    let left: Vec<_> = app.images().ids().filter(|id| id >> 32 == 0x424f_4f54).collect();
+    assert!(left.is_empty(), "pictures left behind: {left:x?}");
+}
+
+/// The sample house with Porch and Garage moved into an S1 household of
+/// their own, and Home on the ring.
+fn ring_app(split: bool) -> App {
+    let mut state = sample::state();
+    let s1 = ["RINCON_SAMPLE04", "RINCON_SAMPLE07"];
+    state.households[0].zone_uuids.retain(|u| !s1.contains(&u.as_str()));
+    state.households.push(crate::model::Household { id: "Sonos_OLDER".into(), generation: "S1".into(), zone_uuids: s1.iter().map(|s| s.to_string()).collect(), players: Vec::new() });
+    let settings = Settings { room_name: "Study".into(), home_ring: true, split_rings: split, ..Default::default() };
+    let mut app = App::new(settings, crate::device::TEST);
+    app.skip_boot();
+    app.event(Event::Online(true));
+    app.event(Event::Snapshot(Box::new(state)));
+    app.take_requests();
+    app
+}
+
+#[test]
+fn the_ring_holds_every_room_and_the_settings_and_follows_the_wheel() {
+    let mut app = ring_app(false);
+    assert!(app.ring_shown());
+    let view = app.ring_view();
+    assert_eq!(view.rings.len(), 1);
+    let marks: Vec<&str> = view.rings[0].marks.iter().map(|m| m.key.as_str()).collect();
+    assert_eq!(marks.len(), 8, "seven groups and the settings: {marks:?}");
+    assert_eq!(marks.last(), Some(&"settings"));
+    assert_eq!(view.rings[0].marks[1].rooms, 2);
+    assert_eq!(view.shown, "RINCON_SAMPLE05");
+    focus(&mut app, "Settings");
+    assert_eq!(app.ring_view().shown, "settings");
+}
+
+#[test]
+fn two_rings_put_the_s1_rooms_inside_and_list_them_first() {
+    let mut app = ring_app(true);
+    let view = app.ring_view();
+    assert_eq!(view.rings.len(), 2);
+    let inner: Vec<&str> = view.rings[0].marks.iter().map(|m| m.key.as_str()).collect();
+    assert_eq!(inner, ["RINCON_SAMPLE04", "RINCON_SAMPLE07", "settings"]);
+    assert_eq!(view.rings[1].marks.len(), 5);
+    assert_eq!(&titles(&app)[..2], ["Porch", "Garage"]);
+    // Off again, the rooms go back to the house's order.
+    app.settings.split_rings = false;
+    app.rooms_reordered();
+    assert_eq!(titles(&app)[0], "Hall");
+    assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("Study"));
+}
+
+#[test]
+fn resting_on_a_room_on_the_ring_takes_it_in_hand() {
+    let mut app = ring_app(false);
+    app.input(Input::WheelClockwise);
+    app.tick(0.05);
+    assert_eq!(app.controlled().map(|z| z.name.as_str()), Some("Study"), "not while the wheel turns");
+    assert!(app.wake_in().is_some_and(|w| w <= 0.17));
+    for _ in 0..10 {
+        app.tick(1.0 / 30.0);
+    }
+    assert_eq!(app.controlled().map(|z| z.name.as_str()), Some("Studio"));
+    assert!(app.take_requests().iter().all(|r| matches!(r, Request::Art { .. })), "taking a room in hand sends nothing");
+}
+
+#[test]
+fn now_playing_can_dim_and_stay_on_and_lyrics_never_sleep() {
+    use crate::app::Shade;
+    let mut app = app();
+    app.settings.display_sleep = 30;
+    assert_eq!(app.shade(29.0), Shade::Lit);
+    assert_eq!(app.shade(31.0), Shade::Dark);
+    // Now Playing with no dimming asked for: the same timer.
+    focus(&mut app, "Study");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Now));
+    assert_eq!(app.shade(31.0), Shade::Dark);
+    // Dimmed after a minute, then dark ten minutes later, or never.
+    app.settings.now_dim = 60;
+    app.settings.now_dim_sleep = 600;
+    assert_eq!(app.shade(59.0), Shade::Lit);
+    assert_eq!(app.shade(61.0), Shade::Dim);
+    assert_eq!(app.shade(659.0), Shade::Dim);
+    assert_eq!(app.shade(661.0), Shade::Dark);
+    app.settings.now_dim_sleep = 0;
+    assert_eq!(app.shade(100_000.0), Shade::Dim);
+}
+
+#[test]
+fn a_new_version_is_offered_once_and_installed_only_when_asked() {
+    let mut app = app();
+    app.set_update(Update::Available("9.9.9".into()));
+    app.tick(0.0);
+    assert_eq!(list(&app).kind, Kind::UpdateOffer);
+    assert!(app.take_host_actions().is_empty(), "nothing is installed without asking");
+    // Not now: gone, and the same version is not offered again.
+    let words = app.t(Key::UpdateNotNow).to_owned();
+    focus(&mut app, &words);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Rooms);
+    app.set_update(Update::UpToDate);
+    app.set_update(Update::Available("9.9.9".into()));
+    app.tick(0.0);
+    assert_eq!(list(&app).kind, Kind::Rooms);
+    // A newer one is; Update installs it, shown on the Updates page.
+    app.set_update(Update::Available("9.9.10".into()));
+    app.tick(0.0);
+    let words = app.t(Key::UpdateStart).to_owned();
+    focus(&mut app, &words);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Updates);
+    assert!(app.take_host_actions().contains(&HostAction::InstallUpdate));
+}
+
+#[test]
+fn holding_the_power_key_asks_to_turn_off_or_restart_and_cancel_comes_first() {
+    let mut app = app();
+    keys(&mut app, &[Input::PowerHeld]);
+    assert_eq!(list(&app).kind, Kind::PowerMenu);
+    assert_eq!(titles(&app)[0], app.t(Key::Cancel));
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Rooms);
+    assert!(app.take_host_actions().is_empty(), "Cancel does nothing");
+    keys(&mut app, &[Input::PowerHeld]);
+    let words = app.t(Key::Restart).to_owned();
+    focus(&mut app, &words);
+    keys(&mut app, &[Input::Select]);
+    assert!(app.take_host_actions().contains(&HostAction::Restart));
+}
+
+#[test]
+fn a_speakers_about_page_asks_for_its_details_and_lists_them() {
+    let mut app = app();
+    let uuid = app.state.households[0].players[0].uuid.clone();
+    app.take_requests();
+    app.act(Action::Open(Kind::AboutPlayer(uuid.clone()), "x".into()), Kind::Rooms, false);
+    let token = app
+        .take_requests()
+        .into_iter()
+        .find_map(|r| match r {
+            Request::Get { token, path } if path.ends_with("/details") => Some(token),
+            _ => None,
+        })
+        .expect("the details are asked for");
+    app.event(Event::Reply { token, result: Ok(r#"{"color": "Moss", "max_volume": 80, "picture": "/api/products/x.png"}"#.into()) });
+    let shown = titles(&app).join("|");
+    assert!(shown.contains("Moss") && shown.contains("80%"), "{shown}");
+}
+
+#[test]
+fn about_is_one_page_of_words_naming_every_speaker_and_it_scrolls() {
+    let mut app = app();
+    let title = app.t(Key::AboutSystem).to_owned();
+    app.act(Action::Open(Kind::About, title), Kind::Rooms, false);
+    assert!(list(&app).entries.is_empty(), "no rows to choose");
+    let words = app.prose(list(&app));
+    assert!(words.contains("Studio (L): Era 100") && words.contains("Studio (R): Era 100") && words.contains("-----"), "{words}");
+    let mut fonts = Fonts::new();
+    let mut draw = DrawList::default();
+    app.draw(&mut draw, &mut fonts);
+    let (lines, fit) = list(&app).lines.get();
+    assert!(lines > fit, "the page is longer than the screen");
+    keys(&mut app, &[Input::WheelClockwise, Input::WheelClockwise]);
+    assert_eq!(list(&app).scroll, 2);
+    keys(&mut app, &[Input::WheelCounterclockwise; 5]);
+    assert_eq!(list(&app).scroll, 0);
+}
+
+#[test]
+fn a_pairs_room_page_opens_each_half_of_it() {
+    let mut app = app();
+    app.take_requests();
+    app.act(Action::Open(Kind::RoomSetup("RINCON_SAMPLE06".into()), "Studio".into()), Kind::Rooms, false);
+    let token = app
+        .take_requests()
+        .into_iter()
+        .find_map(|r| match r {
+            Request::Get { token, path } if path.ends_with("/settings") => Some(token),
+            _ => None,
+        })
+        .expect("the room's settings are asked for");
+    app.event(Event::Reply { token, result: Ok(r#"{"status_light": true, "eq": {}}"#.into()) });
+    let shown = titles(&app);
+    let about = app.t(Key::About);
+    assert_eq!(&shown[..2], &[format!("{about} (L)"), format!("{about} (R)")]);
+}
+
+#[test]
+fn a_bundled_system_release_says_what_it_does_and_installs_only_when_chosen() {
+    let mut app = app();
+    let title = app.t(Key::OnlineUpdates).to_owned();
+    app.act(Action::Open(Kind::Updates, title), Kind::Rooms, false);
+    assert!(!titles(&app).contains(&"System Update"), "nothing to offer, no row");
+    app.set_system_update(SystemUpdate::Offered("1.0.0-test.2".into()));
+    keys(&mut app, &[]);
+    focus(&mut app, "System Update");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::SystemUpdateAsk);
+    assert!(app.prose(list(&app)).contains("1.0.0-test.2"));
+    // Not Now is first, and does nothing.
+    assert_eq!(titles(&app)[0], app.t(Key::UpdateNotNow));
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Updates);
+    assert!(!app.take_host_actions().contains(&HostAction::InstallSystem));
+    focus(&mut app, "System Update");
+    keys(&mut app, &[Input::Select]);
+    let words = app.t(Key::UpdateStart).to_owned();
+    focus(&mut app, &words);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Updates);
+    assert!(app.take_host_actions().contains(&HostAction::InstallSystem));
+    // An offer heard while it is under way changes nothing.
+    app.set_system_update(SystemUpdate::Offered("1.0.0-test.2".into()));
+    app.set_system_update(SystemUpdate::Working("1.0.0-test.2".into(), 40));
+    keys(&mut app, &[]);
+    assert!(list(&app).entries.iter().any(|e| e.title == "System Update" && e.value == "40%"));
 }

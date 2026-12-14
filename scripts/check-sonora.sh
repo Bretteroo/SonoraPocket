@@ -1,20 +1,21 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
-# Shows what changed in Sonora between the pinned release (SONORA_PIN) and
-# another, in the parts this app is built from or has to follow: the
-# backend's API, the strings, and the CR300 theme. Run it when Sonora has a
-# new release; what it lists is the work of moving the pin.
+# Shows what changed in Sonora between the commit sonora-src/ was taken
+# from (sonora-src/PIN) and another, in the parts this app is built from or
+# has to follow: the backend's API, the strings, and the CR300 theme. What
+# it lists is the work of taking Sonora again.
 #
 #   scripts/check-sonora.sh SONORA_CHECKOUT [NEW_REF]
 #
-# NEW_REF defaults to the newest release tag in the checkout. Nothing in
+# NEW_REF defaults to the checkout's HEAD; changes not yet committed there
+# are not shown. Nothing in
 # the checkout is changed. Exits 0 when nothing changed, 1 when something
 # did.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=${1:?usage: check-sonora.sh SONORA_CHECKOUT [NEW_REF]}
-old=$(cat "$here/../SONORA_PIN")
-new=${2:-$(git -C "$repo" tag --list 'v*' --sort=-v:refname | head -1)}
+old=$(sed 's/[+ ].*//' "$here/../sonora-src/PIN")
+new=${2:-HEAD}
 git -C "$repo" cat-file -e "$old^{commit}" 2>/dev/null || { echo "the checkout lacks $old" >&2; exit 2; }
 git -C "$repo" cat-file -e "$new^{commit}" 2>/dev/null || { echo "the checkout lacks $new" >&2; exit 2; }
 echo "Sonora $old to $new"
@@ -46,12 +47,12 @@ part "CR300 sounds" app/themes/cr300/sound.js
 part "CR300 screens and behavior (each change is a change to make here by hand)" app/themes/cr300
 
 if [ "$changed" = 0 ]; then
-    echo "nothing this app depends on changed; the pin can move"
+    echo "nothing this app depends on changed"
     exit 0
 fi
 cat <<'NOTE'
 
-To move the pin: put the new tag in SONORA_PIN, run scripts/fetch-sonora.sh
+To take it: run scripts/fetch-sonora.sh
 on the checkout, then cargo test. The build stops on a string that is gone,
 and the tests on a style that is gone.
 NOTE

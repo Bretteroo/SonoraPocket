@@ -5,6 +5,7 @@
 //! functions, with its meanings (`fract`, `mod`, `smoothstep`, `step`,
 //! matrices by columns), so a picture reads line for line as it does there.
 
+use std::sync::Arc;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 pub const TAU: f32 = 6.283_185_3;
@@ -68,17 +69,17 @@ macro_rules! ops {
             pub fn floor(self) -> $t { self.map(f32::floor) }
             pub fn fract(self) -> $t { self.map(fract) }
             pub fn abs(self) -> $t { self.map(f32::abs) }
-            pub fn sin(self) -> $t { self.map(f32::sin) }
-            pub fn cos(self) -> $t { self.map(f32::cos) }
+            pub fn fsin(self) -> $t { self.map(Quick::fsin) }
+            pub fn fcos(self) -> $t { self.map(Quick::fcos) }
             pub fn sqrt(self) -> $t { self.map(f32::sqrt) }
-            pub fn exp(self) -> $t { self.map(f32::exp) }
+            pub fn fexp(self) -> $t { self.map(Quick::fexp) }
             pub fn max(self, o: $t) -> $t { self.zip(o, f32::max) }
             pub fn min(self, o: $t) -> $t { self.zip(o, f32::min) }
             pub fn maxs(self, o: f32) -> $t { self.map(|v| v.max(o)) }
             pub fn mins(self, o: f32) -> $t { self.map(|v| v.min(o)) }
             pub fn clamp(self, lo: f32, hi: f32) -> $t { self.map(|v| v.clamp(lo, hi)) }
-            pub fn powf(self, e: f32) -> $t { self.map(|v| v.powf(e)) }
-            pub fn pow(self, e: $t) -> $t { self.zip(e, f32::powf) }
+            pub fn fpowf(self, e: f32) -> $t { self.map(|v| v.fpowf(e)) }
+            pub fn fpow(self, e: $t) -> $t { self.zip(e, |v, e| v.fpowf(e)) }
             pub fn modf(self, m: f32) -> $t { self.map(|v| modf(v, m)) }
             pub fn step(self, edge: $t) -> $t { edge.zip(self, step) }
             /// GLSL's `mix(self, o, t)`.
@@ -149,9 +150,158 @@ pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
     x.clamp(lo, hi)
 }
 
-/// GLSL's `atan(y, x)`.
+/// GLSL's `atan(y, x)`, to about two millionths of a turn.
 pub fn atan2(y: f32, x: f32) -> f32 {
-    y.atan2(x)
+    y.fatan2(x)
+}
+
+/// The shading language's own functions as a graphics card works them
+/// out: as near as the eye can tell, and several times quicker than the
+/// exact ones on the player's cores. The pictures call these, never
+/// `f32::sin` and the like.
+pub trait Quick: Copy {
+    fn fsin(self) -> Self;
+    fn fcos(self) -> Self;
+    fn fexp(self) -> Self;
+    fn fpowf(self, e: f32) -> Self;
+}
+
+/// Whole part toward minus infinity, for numbers well inside an i32.
+#[inline(always)]
+fn floor_small(x: f32) -> f32 {
+    let t = x as i32 as f32;
+    if t > x {
+        t - 1.0
+    } else {
+        t
+    }
+}
+
+/// An angle taken into -pi..pi: a turn taken off in two parts, the first
+/// short enough to be exact. None for angles too large to do so.
+#[inline(always)]
+fn reduce(x: f32) -> Option<f32> {
+    if !x.is_finite() || x.abs() > 4.0e5 {
+        return None;
+    }
+    let k = floor_small(x * (1.0 / TAU) + 0.5);
+    Some((x - k * 6.281_25) - k * 0.001_935_307_2)
+}
+
+/// The sine of an angle in -pi..pi (a little past is fine): folded into
+/// -pi/2..pi/2, where the series to the eleventh power is good to a few
+/// parts in a hundred million.
+#[inline(always)]
+fn sin_r(mut r: f32) -> f32 {
+    const PI: f32 = std::f32::consts::PI;
+    if r > PI / 2.0 {
+        r = PI - r;
+    } else if r < -PI / 2.0 {
+        r = -PI - r;
+    }
+    let r2 = r * r;
+    r * (1.0 + r2 * (-1.0 / 6.0 + r2 * (1.0 / 120.0 + r2 * (-1.0 / 5040.0 + r2 * (1.0 / 362_880.0 - r2 * (1.0 / 39_916_800.0))))))
+}
+
+#[inline(always)]
+fn exp2_f(x: f32) -> f32 {
+    if x.is_nan() {
+        return x;
+    }
+    if x < -126.0 {
+        return if x < -150.0 { 0.0 } else { x.exp2() };
+    }
+    if x > 127.0 {
+        return f32::INFINITY;
+    }
+    let n = floor_small(x);
+    let f = x - n;
+    // 2^f on 0..1, good to a few parts in a hundred million.
+    let p = 1.0 + f * (0.693_147_03 + f * (0.240_229_4 + f * (0.055_485_32 + f * (0.009_674_55 + f * (0.001_248_284 + f * 0.000_215_406_7)))));
+    p * f32::from_bits(((n as i32 + 127) as u32) << 23)
+}
+
+#[inline(always)]
+fn log2_f(x: f32) -> f32 {
+    if x <= 0.0 || !x.is_finite() || x < f32::MIN_POSITIVE {
+        return x.log2();
+    }
+    let bits = x.to_bits();
+    let e = ((bits >> 23) & 255) as i32 - 127;
+    let mut m = f32::from_bits((bits & 0x007f_ffff) | 0x3f80_0000);
+    let mut e = e as f32;
+    // About 1, so the series below works on -0.17..0.17.
+    if m > std::f32::consts::SQRT_2 {
+        m *= 0.5;
+        e += 1.0;
+    }
+    let t = (m - 1.0) / (m + 1.0);
+    let t2 = t * t;
+    e + t * (2.885_390_1 + t2 * (0.961_796_7 + t2 * (0.577_078_0 + t2 * (0.412_198_6 + t2 * 0.320_598_5))))
+}
+
+impl Quick for f32 {
+    #[inline(always)]
+    fn fsin(self) -> f32 {
+        reduce(self).map_or_else(|| self.sin(), sin_r)
+    }
+    #[inline(always)]
+    fn fcos(self) -> f32 {
+        reduce(self).map_or_else(
+            || self.cos(),
+            |r| {
+                let r = r + std::f32::consts::FRAC_PI_2;
+                sin_r(if r > std::f32::consts::PI { r - TAU } else { r })
+            },
+        )
+    }
+    #[inline(always)]
+    fn fexp(self) -> f32 {
+        exp2_f(self * std::f32::consts::LOG2_E)
+    }
+    #[inline(always)]
+    fn fpowf(self, e: f32) -> f32 {
+        if self <= 0.0 || e == 0.0 {
+            return self.powf(e);
+        }
+        exp2_f(e * log2_f(self))
+    }
+}
+
+/// The rest of what the pictures need quickly.
+pub trait QuickMore {
+    fn fsin_cos(self) -> (f32, f32);
+    fn fatan2(self, x: f32) -> f32;
+}
+
+impl QuickMore for f32 {
+    #[inline(always)]
+    fn fsin_cos(self) -> (f32, f32) {
+        (self.fsin(), self.fcos())
+    }
+    fn fatan2(self, x: f32) -> f32 {
+        let y = self;
+        if x.is_nan() || y.is_nan() || (x == 0.0 && y == 0.0) || x.is_infinite() || y.is_infinite() {
+            return y.atan2(x);
+        }
+        let (ax, ay) = (x.abs(), y.abs());
+        let (a, swap) = if ay > ax { (ax / ay, true) } else { (ay / ax, false) };
+        // atan on 0..1, by halving the angle once and a short series.
+        let h = a / (1.0 + (1.0 + a * a).sqrt());
+        let h2 = h * h;
+        let mut r = 2.0 * h * (1.0 + h2 * (-1.0 / 3.0 + h2 * (1.0 / 5.0 + h2 * (-1.0 / 7.0 + h2 * (1.0 / 9.0 + h2 * (-1.0 / 11.0 + h2 * (1.0 / 13.0)))))));
+        if swap {
+            r = std::f32::consts::FRAC_PI_2 - r;
+        }
+        if x < 0.0 {
+            r = std::f32::consts::PI - r;
+        }
+        if y < 0.0 {
+            -r
+        } else {
+            r
+        }
+    }
 }
 
 /// A sine for hashing only: quick, and as good as a true one for that.
@@ -174,15 +324,38 @@ pub fn hash22(p: V2) -> V2 {
     v2(fract(hsin(p.dot(v2(127.1, 311.7))) * 43758.5453), fract(hsin(p.dot(v2(269.5, 183.3))) * 43758.5453))
 }
 
+/// The side of the grid noise draws its corners' values from: the grid
+/// repeats this far apart, further than a picture ever spans.
+pub(crate) const LATTICE: usize = 256;
+
+/// The value at each corner of noise's grid, worked out once. Fixed in
+/// size, so a picture with its own copy of `noise` reads it unchecked.
+pub(crate) type Lattice = [f32; LATTICE * LATTICE];
+
+pub(crate) fn lattice() -> &'static Lattice {
+    static TABLE: std::sync::OnceLock<Box<Lattice>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = Box::new([0.0; LATTICE * LATTICE]);
+        for y in 0..LATTICE {
+            for x in 0..LATTICE {
+                t[y * LATTICE + x] = hash2(v2(x as f32, y as f32));
+            }
+        }
+        t
+    })
+}
+
 /// Noise between 0 and 1: a value at each corner of a grid, eased between.
 pub fn noise(p: V2) -> f32 {
     let i = p.floor();
-    let f = p.fract();
+    let f = p - i;
     let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let a = hash2(i);
-    let b = hash2(i + v2(1.0, 0.0));
-    let c = hash2(i + v2(0.0, 1.0));
-    let d = hash2(i + v2(1.0, 1.0));
+    let t = lattice();
+    let m = LATTICE as i32 - 1;
+    let (x, y) = (i.x as i32, i.y as i32);
+    let (x0, x1) = ((x & m) as usize, ((x + 1) & m) as usize);
+    let (y0, y1) = (((y & m) as usize) * LATTICE, (((y + 1) & m) as usize) * LATTICE);
+    let (a, b, c, d) = (t[y0 + x0], t[y0 + x1], t[y1 + x0], t[y1 + x1]);
     mix(mix(a, b, u.x), mix(c, d, u.x), u.y)
 }
 
@@ -210,7 +383,7 @@ pub fn fbm3(mut p: V2) -> f32 {
 }
 
 pub fn turn(p: V2, a: f32) -> V2 {
-    let (s, c) = a.sin_cos();
+    let (s, c) = a.fsin_cos();
     v2(c * p.x - s * p.y, s * p.x + c * p.y)
 }
 
@@ -233,18 +406,19 @@ pub fn light_of(hex: u32) -> V3 {
 
 /// A picture to read from, as a graphics card reads a texture: linear
 /// between texels, clamped at the edges. Values are as stored (0 to 1, not
-/// yet made linear). Smaller copies are kept for reading it soft.
+/// yet made linear). Smaller copies are kept for reading it soft. A copy
+/// shares the points, so a frame drawn apart costs no copy of a photograph.
 #[derive(Clone, Default)]
 pub struct Tex {
     pub w: usize,
     pub h: usize,
-    pub px: Vec<V3>,
-    levels: Vec<Tex>,
+    pub px: Arc<[V3]>,
+    levels: Arc<[Tex]>,
 }
 
 impl Tex {
     pub fn new(w: usize, h: usize, px: Vec<V3>) -> Tex {
-        Tex { w, h, px, levels: Vec::new() }
+        Tex { w, h, px: px.into(), levels: Arc::new([]) }
     }
 
     /// From bytes, four to a point (red, green, blue, unused).
@@ -268,7 +442,7 @@ impl Tex {
             at = Tex::new(w, h, px);
             levels.push(at.clone());
         }
-        self.levels = levels;
+        self.levels = levels.into();
         self
     }
 
@@ -318,6 +492,25 @@ mod tests {
             let x = i as f32 * 0.37 - 30.0;
             assert!((hsin(x) - x.sin()).abs() < 0.002, "{x}");
         }
+    }
+
+    #[test]
+    fn the_quick_functions_are_near_the_exact_ones() {
+        for i in -200_000..200_000 {
+            let x = i as f32 * 0.0137;
+            assert!((x.fsin() - x.sin()).abs() < 2e-6, "sin {x}");
+            assert!((x.fcos() - x.cos()).abs() < 2e-6, "cos {x}");
+            let e = (x * 0.03).fexp();
+            assert!((e / (x * 0.03).exp() - 1.0).abs() < 2e-6 + (x * 0.03).abs() * 1e-7, "exp {x} {}", e / (x * 0.03).exp() - 1.0);
+            let b = (x.abs() + 1e-6).fpowf(2.2);
+            assert!((b / (x.abs() + 1e-6).powf(2.2) - 1.0).abs() < 1e-5 + x.abs() * 1e-8, "pow {x}");
+            let a = x.fatan2(1.7);
+            assert!((a - x.atan2(1.7)).abs() < 2e-6, "atan2 {x}");
+            assert!((x.fatan2(-0.3) - x.atan2(-0.3)).abs() < 2e-6, "atan2 {x}");
+            assert!(((-0.3f32).fatan2(x) - (-0.3f32).atan2(x)).abs() < 2e-6, "atan2 {x}");
+        }
+        assert_eq!((-200.0f32).fexp(), 0.0);
+        assert!(1e5f32.fsin().is_finite());
     }
 
     #[test]
