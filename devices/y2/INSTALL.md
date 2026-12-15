@@ -6,36 +6,53 @@ You need a Windows or Linux computer, the Y2's USB cable, and a 2.4 GHz Wi-Fi ne
 
 ## 1. Download three things
 
-- Sonora Pocket: `Sonora-Pocket-Y2-….zip` from https://github.com/Bretteroo/SonoraPocket/releases
-- SP Flash Tool, MediaTek's program that writes Sonora Pocket to the player. Version 5.2032 is the one tested on the Y2. Other 5.x versions have not been tried, and version 6 is made for a different kind of package. MediaTek does not distribute SP Flash Tool publicly; https://spflashtools.com/, an unofficial third-party site, keeps archives of its versions. It runs on Windows and Linux on Intel or AMD computers, not on a Mac.
-- The Innioasis Y2 firmware `y2_v3.2.0_FM-20260813`, from the Firmware tab of Innioasis's Y2 support page: https://www.innioasis.com/pages/support-details?type=y-2. The page also lists `y2_v3.2.0-20260814` and `y2_v3.1.7-20260601`; take the one with FM in its name. If Innioasis's link stops working, the community keeps a copy of the same build as `rom_y2.zip` at https://github.com/y1-community/y1-stock-rom/releases/tag/3.2.0-fm.
+- The latest version of Sonora Pocket: `Sonora-Pocket-Y2-….zip`
+  - https://github.com/Bretteroo/SonoraPocket/releases
 
-Only that build of the Innioasis firmware works. The player's Wi-Fi and Bluetooth chip needs a few small programs from MediaTek that nobody else may hand out, so Sonora Pocket cannot include them. They are inside the firmware every Y2 came with: the player reads them out of it and checks each one against its known checksum, which is why any other version is refused. Keep the firmware afterward, because it is also how you put the player back to Innioasis's software.
+- The Innioasis Y2 firmware `y2_v3.2.0_FM-20260813`
+  - https://www.innioasis.com/pages/support-details?type=y-2.
+    - This holds the wifi firmware that only Innioasis is authorized to distribute.
 
-Unzip all three.
+- SP Flash Tool version `5.2032` (Windows or Linux only)
+  - https://spflashtools.com/
+    - MediaTek does not distribute SP Flash Tool publicly - this is an unofficial third-party site.
+
+Unzip all three to separate folders.
 
 ## 2. Put Sonora Pocket on the player
 
-1. Switch the player off.
-2. Open SP Flash Tool. On the Download tab, choose `MT6582_Android_scatter.txt` from the Sonora Pocket folder. Leave the list of boxes as it is, and leave the menu above it on "Download Only".
-3. Click Download, then plug in the player.
-4. When a green tick appears (about a minute), unplug the player and press its power button.
+1. Turn the player **off**.
+2. Open SP Flash Tool. On the Download tab, for the **Scatter-loading File**, select `MT6582_Android_scatter.txt` from the **Sonora Pocket folder**.
+3. Ensure the dropdown menu is set to "Download Only", and that the four rows have their checkboxes checked.
+4. Click Download, then plug in the player.
+5. Progress bars will begin to appear showing you the status of the transfer.  When a green check appears, unplug the player and press its power button.
 
-The first start takes a minute or two. Then Sonora Pocket appears.
+You're done!
 
 ## 3. Turn on Wi-Fi
 
 1. Plug the player into the computer again. It shows up like a USB stick.
-2. Copy `system.img` from the Innioasis firmware folder into the player's `Firmware` folder.
-3. Wait a few seconds. On the player, pick your Wi-Fi network and enter its password.
-
-If you used the community copy, its `system.img` is about 860 MB, larger than the one in Innioasis's zip. If the player says there is not enough space, make a folder named `Firmware` on a microSD card, copy the file there instead, and put the card in the player.
-
-Sonora Pocket finds your speakers within a minute. Done.
+2. Copy `system.img` from the **Innioasis firmware folder** into the player's `Firmware` folder.
+3. Wait a few seconds. If all goes as planned, the file will disappear and the Firmware folder along with it.  That means the file has been successfully integrated and Wifi is now enabled.
+4. Sonora Pocket will present you with a wifi menu.  Connect to your wifi, and you're done!
 
 ## Updates
 
-Once a week Sonora Pocket looks on its GitHub page for a new release. When it finds one, it asks whether to install it: choose Update, or Not Now to keep the version you have. To look at any time, open Settings, then Online Updates, then Check for Updates. An update replaces Sonora Pocket only. The player's system and its own music app are left as they are.
+Once a week Sonora Pocket checks its GitHub page for a new release. When it finds one, it asks whether to install it: choose Update, or Not Now to keep the version you have. To look at any time, open Settings, then Online Updates, then Check for Updates. An update replaces Sonora Pocket only. The player's system and its own music app are left as they are.
+
+## Revert to Stock Innioasis Firmware
+
+If you decide that Sonora Pocket is not for you, you can always restore it to back to its factory firmware:
+
+1. Turn the player **off**.
+2. Open SP Flash Tool. On the Download tab, for the **Scatter-loading File**, select `MT6582_Android_scatter.txt` from the **Innioasis Y2 Firmware** folder.
+3. Ensure the dropdown menu is set to "Download Only", and that the four rows have their checkboxes checked.
+4. Click Download, then plug in the player.
+5. Progress bars will begin to appear showing you the status of the transfer.  When a green check appears, unplug the player and press its power button.
+
+You're done!
+
+If stock isn't doing it for you, you've got <a href="https://innioasis.app/firmware.html?model=Y2">half a dozen other good options</a> to choose from!
 
 ### System updates
 
