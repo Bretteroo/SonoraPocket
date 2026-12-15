@@ -7,8 +7,10 @@ You need a Windows or Linux computer, the Y2's USB cable, and a 2.4 GHz Wi-Fi ne
 ## 1. Download three things
 
 - Sonora Pocket: `Sonora-Pocket-Y2-….zip` from https://github.com/Bretteroo/SonoraPocket/releases
-- SP Flash Tool v5.2032, the program that writes it to the player.
-- The Innioasis Y2 firmware v3.2.0: `rom_y2.zip` from https://github.com/y1-community/y1-stock-rom/releases/tag/3.2.0-fm (only this version works).
+- SP Flash Tool, MediaTek's program that writes Sonora Pocket to the player. Version 5.2032 is the one tested on the Y2. Other 5.x versions have not been tried, and version 6 is made for a different kind of package. MediaTek does not distribute SP Flash Tool publicly; https://spflashtools.com/, an unofficial third-party site, keeps archives of its versions. It runs on Windows and Linux on Intel or AMD computers, not on a Mac.
+- The Innioasis Y2 firmware `y2_v3.2.0_FM-20260813`, from the Firmware tab of Innioasis's Y2 support page: https://www.innioasis.com/pages/support-details?type=y-2. The page also lists `y2_v3.2.0-20260814` and `y2_v3.1.7-20260601`; take the one with FM in its name. If Innioasis's link stops working, the community keeps a copy of the same build as `rom_y2.zip` at https://github.com/y1-community/y1-stock-rom/releases/tag/3.2.0-fm.
+
+Only that build of the Innioasis firmware works. The player's Wi-Fi and Bluetooth chip needs a few small programs from MediaTek that nobody else may hand out, so Sonora Pocket cannot include them. They are inside the firmware every Y2 came with: the player reads them out of it and checks each one against its known checksum, which is why any other version is refused. Keep the firmware afterward, because it is also how you put the player back to Innioasis's software.
 
 Unzip all three.
 
@@ -26,6 +28,8 @@ The first start takes a minute or two. Then Sonora Pocket appears.
 1. Plug the player into the computer again. It shows up like a USB stick.
 2. Copy `system.img` from the Innioasis firmware folder into the player's `Firmware` folder.
 3. Wait a few seconds. On the player, pick your Wi-Fi network and enter its password.
+
+If you used the community copy, its `system.img` is about 860 MB, larger than the one in Innioasis's zip. If the player says there is not enough space, make a folder named `Firmware` on a microSD card, copy the file there instead, and put the card in the player.
 
 Sonora Pocket finds your speakers within a minute. Done.
 
