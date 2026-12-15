@@ -272,15 +272,10 @@ pub fn boot_letters(source: &Path, out: &Path) {
 pub fn glyphs(source: &Path, out: &Path) {
     let file = source.join("app/themes/cr300/glyphs.jsx");
     let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    let wanted: &[(&str, &[u32])] = &[("Gear", &[6, 7, 8, 10, 11, 45]), ("Note", &[45]), ("Tv", &[51])];
+    let wanted: &[(&str, &[u32])] = &[("Gear", &[6, 7, 8, 10, 11, 45]), ("Note", &[45]), ("Tv", &[34, 51, 67])];
     let mut code = String::from("// Made by build_styles.rs from CR300's glyphs.jsx.\n\npub const GLYPHS: &[Glyph] = &[\n");
     for (name, sizes) in wanted {
-        let start = format!("export const {name} = glyph('{name}', ");
-        let at = text.find(&start).unwrap_or_else(|| panic!("{}: no glyph {name}", file.display())) + start.len();
-        let rest = &text[at..];
-        let end = rest.find("\n)").or_else(|| rest.find(")\n")).unwrap_or_else(|| panic!("{name}: no end"));
-        let shapes = rest[..end].trim().trim_start_matches("<>").trim_end_matches(')').trim_end_matches("</>");
-        let shapes = jsx_shapes(shapes);
+        let shapes = glyph_shapes(&text, name).unwrap_or_else(|| panic!("{}: no glyph {name}", file.display()));
         for &size in *sizes {
             let svg = format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"##
@@ -297,6 +292,139 @@ pub fn glyphs(source: &Path, out: &Path) {
     }
     code += "];\n";
     fs::write(out.join("glyphs.rs"), code).unwrap();
+}
+
+/// The shapes of one of CR300's glyphs, as plain SVG: what its
+/// `glyph(...)` call draws, with the drawings it names by a constant put in
+/// their place and its comments left out.
+fn glyph_shapes(text: &str, name: &str) -> Option<String> {
+    let start = format!("export const {name} = glyph('{name}', ");
+    let at = text.find(&start)? + start.len();
+    let rest = &text[at..];
+    // The call ends at the first line that ends it.
+    let end = [rest.find("\n)"), rest.find(")\n")].into_iter().flatten().min()?;
+    let mut shapes = rest[..end].trim().trim_start_matches("<>").trim_end_matches(')').trim_end_matches("</>").trim().to_owned();
+    // A drawing kept in a constant: `const NAME = <...>` on one line, or
+    // `const NAME = <>` up to a line `</>`.
+    if shapes.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        let constant = shapes.trim().to_owned();
+        shapes = constant_shapes(text, &constant)?;
+    }
+    while let Some(open) = shapes.find('{') {
+        let close = open + shapes[open..].find('}')?;
+        let inner = shapes[open + 1..close].trim().to_owned();
+        let with = if inner.starts_with("/*") {
+            String::new()
+        } else if inner.starts_with("...") {
+            // The two shorthands, left for jsx_shapes.
+            let close = close + 1;
+            let keep = shapes[open..close].to_owned();
+            shapes = format!("{}\u{1}{}\u{2}{}", &shapes[..open], &keep[1..keep.len() - 1], &shapes[close..]);
+            continue;
+        } else {
+            constant_shapes(text, &inner)?
+        };
+        shapes = format!("{}{}{}", &shapes[..open], with, &shapes[close + 1..]);
+    }
+    let shapes = shapes.replace('\u{1}', "{").replace('\u{2}', "}");
+    // Class names only name parts for CR300's style sheet.
+    let mut out = String::new();
+    let mut rest = shapes.as_str();
+    while let Some(at) = rest.find(" className=\"") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 12..];
+        rest = &after[after.find('"')? + 1..];
+    }
+    out.push_str(rest);
+    Some(last_attributes(&jsx_shapes(&out)))
+}
+
+/// Each tag with an attribute given twice (a shorthand, then the same name
+/// again after it) keeps the later one, as JSX does.
+fn last_attributes(svg: &str) -> String {
+    let mut out = String::new();
+    for (n, part) in svg.split('<').enumerate() {
+        if n > 0 {
+            out.push('<');
+        }
+        let Some(end) = part.find('>') else {
+            out.push_str(part);
+            continue;
+        };
+        let (tag, after) = part.split_at(end);
+        let mut words: Vec<&str> = Vec::new();
+        let mut rest = tag;
+        while let Some(eq) = rest.find("=\"") {
+            let close = eq + 2 + rest[eq + 2..].find('"').unwrap_or(0);
+            let head = &rest[..eq];
+            let name_at = head.rfind(' ').map_or(0, |i| i + 1);
+            words.push(&rest[..name_at]);
+            words.push(&rest[name_at..=close]);
+            rest = &rest[close + 1..];
+        }
+        let names: Vec<String> = words.iter().skip(1).step_by(2).map(|w| w.split('=').next().unwrap_or("").to_owned()).collect();
+        for (i, word) in words.iter().enumerate() {
+            if i % 2 == 1 && names[i / 2 + 1..].contains(&names[i / 2]) {
+                continue;
+            }
+            out.push_str(word);
+        }
+        out.push_str(rest);
+        out.push_str(after);
+    }
+    out
+}
+
+fn constant_shapes(text: &str, constant: &str) -> Option<String> {
+    let start = format!("const {constant} = ");
+    let at = text.find(&start)? + start.len();
+    let rest = &text[at..];
+    if let Some(body) = rest.strip_prefix("<>") {
+        Some(body[..body.find("\n</>")?].trim().to_owned())
+    } else {
+        Some(rest[..rest.find('\n')?].trim().to_owned())
+    }
+}
+
+/// CR300's glyphs at the head of a row (`c3-row-lead`, `c3-mm-icon`): each
+/// drawn the size CR300 draws it in its 40-pixel lead, scaled to this
+/// layout's, in the middle of a picture as large as the row's. Listed in
+/// `row_glyphs.rs`, with files of their coverage, one byte a pixel.
+pub fn row_glyphs(source: &Path, out: &Path) {
+    let file = source.join("app/themes/cr300/glyphs.jsx");
+    println!("cargo:rerun-if-changed={}", file.display());
+    let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    // The lead is 40 there and 32 here (drum.rs); its glyph 22 in lists, 24
+    // in the Music menu. The preview at the left draws it 76 across, the
+    // glyph filling it (index.jsx, Preview: `c3-preview-pic[data-mark]`).
+    const SIDES: [(u32, u32); 3] = [(22, 32), (24, 32), (40, 61)];
+    let names = [
+        "Alarm", "NowPlaying", "Note", "Seek", "Lyrics", "Rooms", "Volume", "VolumeLow", "Muted", "Moon", "Speech", "Shuffle", "Repeat", "Crossfade", "Info", "Settings", "Queue",
+        "Playlist", "Star", "Heart", "Search", "Tv", "Folder", "LineIn", "Radio", "Plus", "Update", "Sparkle", "Link", "Edit", "Check", "Close", "Warning", "Prohibit", "Gear", "Lock",
+    ];
+    let mut code = String::from("// Made by build_styles.rs from CR300's glyphs.jsx.\n\npub const ROW_GLYPHS: &[RowGlyph] = &[\n");
+    for name in names {
+        let shapes = glyph_shapes(&text, name).unwrap_or_else(|| panic!("{}: no glyph {name}", file.display()));
+        for (drawn, side) in SIDES {
+            // The 24-unit grid as `drawn` of CR300's 40 pixels, centered.
+            let grid = 24.0 * 40.0 / drawn as f32;
+            let pad = (grid - 24.0) / 2.0;
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="{} {} {grid} {grid}" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"##,
+                -pad, -pad
+            );
+            let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("glyph {name}: {e}\n{svg}"));
+            let mut pixmap = Pixmap::new(side, side).unwrap();
+            resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
+            let alpha: Vec<u8> = pixmap.pixels().iter().map(|p| p.alpha()).collect();
+            assert!(alpha.iter().any(|&a| a > 128), "glyph {name} draws nothing at {drawn}");
+            let path = format!("row-glyph-{name}-{drawn}.a");
+            fs::write(out.join(&path), alpha).unwrap();
+            writeln!(code, "    RowGlyph {{ name: \"{name}\", drawn: {drawn}, side: {side}, coverage: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{path}\")) }},").unwrap();
+        }
+    }
+    code += "];\n";
+    fs::write(out.join("row_glyphs.rs"), code).unwrap();
 }
 
 /// Plain SVG from the shapes of one of CR300's drawings, as JSX writes
@@ -363,4 +491,35 @@ pub fn room_icons(source: &Path, out: &Path) {
     assert!(names.iter().any(|n| n == "lamp") && names.len() > 20, "{}: pictures not found ({names:?})", file.display());
     code += "];\n";
     fs::write(out.join("room_icons.rs"), code).unwrap();
+}
+
+/// The language page's flags (ui/styles/flags, written by
+/// scripts/make-flags.mjs from CR300's flags.jsx), each drawn at the size
+/// its cloth has on this screen.
+pub fn flags(manifest: &Path, out: &Path) {
+    let dir = manifest.join("styles/flags");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut entries: Vec<_> = fs::read_dir(&dir)
+        .unwrap_or_else(|_| panic!("{} is missing: run scripts/fetch-sonora.sh", dir.display()))
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "svg"))
+        .collect();
+    entries.sort();
+    // CR300's cloth is 180 by 120 on its 800-wide screen.
+    let (w, h) = (144u32, 96u32);
+    let mut code = format!("// Made by build_styles.rs from CR300's flags.jsx.\n\npub const W: u32 = {w};\npub const H: u32 = {h};\npub const FLAGS: &[(&str, &[u8])] = &[\n");
+    for path in entries {
+        let tag = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let svg = fs::read_to_string(&path).unwrap();
+        let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("flag {tag}: {e}"));
+        let size = tree.size();
+        let mut pixmap = Pixmap::new(w, h).unwrap();
+        resvg::render(&tree, Transform::from_scale(w as f32 / size.width(), h as f32 / size.height()), &mut pixmap.as_mut());
+        let name = format!("flag-{tag}.rgba");
+        fs::write(out.join(&name), pixmap.data()).unwrap();
+        writeln!(code, "    (\"{tag}\", include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}\"))),").unwrap();
+    }
+    code += "];\n";
+    fs::write(out.join("flags.rs"), code).unwrap();
 }

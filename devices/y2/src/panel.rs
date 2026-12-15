@@ -31,4 +31,8 @@ impl Panel for Y2Panel {
         let percent = value.get("battery")?.get("percent")?.as_f64()?;
         Some((percent / 100.0).clamp(0.0, 1.0) as f32)
     }
+
+    fn charging(&self) -> bool {
+        matches!(fs::read_to_string("/sys/class/power_supply/BAT0/status").unwrap_or_default().trim(), "Charging" | "Full" | "Not charging")
+    }
 }

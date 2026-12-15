@@ -170,6 +170,14 @@ pub struct Transport {
     pub container_title: String,
     pub stream_content: String,
     pub tv_signal_text: String,
+    /// A soundbar on its TV input: the input's name (HDMI, Optical), the
+    /// code of the audio format it receives, and whether anything comes
+    /// in at all.
+    pub tv_input: String,
+    pub tv_format_code: Option<i64>,
+    pub tv_signal: Option<bool>,
+    /// The music service playing, by its Sonos id.
+    pub service_id: Option<i64>,
     pub track_uri: String,
     /// Absent means the speaker can.
     pub can_stop: Option<bool>,
@@ -198,6 +206,13 @@ pub struct Transport {
     pub audio_sample_rate: f32,
     #[serde(deserialize_with = "or_default")]
     pub audio_pending: bool,
+}
+
+/// Whether a room has anything to play: a track, a station, a queue, or
+/// an input (CR300's hasMusic).
+pub fn has_music(t: &Transport) -> bool {
+    let held_station = !t.media_uri.is_empty() && !t.container_title.is_empty() && matches!(t.source.as_str(), "radio" | "service_radio" | "service_stream" | "service_hls");
+    !t.title.is_empty() || !t.stream_content.is_empty() || t.queue_length > 0 || matches!(t.source.as_str(), "tv" | "line_in" | "external_session") || held_station
 }
 
 impl Transport {
@@ -472,6 +487,19 @@ pub enum Request {
     Lyrics { token: u64, song: crate::lyrics::Song },
 }
 
+/// A speaker's own account of a source it could not open.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlaybackError {
+    pub room: String,
+    pub title: String,
+    pub service: String,
+    pub host: String,
+    /// The speaker's status, "ERROR_CANT_CONNECT" and the like.
+    pub status: String,
+    /// A music service's own words for its fault, which say it all.
+    pub service_text: String,
+}
+
 pub enum Event {
     /// The event stream connected or dropped.
     Online(bool),
@@ -480,7 +508,7 @@ pub enum Event {
     /// A list changed on the speakers: "queue", "favorites", "alarms"...
     Notice { kind: String, zone: String },
     /// A speaker could not play something.
-    PlaybackError(String),
+    PlaybackError(PlaybackError),
     Reply { token: u64, result: Result<String, String> },
     CommandFailed(String),
     Art { id: ImageId, image: Option<Image> },
@@ -507,6 +535,20 @@ pub fn format_time(seconds: f32) -> String {
     }
 }
 
+/// Whether words from the speakers are a URI the speakers play from
+/// ("x-sonos-http:...", "http://...", "aac:..."): never shown as words.
+pub fn is_uri(text: &str) -> bool {
+    let text = text.trim();
+    let Some((scheme, rest)) = text.split_once(':') else { return false };
+    let plain = !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '+')) && !text.contains(' ');
+    plain && (scheme.starts_with("x-") || rest.starts_with("//") || matches!(scheme, "aac" | "hls-radio" | "file"))
+}
+
+/// Words from the speakers to show, with a URI put by: empty instead.
+pub fn words(text: &str) -> &str {
+    if is_uri(text) { "" } else { text }
+}
+
 /// Percent-encode a string for use as one query value.
 pub fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 3);
@@ -528,6 +570,18 @@ pub fn json_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_uri_is_never_words() {
+        assert!(is_uri("x-sonos-http:abc%3a3%3atrack.flac?sid=212&flags=8232"));
+        assert!(is_uri("x-rincon-mp3radio://example.org/live"));
+        assert!(is_uri("https://example.org/stream"));
+        assert!(is_uri("aac://example.org/a"));
+        assert!(!is_uri("Forever Young"));
+        assert!(!is_uri("Live: Side A"));
+        assert!(!is_uri("Re: Stacks"));
+        assert_eq!(words("x-sonos-http:abc.flac"), "");
+    }
 
     #[test]
     fn times_parse_and_format() {

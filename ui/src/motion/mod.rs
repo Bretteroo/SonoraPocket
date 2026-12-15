@@ -548,6 +548,23 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Whether the picture keeps something in the cover as in a sleeve
+    /// (Long Play's record), which must never be seen outside it.
+    pub fn sleeves(&self) -> bool {
+        self.motion.picture == "record"
+    }
+
+    /// Put what is out of the cover back in at once, with the cover where
+    /// it is going (`art`, as `Want` has it).
+    pub fn sleeve(&mut self, art: Option<(f32, f32, f32)>) {
+        self.out = 0.0;
+        if let Some((x, y, r)) = art {
+            let at = to_sonora(x, y);
+            self.at = (at.x, at.y, r / scale());
+            self.art = 1.0;
+        }
+    }
+
     /// The style's picture, if this build has it. `day` names the day.
     pub fn new(motion: &'static Motion, light: bool, ground: u32, day: &str) -> Option<Engine> {
         let (picture, fine, prepare) = pictures::get(motion.picture)?;

@@ -9,13 +9,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::drum::{Mark, BEAT_RATE};
 use crate::entry::{EntryScreen, Outcome, Purpose};
-use crate::model::Found;
+use crate::model::{parse_time, Found};
 use crate::wifi::{self, Security, Wifi};
 use crate::image::{ImageId, Images};
 use crate::input::Input;
 use crate::alarm::{self, Form};
 use crate::info::{Info, Line};
-use crate::list::{Action, AlarmChange, Entry, HostAction, How, InfoAct, Kind, ListScreen, RoomField, SceneChange, Slide};
+use crate::list::{Action, AlarmChange, Entry, HostAction, How, InfoAct, Kind, LibDo, LibList, ListScreen, RoomField, SceneChange, Slide};
+use crate::picker::{PickFor, PickerScreen};
 use crate::slider::{Shown, SliderScreen};
 use crate::model::{self, encode, json_string, Event, Item, Request, State, Transport, Zone};
 use crate::strings::{self, Key, LOCALES};
@@ -31,10 +32,105 @@ const PAGE: usize = 100;
 /// Detents closer together than this, in seconds, are one spin.
 const WHEEL_RUN_GAP: f32 = 0.16;
 const PAGE_AHEAD: usize = 30;
-const VOLUME_SHOWN: f32 = 1.8;
+/// A fast spin: this many detents one way inside this long, and the
+/// letters go once the wheel has rested this long.
+const FAST_NOTCHES: usize = 7;
+const FAST_TIME: f32 = 0.5;
+const LETTER_REST: f32 = 0.65;
+/// The rows dim under the letters over this long.
+pub(crate) const SPIN_DIM: f32 = 0.12;
+const VOLUME_SHOWN: f32 = 2.2;
+/// How long before a next song that came back failed or empty is asked
+/// for again.
+const NEXT_RETRY: f32 = 5.0;
+/// How often the rating buttons of a song that plays are read again.
+const RATINGS_EVERY: f32 = 10.0;
+/// How long the speakers last known stay on the screen while the backend
+/// finds none (the player stepping from one access point to the next).
+const SPEAKERS_GONE_AFTER: f32 = 90.0;
+/// Set in the name of a rating icon trimmed to its glyph.
+const GLYPH_OF: ImageId = 1 << 62;
+/// The size a rating button's picture is fetched at: its glyph is a small
+/// part of it.
+const RATING_ART: u32 = 160;
+
+/// A picture cut down to what is drawn in it (what differs from its
+/// corner, which is its ground, clear or a color), square, with a little
+/// room about it. None for a picture with nothing drawn.
+fn trim_to_glyph(image: &crate::image::Image) -> Option<crate::image::Image> {
+    let (w, h) = (image.w as usize, image.h as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let ground = [image.rgba[0] as i32, image.rgba[1] as i32, image.rgba[2] as i32, image.rgba[3] as i32];
+    let drawn = |at: usize| {
+        let p = &image.rgba[at..at + 4];
+        let d = (0..4).map(|i| (p[i] as i32 - ground[i]).abs()).max().unwrap_or(0);
+        d > 40 && (p[3] > 24 || ground[3] > 24)
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for y in 0..h {
+        for x in 0..w {
+            if drawn((y * w + x) * 4) {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x1 < x0 || y1 < y0 {
+        return None;
+    }
+    let side = (x1 - x0).max(y1 - y0) + 1;
+    let side = side + side / 8 * 2;
+    let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+    let mut rgba = vec![0u8; side * side * 4];
+    for y in 0..side {
+        for x in 0..side {
+            let (sx, sy) = ((cx + x) as isize - (side / 2) as isize, (cy + y) as isize - (side / 2) as isize);
+            if sx < 0 || sy < 0 || sx as usize >= w || sy as usize >= h {
+                continue;
+            }
+            let from = (sy as usize * w + sx as usize) * 4;
+            rgba[(y * side + x) * 4..(y * side + x) * 4 + 4].copy_from_slice(&image.rgba[from..from + 4]);
+        }
+    }
+    Some(crate::image::Image { w: side as u32, h: side as u32, rgba })
+}
+/// How long a tick in Group Rooms waits for the speakers to agree with
+/// it before it shows what they say.
+const GROUP_WAIT: f32 = 15.0;
+/// How long the player buzzes as the screen comes on with its chime.
+const BOOT_RUMBLE_MS: u16 = 400;
+/// How long Now Playing takes to move between the whole screen and its
+/// place beside its menu (CR300's STAGE_MOVE).
+pub(crate) const STAGE_MOVE: f32 = 0.32;
+/// The size a service's logo is fetched at.
+pub(crate) const LOGO_ART: u32 = 32;
+/// How long the search for speakers goes on, with Wi-Fi up, before OK is
+/// offered to choose another network.
+const SEARCH_HINT_AFTER: f32 = 30.0;
+// Words Sonora's catalogs do not have yet.
+const SEARCHING_WORDS: &str = "Searching for your Sonos devices...";
+const CONNECTED_SEARCHING_WORDS: &str = "Connected to Wi-Fi. Searching for your Sonos devices...";
+const NO_NETWORK_WORDS: &str = "No known Wi-Fi network was found.";
+const JOIN_NETWORK_WORDS: &str = "Join This Network";
+const CHANGE_PASSWORD_WORDS: &str = "Change Password";
+const FORGET_NETWORK_WORDS: &str = "Forget This Network";
+const FORGET_WORDS: &str = "Forget";
+const FORGET_ASK_WORDS: &str = "Forget {name}? The player will no longer join it by itself, and its password will have to be typed again.";
+const CHOOSE_NETWORK_WORDS: &str = "Press OK to choose a network.";
+const OTHER_NETWORK_WORDS: &str = "Press OK to choose a different network.";
+/// How long the volume bar takes to rise into view, and to sink away.
+const VOLUME_RISE: f32 = 0.25;
 /// How long the app's own idea of the volume outranks the backend's.
 const VOLUME_HOLD: f32 = 1.5;
-const TOAST_SHOWN: f32 = 2.6;
+/// A message runs out over this long, its line of light draining; it
+/// comes in over 280 ms and goes over 200 ms.
+pub(crate) const TOAST_SHOWN: f32 = 4.5;
+pub(crate) const TOAST_IN: f32 = 0.28;
+pub(crate) const TOAST_OUT: f32 = 0.2;
 /// How long the wheel rests on a style before the screen wears it, and
 /// how long one style takes to fade into the next.
 const STYLE_REST: f32 = 0.14;
@@ -69,19 +165,46 @@ impl Default for MotionRun {
 /// letters in a row.
 const LYRICS_HOLD: f32 = 5.0;
 const LYRICS_LEAD: f32 = 2.0;
-const LYRICS_ROW: usize = 34;
+const LYRICS_ROW: usize = 26;
+/// How long the wheel rests on a slider before its value is sent
+/// (CR300's SETTLE_MS).
+const SLIDER_SETTLE: f32 = 0.28;
+/// A page turned to comes in under the last, which fades from over it:
+/// quicker going back.
+pub(crate) const PAGE_OPEN: f32 = 0.14;
+pub(crate) const PAGE_CLOSE: f32 = 0.08;
+/// Now Playing's lines coming in from Home: how long each takes, and when
+/// the last is in.
+pub(crate) const COME_IN: f32 = 0.36;
+const COME_IN_ALL: f32 = 0.15 + COME_IN;
+const FORMAT_OPEN: f32 = 0.3;
+/// A setting's words come in over this long.
+pub(crate) const SAY_IN: f32 = 0.22;
 const KEY_VOLUME_STEP: i32 = 2;
 pub const COVER_SIZE: u32 = 232;
 pub const THUMB_ART: u32 = 64;
 /// Where this app's source is, as About says.
 const SOURCE: &str = "https://github.com/Bretteroo/SonoraPocket";
+/// Sonora's own words name Sonora; these name this app, until Sonora has
+/// them.
+const APP_UPDATE_WORDS: &str = "Sonora Pocket {version} is available.";
+/// Turn Off shuts the player down, which CR300's words (a dark screen woken
+/// by a key) do not say; these until Sonora has its own.
+const TURN_OFF_WORDS: &str = "The player will shut down. To turn it on again, hold its power button.";
 /// The largest side of a speaker's picture on its About page.
 pub const PLAYER_PICTURE: u32 = 150;
+/// The focused row's picture at the left of a list.
+pub const PREVIEW_ART: u32 = 100;
 /// Seconds a source is taken to be starting, during which the same press
 /// again is not sent again.
 const PLAY_GUARD: f32 = 3.0;
 /// How often a service is asked whether its sign-in is done, in seconds.
 const LINK_POLL: f32 = 3.0;
+/// The most of a page's fade one frame takes, in seconds: five frames at
+/// least going in, three coming back.
+const GHOST_STEP: f32 = 0.028;
+/// Frames the page turned from is held whole while the new one is drawn.
+pub(crate) const GHOST_WAIT: u8 = 2;
 /// Pictures kept before the least recently drawn are dropped.
 const ART_KEPT: usize = 72;
 
@@ -160,8 +283,6 @@ pub struct Settings {
     /// The room last controlled, by id and by name.
     pub room: String,
     pub room_name: String,
-    /// Home is the ring of rooms, not the list alone.
-    pub home_ring: bool,
     /// On the ring, S1 rooms inside and S2 rooms on a ring of their own.
     pub split_rings: bool,
     pub invert_wheel: bool,
@@ -209,7 +330,6 @@ impl Default for Settings {
             locale: "en-US".into(),
             room: String::new(),
             room_name: String::new(),
-            home_ring: false,
             split_rings: false,
             invert_wheel: false,
             debug: false,
@@ -236,6 +356,8 @@ pub enum Screen {
     Now,
     /// Typing a Wi-Fi password for the named network.
     Entry(EntryScreen),
+    /// A time or a date set with steppers.
+    Picker(PickerScreen),
     /// The time across the screen.
     Clock,
     /// A number set with the wheel.
@@ -245,6 +367,32 @@ pub enum Screen {
 }
 
 /// A service being added or signed in again, and how far it has got.
+/// One of a service's rating buttons for the song that plays (a thumb, a
+/// star), as the backend reads them from the service.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Rating {
+    id: String,
+    pub(crate) icon: String,
+    /// The icon once pressed, when the service has one.
+    toggled: String,
+    label: String,
+    message: String,
+    /// Lit, with no way back the service gives: pressing does nothing.
+    inert: bool,
+}
+
+/// The rating buttons of the song a room plays: for which room and song,
+/// from which service, the item to rate, and the buttons.
+#[derive(Clone, Debug, Default)]
+struct Ratings {
+    key: String,
+    sid: i64,
+    item: String,
+    buttons: Vec<Rating>,
+    /// Seconds since they were read.
+    age: f32,
+}
+
 #[derive(Clone, Debug)]
 struct Link {
     household: String,
@@ -393,6 +541,8 @@ pub struct App {
     /// reports awaited: the scene's name, and whether it was an End.
     scenes: serde_json::Value,
     scene_tokens: HashMap<u64, (String, bool)>,
+    /// The scene being set (false) or ended (true) just now: its row says so.
+    scene_busy: Option<(String, bool)>,
     /// The scene being edited, as the backend takes it; whether it is being
     /// tried; the favorites or playlists offered for it, and their read.
     scene_form: Option<serde_json::Value>,
@@ -405,14 +555,97 @@ pub struct App {
     /// The sleep timer of the room in hand: seconds left when read, and
     /// when (seconds since 1970); and the read awaited.
     sleep_left: Option<(i64, i64)>,
+    /// The account each service is browsed as, as last chosen in Music.
+    service_account: HashMap<i64, String>,
+    /// The request for the services in use, made as Music opens.
+    services_token: Option<u64>,
+    /// TuneIn's place for local radio, and its city; and the read under
+    /// way.
+    radio_location: (String, String),
+    radio_location_token: Option<u64>,
+    /// The queue in edit mode: a song's row asks what to do with it.
+    queue_edit: bool,
+    /// The list being edited (CR300's Edit at a list's foot), and its rows'
+    /// items by place; and the row being renamed.
+    lib_edit: Option<Kind>,
+    lib_items: Vec<Item>,
+    lib_naming: Option<(LibList, Item)>,
+    lib_token: Option<u64>,
+    /// The songs of the queue as read, by their place in it.
+    queue_items: std::collections::BTreeMap<u32, Item>,
+    /// The song after the one playing, as read from the queue: the room,
+    /// its place, and its words; and the read under way.
+    next_song: Option<(String, u32, String)>,
+    /// Rooms ticked or unticked in Group Rooms that the speakers have not
+    /// yet said they joined or left: what was asked, and for how long.
+    group_wanted: HashMap<String, (bool, f32)>,
+    /// Seconds until a next song that came back failed or empty is asked
+    /// for again.
+    next_retry: f32,
+    /// The rating buttons of what plays, and the reading of them asked for.
+    ratings: Option<Ratings>,
+    ratings_token: Option<(u64, String, i64)>,
+    /// A picture of the household with no speakers in it, come while
+    /// speakers were known, and how long it has waited: the player
+    /// stepping from one access point to the next loses them for a moment,
+    /// and the screen keeps the ones it knew until they are back or this
+    /// has gone on too long.
+    held_empty: Option<(Box<State>, f32)>,
+    /// The network the player was on has been forgotten: the household is
+    /// set aside here until the player is on a network again, and the
+    /// screen a new player starts on is shown meanwhile.
+    forgotten: Option<(String, Box<State>)>,
+    next_token: Option<(u64, String, u32)>,
+    /// Seconds since the app started, for timing the wheel.
+    uptime: f32,
+    /// The recent detents one way: when, and which way.
+    notches: Vec<(f32, i32)>,
+    /// A fast spin by letters: the letter it is on, how long since it
+    /// changed, and how long the wheel has rested.
+    pub(crate) spin: Option<(char, f32, f32)>,
+    /// How long the row on the line has been there, and which it is, for
+    /// its words coming in.
+    pub(crate) say_age: f32,
+    /// How long the language page's flag has been moving, for its sway
+    /// and the light across its folds.
+    pub(crate) flag_time: f32,
+    say_on: (u64, usize),
+    /// The screen is dimmed, left alone: nothing moves on it (the ring's
+    /// halo, the style's picture, the playing bars) until it is lit again.
+    pub(crate) dimmed: bool,
+    /// How far the rows have dimmed under the letters, 0 to 1.
+    pub(crate) spin_dim: f32,
+    /// Letter indexes asked for, by the list they are for.
+    letter_tokens: HashMap<u64, u64>,
+    /// On the clock, the chip the wheel is on: Snooze (0) or Stop (1).
+    pub(crate) clock_chip: usize,
+    /// The controller is locked: nothing but Home held answers.
+    pub locked: bool,
     sleep_token: Option<u64>,
+    /// Every room's sleep timer as last read: the room and the seconds
+    /// left, when read; the read under way; and the room whose timer is
+    /// being chosen, when it is not the one in hand.
+    sleep_all: Vec<(String, i64)>,
+    sleep_all_at: i64,
+    sleep_all_token: Option<u64>,
+    /// The Sonos account, once the backend has said: whether it is signed
+    /// in, and with which email.
+    pub(crate) account: Option<(bool, String)>,
+    /// The account's answer awaited, and whether it is for a sign-in or
+    /// sign-out (which change what the speakers can say) or only a look.
+    account_token: Option<(u64, bool)>,
+    /// What went wrong signing in or out, in the backend's words.
+    account_error: String,
+    /// The email typed, while the password is asked for.
+    account_email: String,
+    sleep_for: Option<String>,
     /// The settings a room's speakers report, for its page; the read or
     /// change awaited, and which room a keyboard names.
     room_extras: Option<(String, serde_json::Value)>,
     room_tokens: HashMap<u64, String>,
     /// What each speaker says of itself (`/api/players/ID/details`), for
     /// its About page: its picture, color and Max Volume.
-    player_details: HashMap<String, serde_json::Value>,
+    pub(crate) player_details: HashMap<String, serde_json::Value>,
     details_tokens: HashMap<u64, String>,
     entry_room: Option<String>,
     /// What each system's speakers have waiting, by household, and the
@@ -423,6 +656,9 @@ pub struct App {
     /// sign-in under way, and the answers awaited.
     services: serde_json::Value,
     removing_service: String,
+    /// How the service removal shown on its page went: nothing yet while
+    /// it runs, then done or the reason it failed.
+    removal: Option<Result<(), String>>,
     link_code: String,
     link: Option<Link>,
     link_tokens: HashMap<u64, LinkStep>,
@@ -444,6 +680,14 @@ pub struct App {
     lyrics_hand: f32,
     /// The time now, seconds since 1970 in UTC, as the host last said.
     now_utc: i64,
+    /// A library folder being removed: its system and id, marked on its
+    /// row until the speakers no longer list it.
+    share_removing: Option<(String, String)>,
+    /// On the volume page, the room (or the group, `true`) whose bar the
+    /// wheel has hold of.
+    pub(crate) mixer_held: Option<(String, bool)>,
+    /// How long ago the clock's ring last moved, for its 400 ms fade.
+    pub(crate) ring_age: f32,
     /// The offset from UTC the speakers keep, once read, and the read out.
     speaker_offset: Option<i32>,
     time_token: Option<u64>,
@@ -455,6 +699,8 @@ pub struct App {
     /// Seconds into the track, counted locally between reports.
     pub(crate) position: f32,
     pub(crate) volume_shown: f32,
+    /// How far the volume bar has risen into view, 0 to 1.
+    pub(crate) volume_rise: f32,
     volume_local: Option<(i32, f32)>,
     pub(crate) toast: String,
     update: Update,
@@ -462,14 +708,30 @@ pub struct App {
     /// The name of another app the host can hand the player to.
     other_app: Option<String>,
     pub(crate) wifi: Wifi,
+    /// The host has said something about Wi-Fi: it is the one that joins
+    /// networks.
+    wifi_known: bool,
+    /// How long the screen that finds the speakers has been searching with
+    /// Wi-Fi up.
+    searching_for: f32,
+    /// The style the logo on that screen was made in, while it is made.
+    logo_for: Option<usize>,
     wifi_requests: Vec<wifi::Request>,
     /// The Wi-Fi screen on the stack was put there unasked, at this depth.
     wifi_shown: Option<usize>,
     pub(crate) toast_left: f32,
+    /// The message replaced or run out, going, and the time it has left.
+    pub(crate) toast_leaving: Option<(String, String, f32)>,
+    /// A notice's title over its words; a notice is not timed, and stays
+    /// until put away.
+    pub(crate) toast_title: String,
+    pub(crate) toast_timed: bool,
     /// Wheel detents in a row in one direction, and how long since the last.
     wheel_run: (i32, u32, f32),
     pub(crate) clock: String,
     pub(crate) battery: Option<f32>,
+    /// Power is coming in by cable: a bolt in the battery.
+    pub(crate) charging: bool,
     /// The style in motion, running, and the frame it last made.
     motion: Option<motion::Engine>,
     motion_frame: u64,
@@ -478,8 +740,34 @@ pub struct App {
     /// it, and which engine they are for.
     motion_worker: Option<motion::worker::Worker>,
     motion_generation: u64,
+    /// How much of the style's moving picture shows (1, all), and the
+    /// frame it waits for before it shows again: a record is put back in
+    /// its sleeve while Now Playing moves, and the frames drawn before
+    /// then still show it out.
+    motion_veil: f32,
+    veil_until: Option<u64>,
     /// The clock the playing bars move to, running while any are shown.
     pub(crate) beat: f32,
+    /// The page turned from, laid over the new one and fading: its frame,
+    /// the time left, and the whole time. The last frame drawn, and the
+    /// page it was.
+    pub(crate) ghost: std::cell::RefCell<Option<(Vec<crate::draw::Cmd>, f32, f32)>>,
+    /// Frames the page turned from waits, whole, before it fades: the new
+    /// page is drawn first (CR300 waits two).
+    pub(crate) ghost_wait: std::cell::Cell<u8>,
+    pub(crate) last_frame: std::cell::RefCell<(String, usize, Vec<crate::draw::Cmd>)>,
+    /// Seconds since Now Playing came in from Home, while its lines come in.
+    pub(crate) came_in: f32,
+    last_top: (usize, bool),
+    /// Now Playing moving to the whole screen (true) or to beside its menu,
+    /// and how long it has been moving.
+    pub(crate) stage_move: Option<(bool, f32)>,
+    /// The menu was in front at the last turn of the page.
+    menu_was: bool,
+    /// The menu's rows as last drawn, which slide away after it closes.
+    pub(crate) menu_rows: std::cell::RefCell<Vec<crate::draw::Cmd>>,
+    /// How far the audio's tags are open, 0 to 1.
+    pub(crate) format_open: f32,
     dirty: bool,
     shown_second: i64,
     /// The screen coming on, while it plays.
@@ -488,9 +776,13 @@ pub struct App {
     pub(crate) home: crate::ring::Home,
     /// The rooms' pictures, in the colors they were last made in.
     room_icons: crate::room_icon::Tinted,
+    row_glyphs: crate::row_glyph::Tinted,
     /// The newest version offered, and whether its offer is yet to show.
     offered: String,
     offer_waiting: bool,
+    /// The player installs every version it finds by itself (one following
+    /// a computer it is being worked on from): none is offered.
+    installs_itself: bool,
 }
 
 fn hash(text: &str) -> ImageId {
@@ -514,6 +806,9 @@ pub fn player_icon(uuid: &str) -> String {
 pub fn art_path(art: &str, size: u32) -> String {
     if art.starts_with("/api/players/") || art.starts_with("/api/products/") {
         art.to_owned()
+    } else if art.starts_with("/api/services/logo/") {
+        // A service's logo, which the backend sizes itself.
+        format!("{art}?size={}", size.clamp(20, 512))
     } else if art.starts_with("/api/art?") {
         format!("{art}&s={size}")
     } else {
@@ -569,6 +864,7 @@ impl App {
             info_text: None,
             scenes: serde_json::Value::Null,
             scene_tokens: HashMap::new(),
+            scene_busy: None,
             scene_form: None,
             scene_tried: false,
             scene_music: Vec::new(),
@@ -576,7 +872,44 @@ impl App {
             save_over: Vec::new(),
             save_over_token: None,
             sleep_left: None,
+            service_account: HashMap::new(),
+            services_token: None,
+            radio_location: (String::new(), String::new()),
+            radio_location_token: None,
+            queue_edit: false,
+            lib_edit: None,
+            lib_items: Vec::new(),
+            lib_naming: None,
+            lib_token: None,
+            queue_items: Default::default(),
+            locked: false,
+            clock_chip: 0,
+            uptime: 0.0,
+            notches: Vec::new(),
+            spin: None,
+            spin_dim: 0.0,
+            say_age: 0.0,
+            flag_time: 0.0,
+            dimmed: false,
+            say_on: (0, 0),
+            letter_tokens: HashMap::new(),
+            next_song: None,
+            group_wanted: HashMap::new(),
+            next_retry: 0.0,
+            ratings: None,
+            ratings_token: None,
+            held_empty: None,
+            forgotten: None,
+            next_token: None,
             sleep_token: None,
+            sleep_all: Vec::new(),
+            sleep_all_at: 0,
+            sleep_all_token: None,
+            account: None,
+            account_token: None,
+            account_error: String::new(),
+            account_email: String::new(),
+            sleep_for: None,
             room_extras: None,
             room_tokens: HashMap::new(),
             player_details: HashMap::new(),
@@ -586,6 +919,7 @@ impl App {
             update_tokens: HashMap::new(),
             services: serde_json::Value::Null,
             removing_service: String::new(),
+            removal: None,
             link_code: String::new(),
             link: None,
             link_tokens: HashMap::new(),
@@ -600,6 +934,9 @@ impl App {
             lyrics_token: None,
             lyrics_hand: f32::MAX,
             now_utc: 0,
+            share_removing: None,
+            mixer_held: None,
+            ring_age: 1.0,
             speaker_offset,
             time_token: None,
             time_asked: f32::MAX,
@@ -608,39 +945,62 @@ impl App {
             frame: 0,
             position: 0.0,
             volume_shown: 0.0,
+            volume_rise: 0.0,
             volume_local: None,
             toast: String::new(),
             update: Update::Unknown,
             system_update: SystemUpdate::None,
             other_app: None,
             wifi: Wifi::default(),
+            wifi_known: false,
+            searching_for: 0.0,
+            logo_for: None,
             wifi_requests: Vec::new(),
             wifi_shown: None,
             toast_left: 0.0,
+            toast_leaving: None,
+            toast_title: String::new(),
+            toast_timed: true,
             wheel_run: (0, 0, 0.0),
             clock: String::new(),
             battery: None,
+            charging: false,
             motion: None,
             motion_frame: 0,
             motion_run: MotionRun::default(),
             motion_worker: None,
             motion_generation: 0,
+            motion_veil: 1.0,
+            veil_until: None,
             beat: 0.0,
+            ghost: Default::default(),
+            ghost_wait: Default::default(),
+            last_frame: Default::default(),
+            came_in: f32::MAX,
+            last_top: (1, false),
+            stage_move: None,
+            menu_was: false,
+            menu_rows: Default::default(),
+            format_open: 0.0,
             dirty: true,
             shown_second: -1,
             boot: None,
             home: crate::ring::Home::default(),
             room_icons: crate::room_icon::Tinted::default(),
+            row_glyphs: crate::row_glyph::Tinted::default(),
             offered: String::new(),
             offer_waiting: false,
+            installs_itself: false,
         };
         app.settings.style %= style::ALL.len();
         app.room = app.settings.room.clone();
         let rooms = app.new_list(Kind::Rooms, String::new());
         app.stack.push(Screen::List(rooms));
         app.wear();
-        // Coming on: the sound, and the name drawn over the screen with it.
+        // Coming on: the sound, the name drawn over the screen with it, and
+        // a buzz in the hand.
         app.sound(Sound::Boot);
+        app.host_actions.push(HostAction::Rumble(BOOT_RUMBLE_MS));
         let style = *app.style();
         app.boot = Some(crate::boot::Boot::start(&mut app.images, &style));
         app
@@ -665,6 +1025,8 @@ impl App {
     /// Leave out the screen coming on, for a run that looks at the app at
     /// once (a snapshot) or a test.
     pub fn skip_boot(&mut self) {
+        // The buzz goes with it.
+        self.host_actions.retain(|a| !matches!(a, HostAction::Rumble(_)));
         if let Some(mut boot) = self.boot.take() {
             let style = *self.style();
             while boot.tick(1.0, &mut self.images, &style) {}
@@ -698,6 +1060,14 @@ impl App {
         }
     }
 
+    /// The host dimmed the screen, or lit it again.
+    pub fn set_dimmed(&mut self, on: bool) {
+        if on != self.dimmed {
+            self.dimmed = on;
+            self.dirty = true;
+        }
+    }
+
     /// The player this app runs on.
     pub fn device(&self) -> &crate::device::Profile {
         &self.device
@@ -716,9 +1086,36 @@ impl App {
         std::mem::take(&mut self.requests)
     }
 
+    /// Now Playing is about to move: a record out of its sleeve goes back
+    /// in at once, the frames that show it out are dropped, and the picture
+    /// is hidden until frames drawn without it come.
+    fn sleeve_record(&mut self) {
+        let goal = self.now_cover_goal();
+        let Some(engine) = self.motion.as_mut().filter(|e| e.sleeves()) else { return };
+        engine.sleeve(goal);
+        self.motion_generation += 1;
+        self.veil_until = Some(self.motion_frame + 2);
+    }
+
+    /// How much of the style's moving picture shows.
+    pub(crate) fn motion_veil(&self) -> f32 {
+        self.motion_veil
+    }
+
     /// The style in motion: told what the screen shows and what plays, a
     /// step on, and a new frame made of it.
     fn run_motion(&mut self, dt: f32) {
+        // Hidden while Now Playing moves with a record in its sleeve, and
+        // until the frames drawn since come; then shown again.
+        if self.veil_until.is_some_and(|f| self.motion_frame >= f) && self.stage_move.is_none() {
+            self.veil_until = None;
+        }
+        let veil = if self.veil_until.is_some() { 0.0 } else { 1.0 };
+        if self.motion_veil != veil {
+            let step = dt / if veil > self.motion_veil { 0.3 } else { 0.08 };
+            self.motion_veil = if veil > self.motion_veil { (self.motion_veil + step).min(1.0) } else { (self.motion_veil - step).max(0.0) };
+            self.dirty = true;
+        }
         let playing = self.controlled().is_some_and(|z| z.transport.is_playing);
         let song = self.controlled().and_then(|z| {
             let length = model::parse_time(&z.transport.track_duration).filter(|d| *d > 0.0)?;
@@ -730,9 +1127,11 @@ impl App {
             Screen::List(l) => (true, false, if l.entries.len() > 1 { l.drum.focus() as f32 / (l.entries.len() - 1) as f32 } else { 0.0 }),
             Screen::Entry(_) => (false, true, 0.0),
             Screen::Now => (false, false, 0.0),
-            Screen::Clock | Screen::Slider(_) | Screen::Game => (false, true, 0.0),
+            Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => (false, true, 0.0),
         };
-        let art = matches!(self.top(), Screen::Now).then(|| crate::view::now_cover());
+        // While a record is in its sleeve for the move, its cover is
+        // already where it is going; it comes out once the cover is there.
+        let art = if self.veil_until.is_some() && self.motion.as_ref().is_some_and(|e| e.sleeves()) { self.now_cover_goal() } else { self.now_cover_place() };
         let want = motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song };
         // Less time for the picture while the list glides, so its frames come on time.
         let budget = if self.gliding() { MOTION_BUDGET_GLIDING_MS } else { MOTION_BUDGET_MS };
@@ -851,7 +1250,7 @@ impl App {
         let fits = |s: &str| s.chars().count() <= LYRICS_ROW;
         if !self.settings.lyrics_agreed {
             // The notice is the page's paragraph (`prose`); these are its answers.
-            return vec![Entry::new(t(Key::Yes), Action::LyricsAgree), Entry::new(t(Key::No), Action::Cancel)];
+            return vec![Entry::new(t(Key::LyricsAgree), Action::LyricsAgree), Entry::new(t(Key::Cancel), Action::Cancel)];
         }
         let Some(song) = self.lyrics_song() else { return vec![note(Key::LyricsNone)] };
         let answer = match &self.lyrics {
@@ -900,6 +1299,22 @@ impl App {
         }
         match &list.kind {
             Kind::Info => return self.info_prose(),
+            Kind::SceneEdit => return self.scene_side(),
+            // Nothing to choose: CR300 says so.
+            Kind::SceneMusic(_) if !list.loading && list.entries.is_empty() => return self.t(Key::SceneNoMusic).to_owned(),
+            // No scenes yet: CR300's notice, over the row that adds one.
+            Kind::Scenes if !list.loading && list.entries.len() == 1 => return format!("{}\n{}", self.t(Key::ScenesNone), self.t(Key::ScenesNoneBody)),
+            // Under the page's name, the group it is the volume of.
+            Kind::Mixer => return self.controlled().map(|z| self.group_name(z)).unwrap_or_default(),
+            Kind::Account => {
+                let signed = match &self.account {
+                    Some((true, email)) if self.account_token.is_none() => strings::fill(self.t(Key::SignedInAs), &[("email", email)]),
+                    _ => String::new(),
+                };
+                // Who is signed in, or what went wrong, comes first: the
+                // column is too short for all of it after the explanation.
+                return [&signed, &self.account_error, self.t(Key::AccountBlurb), self.t(Key::AccountOptional)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+            }
             Kind::RoomEq(uuid) if self.zone(uuid).is_some_and(|z| z.fixed_output) => return self.t(Key::EqFixed).to_owned(),
             Kind::RoomPair(uuid) => return self.t(if self.pair_candidates(uuid).is_empty() { Key::NoPairCandidates } else { Key::PairWith }).to_owned(),
             Kind::RoomPairAsk(left, right) => {
@@ -907,12 +1322,13 @@ impl App {
                 return strings::fill(self.t(Key::PairBody), &[("left", &name(left)), ("right", &name(right))]);
             }
             Kind::RoomSeparateAsk(uuid) => return strings::fill(self.t(Key::SeparateBody), &[("room", &self.zone(uuid).map(|z| z.name.clone()).unwrap_or_default())]),
-            Kind::RoomResetAsk(_) => return self.t(Key::ResetAsk).to_owned(),
+            Kind::RoomResetAsk(uuid) => return format!("{} - {}", self.t(Key::MusicEq), self.zone(uuid).map(|z| z.name.as_str()).unwrap_or("")),
             Kind::ServiceMenu(..) => return self.t(Key::SelectFollowing).to_owned(),
             Kind::SaveQueueHow => return self.t(Key::QueueChooseName).to_owned(),
             Kind::SaveQueueAsk(_, title) => return strings::fill(self.t(Key::QueueSaveOverAsk), &[("name", title)]),
             Kind::SearchAll(_) if self.all_tokens.is_empty() && self.all_found.iter().all(|(.., items)| items.is_empty()) => return self.t(Key::SearchAllNone).to_owned(),
             Kind::PowerAsk(true) => return self.t(Key::RestartText).to_owned(),
+            Kind::PowerAsk(false) => return TURN_OFF_WORDS.to_owned(),
             Kind::Doom | Kind::DoomLeave => return self.doom_prose(&list.kind),
             Kind::LocalRefused(detail) => return detail.clone(),
             Kind::About => return self.about_prose(),
@@ -925,6 +1341,7 @@ impl App {
             Kind::ShareHow(_) => return self.t(Key::AddShareHow).to_owned(),
             Kind::ShareAdded(_) => return self.t(Key::ShareAdded).to_owned(),
             Kind::ScanAsk(_) => return self.t(Key::ScanAsk).to_owned(),
+            Kind::ForgetNetworkAsk(name) => return strings::fill(FORGET_ASK_WORDS, &[("name", name)]),
             Kind::ShareRemoveAsk(household, id) => {
                 let share = self.library.get(household).and_then(|l| l.get("shares")).and_then(|v| v.as_array()).and_then(|ss| ss.iter().find(|s| s.get("id").and_then(|x| x.as_str()) == Some(id.as_str()))).cloned().unwrap_or_default();
                 let path = share.get("path").and_then(|v| v.as_str()).filter(|p| !p.is_empty()).or(share.get("title").and_then(|v| v.as_str())).unwrap_or("").to_owned();
@@ -938,6 +1355,13 @@ impl App {
                 return strings::fill(self.t(key), &[("service", &name)]);
             }
             Kind::ServiceLink(..) => return self.link_prose(),
+            Kind::ServiceRemoving => {
+                return match &self.removal {
+                    None => self.t(Key::ServiceRemoving).to_owned(),
+                    Some(Ok(())) => self.t(Key::ServiceRemoved).to_owned(),
+                    Some(Err(why)) => why.clone(),
+                };
+            }
             Kind::SpeakerUpdateAsk(household, player) => {
                 let update = self.speaker_updates.get(household).cloned().unwrap_or_default();
                 let targets: Vec<serde_json::Value> = update.get("targets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -954,6 +1378,9 @@ impl App {
             Kind::AlarmUseMusic => return self.t(Key::UseMusic).to_owned(),
             Kind::AlarmDelete => return self.t(Key::AlarmDeleteAsk).to_owned(),
             Kind::AlarmLeave => return self.t(Key::AlarmSaveAsk).to_owned(),
+            Kind::Sleep => return self.t(Key::SleepHint).to_owned(),
+            Kind::LockPage => return self.t(Key::LockText).to_owned(),
+            Kind::LineIn if list.entries.is_empty() => return self.t(Key::LineInNone).to_owned(),
             _ => {}
         }
         if list.kind == Kind::ConfirmClear {
@@ -976,10 +1403,9 @@ impl App {
         if let Some(Screen::List(list)) = self.stack.last_mut() {
             if list.kind == Kind::Lyrics && list.drum.focus() != at {
                 if now {
-                    list.drum.jump(at);
+                    list.jump(at);
                 } else {
-                    let len = list.entries.len();
-                    list.drum.glide(at, len);
+                    list.glide(at);
                 }
                 self.dirty = true;
             }
@@ -989,9 +1415,17 @@ impl App {
     /// Tell the app the time: seconds since 1970, UTC.
     pub fn set_clock(&mut self, now_utc: i64) {
         // A new second moves the clock's ring, and the sleep timer's count.
-        let counting = matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if l.kind == Kind::AlarmsTimers && self.sleep_left.is_some());
+        let counting = matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::AlarmsTimers(_)) && (self.sleep_left.is_some() || !self.sleep_all.is_empty()));
+        // A scene's time left counts down on its page.
+        let scene_clock = matches!(self.top(), Screen::List(l) if l.kind == Kind::Scenes)
+            && self.scenes.get("active").and_then(|a| a.as_object()).is_some_and(|a| a.values().any(|v| v.get("ends").is_some_and(|e| !e.is_null())));
+        if now_utc != self.now_utc && scene_clock {
+            self.now_utc = now_utc;
+            return self.redo_scene_list();
+        }
         if now_utc != self.now_utc && counting {
             self.dirty = true;
+            self.ring_age = 0.0;
             if !matches!(self.top(), Screen::Clock) {
                 self.now_utc = now_utc;
                 return self.refresh(|_| false);
@@ -1002,6 +1436,350 @@ impl App {
 
     /// What is left on the room's sleep timer, counted down from the last
     /// reading.
+    /// What plays after this song, for Now Playing: the queue's next song,
+    /// or what a Connect session says comes next.
+    pub(crate) fn next_up(&self) -> Option<String> {
+        let zone = self.controlled()?;
+        let t = &zone.transport;
+        if !t.on_queue() || t.is_external_session || t.track_number == 0 || t.track_number >= t.queue_length {
+            return None;
+        }
+        let (room, place, words) = self.next_song.as_ref()?;
+        (*room == zone.uuid && *place == t.track_number + 1 && !words.is_empty()).then(|| words.clone())
+    }
+
+    /// A long list in letter order, other than an album's or a playlist's
+    /// own songs: one a fast spin goes through by letters.
+    fn lettered(list: &ListScreen) -> bool {
+        let kind_ok = matches!(&list.kind, Kind::Browse(id) if !id.starts_with("SQ:") && id != "FV:2" && !id.starts_with("R:"))
+            || matches!(&list.kind, Kind::Service { item, .. } if item != "root");
+        let collection = list.subject.as_deref().is_some_and(|i| matches!(if i.kind.is_empty() { i.item_type.as_str() } else { i.kind.as_str() }, "album" | "playlist"));
+        kind_ok && !collection && list.total.max(list.entries.len()) > crate::letters::LONG_LIST
+    }
+
+    /// Ask where each letter starts in a long list just read.
+    fn ask_letters(&mut self, at: usize) {
+        let Some(Screen::List(list)) = self.stack.get(at) else { return };
+        if !Self::lettered(list) {
+            return;
+        }
+        let zone = encode(&self.browse_room());
+        let path = match &list.kind {
+            Kind::Browse(id) if id.starts_with("A:") && id.len() > 2 => format!("/api/browse/letters?object_id={}&zone={zone}", encode(id)),
+            Kind::Service { sid, item } => {
+                let account = self.service_account.get(sid).map(|a| format!("&account={}", encode(a))).unwrap_or_default();
+                format!("/api/services/{sid}/letters?item={}&zone={zone}{account}", encode(item))
+            }
+            _ => return,
+        };
+        let token = self.next_id;
+        self.next_id += 1;
+        self.letter_tokens.insert(token, list.id);
+        self.requests.push(Request::Get { token, path });
+    }
+
+    /// A detent `way` on a list: true if it went to the letters.
+    fn spin_letters(&mut self, way: i32) -> bool {
+        let Some(Screen::List(list)) = self.stack.last() else { return false };
+        if self.spin.is_none() && (self.notches.len() < FAST_NOTCHES || !Self::lettered(list)) {
+            return false;
+        }
+        let starts = list.letter_starts();
+        if starts.is_empty() {
+            return false;
+        }
+        let letter = match self.spin {
+            Some((letter, ..)) => crate::letters::step(&starts, letter, way),
+            None => {
+                let title = list.focused().map(|e| e.title.clone()).unwrap_or_default();
+                match crate::letters::start_letter(&starts, &title) {
+                    Some(l) => l,
+                    None => return false,
+                }
+            }
+        };
+        let age = match self.spin {
+            Some((was, age, _)) if was == letter => age,
+            _ => 0.0,
+        };
+        self.spin = Some((letter, age, 0.0));
+        self.dirty = true;
+        true
+    }
+
+    /// Go to where a letter starts: at once if it has been read, else to
+    /// its place, the rows before it held empty until read.
+    fn go_to_letter(&mut self, letter: char) {
+        let Some(Screen::List(list)) = self.stack.last_mut() else { return };
+        let Some(target) = crate::letters::place_of(&list.letter_starts(), letter) else { return };
+        if target >= list.entries.len() || list.entries[target].hole {
+            let total = list.total.max(target + 1);
+            while list.entries.len() < total {
+                list.entries.push(Entry::hole());
+            }
+            list.next = None;
+            list.jump(target);
+            if !list.fetching {
+                let Some(Screen::List(mut list)) = self.stack.pop() else { return };
+                self.fetch(&mut list, target);
+                self.stack.push(Screen::List(list));
+            }
+        } else {
+            list.jump(target);
+        }
+        self.dirty = true;
+    }
+
+    /// The logo of the service `zone` plays from, as a backend path: its
+    /// own system's first, any system's if that has none.
+    pub(crate) fn service_logo(&self, zone: &Zone) -> Option<String> {
+        let sid = zone.transport.service_id?;
+        let home = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == zone.uuid)).map(|h| h.id.as_str()).unwrap_or("");
+        let all = self.services.as_array()?;
+        let icons = |h: &serde_json::Value| -> Vec<String> {
+            ["in_use", "available"]
+                .iter()
+                .filter_map(|k| h.get(*k).and_then(|v| v.as_array()))
+                .flatten()
+                .filter(|s| s.get("id").and_then(|v| v.as_i64()) == Some(sid))
+                .filter_map(|s| s.get("icon").and_then(|v| v.as_str()).filter(|i| !i.is_empty()).map(str::to_owned))
+                .collect()
+        };
+        let own = all.iter().find(|h| h.get("household").and_then(|v| v.as_str()) == Some(home)).and_then(|h| icons(h).into_iter().next());
+        own.or_else(|| all.iter().flat_map(icons).next()).map(|icon| art_path(&icon, LOGO_ART))
+    }
+
+    /// Now Playing is in front, or its menu with the song beside it.
+    fn shows_now(&self) -> bool {
+        matches!(self.top(), Screen::Now) || matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu)
+    }
+
+    /// A rating button's icon to draw: the service's picture trimmed to its
+    /// glyph (which sits small in the middle of a larger picture), once the
+    /// picture has come.
+    pub(crate) fn rating_icon(&self, button: &Rating) -> Option<ImageId> {
+        let id = Self::art_id(&art_path(&button.icon, RATING_ART)) ^ GLYPH_OF;
+        self.images.contains(id).then_some(id)
+    }
+
+    /// Make the trimmed icons of the rating buttons whose pictures came.
+    fn trim_rating_icons(&mut self) {
+        let ids: Vec<ImageId> = self.rating_buttons().iter().chain(self.ratings.iter().flat_map(|r| r.buttons.iter())).flat_map(|b| [b.icon.as_str(), b.toggled.as_str()]).filter(|i| !i.is_empty()).map(|i| Self::art_id(&art_path(i, RATING_ART))).collect();
+        for id in ids {
+            if self.images.contains(id ^ GLYPH_OF) {
+                continue;
+            }
+            let Some(image) = self.images.get(id) else { continue };
+            if let Some(glyph) = trim_to_glyph(image) {
+                self.images.insert(id ^ GLYPH_OF, glyph);
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// The key the rating buttons of what a room plays are kept under.
+    fn ratings_key(zone: &Zone) -> String {
+        format!("{}|{}", zone.uuid, zone.transport.track_uri)
+    }
+
+    /// The rating buttons of what the room in hand plays (two at most, as
+    /// CR300 shows them), once read for this song.
+    pub(crate) fn rating_buttons(&self) -> &[Rating] {
+        let Some(zone) = self.controlled() else { return &[] };
+        match &self.ratings {
+            Some(r) if r.key == Self::ratings_key(zone) && zone.transport.service_id == Some(r.sid) => &r.buttons[..r.buttons.len().min(2)],
+            _ => &[],
+        }
+    }
+
+    /// Read what the service says of the song that plays, for its rating
+    /// buttons, while Now Playing shows: once a song, then every ten
+    /// seconds while it plays, as a button may have been pressed elsewhere.
+    fn want_ratings(&mut self) {
+        if !self.shows_now() || self.ratings_token.is_some() || self.is_local() || !self.have_state {
+            return;
+        }
+        let Some(zone) = self.controlled() else { return };
+        let t = &zone.transport;
+        let Some(sid) = t.service_id.filter(|_| !t.track_uri.is_empty()) else { return };
+        let key = Self::ratings_key(zone);
+        let fresh = self.ratings.as_ref().is_some_and(|r| r.key == key && (r.age < RATINGS_EVERY || !t.is_playing));
+        if fresh {
+            return;
+        }
+        let uuid = zone.uuid.clone();
+        let token = self.next_id;
+        self.next_id += 1;
+        self.ratings_token = Some((token, key, sid));
+        self.requests.push(Request::Get { token, path: format!("/api/zones/{}/item-metadata", encode(&uuid)) });
+    }
+
+    /// Press rating button `n`: the service is told, its icon turns at
+    /// once, and its message is shown.
+    fn rate(&mut self, n: usize) {
+        let Some(zone) = self.controlled() else { return };
+        let uuid = zone.uuid.clone();
+        let derived = Self::item_of_uri(&zone.transport.track_uri);
+        let Some(r) = self.ratings.as_mut() else { return };
+        let Some(button) = r.buttons.get_mut(n) else { return };
+        if button.inert {
+            return;
+        }
+        let item = if r.item.is_empty() { derived } else { r.item.clone() };
+        if item.is_empty() {
+            return;
+        }
+        let body = serde_json::json!({ "zone": uuid, "item_id": item, "rating": button.id }).to_string();
+        let path = format!("/api/services/{}/rate", r.sid);
+        if !button.toggled.is_empty() {
+            std::mem::swap(&mut button.icon, &mut button.toggled);
+        }
+        let message = button.message.clone();
+        // Read again shortly, for how the service now has it.
+        r.age = RATINGS_EVERY - 2.0;
+        self.post(path, body);
+        if !message.is_empty() {
+            self.show_toast(message);
+        }
+        self.want_art();
+        self.refresh(|_| false);
+    }
+
+    /// The service's item in a track's URI (`x-sonos-http:ITEM.ext?...`),
+    /// for a service that does not say it otherwise.
+    fn item_of_uri(uri: &str) -> String {
+        let Some(rest) = uri.strip_prefix("x-sonos-http:") else { return String::new() };
+        let head = rest.split('?').next().unwrap_or("");
+        let head = match head.rsplit_once('.') {
+            Some((stem, ext)) if !ext.is_empty() && ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric()) => stem,
+            _ => head,
+        };
+        crate::info::percent_decode(head).unwrap_or_default()
+    }
+
+    /// Take a new picture of the household.
+    fn apply_snapshot(&mut self, state: Box<State>) {
+        let first = !self.have_state;
+        self.state = *state;
+        self.place_local();
+        self.have_state = true;
+        self.settle_room();
+        self.sync_position();
+        self.watch_alarms();
+        // Systems that came in after Online Updates opened are asked
+        // what their speakers have waiting.
+        if self.stack.iter().any(|s| matches!(s, Screen::List(l) if l.kind == Kind::Updates)) {
+            self.ask_speaker_updates(true);
+        }
+        self.refresh(|_| false);
+        if first {
+            if let Screen::List(mut rooms) = std::mem::replace(&mut self.stack[0], Screen::Now) {
+                self.focus_room(&mut rooms);
+                self.stack[0] = Screen::List(rooms);
+            }
+        }
+    }
+
+    /// Take a room's new state.
+    fn apply_zone(&mut self, zone: Box<Zone>) {
+        let lead = self.controlled().map(|z| z.uuid.clone());
+        let is_lead = lead.as_deref() == Some(zone.uuid.as_str());
+        match self.state.zones.iter_mut().find(|z| z.uuid == zone.uuid) {
+            Some(slot) => *slot = *zone,
+            None => self.state.zones.push(*zone),
+        }
+        if is_lead {
+            self.sync_position();
+        }
+        self.watch_alarms();
+        self.refresh(|_| false);
+    }
+
+    /// Ask the queue for the song after this one, while Now Playing shows.
+    fn want_next_song(&mut self) {
+        if !self.shows_now() || self.next_token.is_some() || self.is_local() {
+            return;
+        }
+        let Some(zone) = self.controlled() else { return };
+        let t = &zone.transport;
+        if !t.on_queue() || t.track_number == 0 || t.track_number >= t.queue_length {
+            return;
+        }
+        let place = t.track_number + 1;
+        // Asked already, unless the answer was empty: a wake before the
+        // network is back, or a backend still starting, is asked again.
+        if self.next_song.as_ref().is_some_and(|(r, p, words)| *r == zone.uuid && *p == place && (!words.is_empty() || self.next_retry > 0.0)) {
+            return;
+        }
+        let (room, start) = (zone.uuid.clone(), t.track_number);
+        let token = self.next_id;
+        self.next_id += 1;
+        self.next_token = Some((token, room.clone(), place));
+        self.requests.push(Request::Get { token, path: format!("/api/queue/{}?start={start}&count=1", encode(&room)) });
+    }
+
+    /// Where the music comes from, and the place in the queue (CR300's
+    /// source line).
+    pub(crate) fn source_line(&self) -> String {
+        let Some(zone) = self.controlled() else { return String::new() };
+        let t = &zone.transport;
+        let source = if !t.service_name.is_empty() {
+            t.service_name.clone()
+        } else {
+            let key = match t.source.as_str() {
+                "" => None,
+                "queue" => Some(Key::SourceQueue),
+                "grouped" => Some(Key::SourceGrouped),
+                "line_in" => Some(Key::SourceLineIn),
+                "radio" | "service_stream" | "service_radio" | "service_hls" => Some(Key::SourceRadio),
+                "service_track" => Some(Key::SourceServiceTrack),
+                "service_container" => Some(Key::SourceServiceContainer),
+                "library_track" => Some(Key::SourceLibraryTrack),
+                "http_stream" => Some(Key::SourceStream),
+                "external_session" => Some(Key::SourceExternal),
+                "tv" => Some(Key::SourceTv),
+                "playlist" => Some(Key::SourcePlaylist),
+                "idle" => Some(Key::SourceIdle),
+                _ => Some(Key::SourceUnknown),
+            };
+            key.map(|k| self.t(k).to_owned()).unwrap_or_default()
+        };
+        let place = if t.source == "queue" && !t.is_external_session && t.track_number > 0 && t.queue_length > 0 { format!("{} / {}", t.track_number, t.queue_length) } else { String::new() };
+        [source, place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  \u{b7}  ")
+    }
+
+    /// The station a song comes from, where the page does not say it
+    /// already (CR300's stationOf).
+    pub(crate) fn station_line(&self) -> Option<String> {
+        let t = &self.controlled()?.transport;
+        let by_uri = ["x-sonosapi-radio:", "x-sonosapi-stream:", "x-sonosapi-hls:", "x-rincon-mp3radio:", "aac:", "hls-radio:"].iter().any(|p| t.media_uri.starts_with(p));
+        let station = matches!(t.source.as_str(), "radio" | "service_radio" | "service_stream" | "service_hls") || by_uri;
+        let name = t.container_title.trim();
+        if !station || name.is_empty() {
+            return None;
+        }
+        let said = [t.title.as_str(), t.artist.as_str(), t.album.as_str(), t.stream_content.as_str(), t.service_name.as_str(), t.container_title.as_str()];
+        // The third line already shows the container when there is no album.
+        let shown_third = t.album.is_empty();
+        let repeated = said[..5].iter().any(|w| w.trim().eq_ignore_ascii_case(name)) || shown_third;
+        (!repeated).then(|| name.to_owned())
+    }
+
+    pub(crate) fn sleep_running(&self) -> bool {
+        self.sleep_seconds().is_some()
+    }
+
+    /// The volume shown is a group's: OK then opens every room's.
+    pub(crate) fn volume_of_group(&self) -> bool {
+        !self.doom_running() && self.controlled().is_some_and(|z| z.group_members.len() > 1)
+    }
+
+    /// Every room's sleep timer still running, and the seconds it has left.
+    fn sleep_all_left(&self) -> Vec<(String, i64)> {
+        let gone = self.now_utc - self.sleep_all_at;
+        self.sleep_all.iter().map(|(u, s)| (u.clone(), s - gone)).filter(|(_, s)| *s > 0).collect()
+    }
+
     fn sleep_seconds(&self) -> Option<i64> {
         let (left, at) = self.sleep_left?;
         Some(left - (self.now_utc - at)).filter(|s| *s > 0)
@@ -1026,7 +1804,9 @@ impl App {
         let weekday = (local.div_euclid(86_400) + 4).rem_euclid(7) as usize;
         let day_key = [Key::DayLong0, Key::DayLong1, Key::DayLong2, Key::DayLong3, Key::DayLong4, Key::DayLong5, Key::DayLong6][weekday];
         let (_, month, day) = zones::date_of(local);
-        let date = if self.locale() == 0 { format!("{}, {month}/{day}", self.t(day_key)) } else { format!("{}, {day}.{month}.", self.t(day_key)) };
+        let at = self.locale().min(strings::DATE_PATTERN.len() - 1);
+        let month_name = strings::MONTHS[at][(month as usize).clamp(1, 12) - 1];
+        let date = strings::fill(strings::DATE_PATTERN[at], &[("w", self.t(day_key)), ("m", month_name), ("d", &day.to_string())]);
         (time, half, date)
     }
 
@@ -1186,18 +1966,34 @@ impl App {
     /// The host's news about Wi-Fi. With no connection the networks are
     /// shown unasked; they go away again once one is joined.
     pub fn set_wifi(&mut self, wifi: Wifi) {
+        if !self.wifi_known {
+            self.wifi_known = true;
+            self.dirty = true;
+        }
         if wifi == self.wifi {
             return;
         }
+        // Until the radio has let it go, it may still say it is on the
+        // network just forgotten.
+        let wifi = match &self.forgotten {
+            Some((name, _)) if wifi.connected.as_ref() == Some(name) => Wifi { connected: None, link: None, ..wifi },
+            _ => wifi,
+        };
         let joined = self.wifi.connected.is_none() && wifi.connected.is_some();
         self.wifi = wifi;
-        let showing = self.stack.iter().any(|s| matches!(s, Screen::List(l) if l.kind == Kind::Wifi));
-        if self.wifi.needed && !showing {
-            self.wifi_shown = Some(self.stack.len());
-            let title = self.t(Key::Wifi).to_owned();
-            self.push(Kind::Wifi, title, None);
-            self.wifi_requests.push(wifi::Request::Scan);
-        } else if joined {
+        if joined {
+            if let Some((_, state)) = self.forgotten.take() {
+                self.apply_snapshot(state);
+            }
+        }
+        if self.wifi.connected.is_none() {
+            self.searching_for = 0.0;
+        }
+        // The networks are never put over what is on the screen unasked: a
+        // player carried from one access point to the next is off the
+        // network for a while and finds it again by itself. Until speakers
+        // are found, the screen that looks for them offers the networks.
+        if joined {
             if let Some(depth) = self.wifi_shown.take() {
                 self.stack.truncate(depth.max(1));
             }
@@ -1206,6 +2002,11 @@ impl App {
             self.wifi_shown = None;
         }
         self.refresh(|_| false);
+        self.say_wifi_loading();
+    }
+
+    /// "Loading..." on the networks' page while it waits for the first.
+    fn say_wifi_loading(&mut self) {
         let scanning = self.wifi.scanning;
         let loading = self.t(Key::Loading).to_owned();
         for screen in &mut self.stack {
@@ -1217,12 +2018,64 @@ impl App {
         }
     }
 
+    /// True until speakers have been found: the app shows only its logo,
+    /// what it is doing, and the networks when there is none to join.
+    pub(crate) fn connecting(&self) -> bool {
+        !self.have_state || !self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID)
+    }
+
+    /// The screen that finds the speakers is in front: nothing but Home's
+    /// page is open.
+    pub(crate) fn connecting_shown(&self) -> bool {
+        self.connecting() && self.stack.len() == 1
+    }
+
+    /// What that screen says: a line, and the line under it that offers
+    /// OK, if any.
+    pub(crate) fn connecting_words(&self) -> (&str, Option<&'static str>) {
+        if self.wifi_known && self.wifi.connected.is_none() {
+            if self.wifi.needed || self.forgotten.is_some() {
+                return (NO_NETWORK_WORDS, Some(CHOOSE_NETWORK_WORDS));
+            }
+            return (self.t(Key::Connecting), None);
+        }
+        let offer = (self.wifi_known && self.searching_for >= SEARCH_HINT_AFTER).then_some(OTHER_NETWORK_WORDS);
+        (if self.wifi_known { CONNECTED_SEARCHING_WORDS } else { SEARCHING_WORDS }, offer)
+    }
+
+    /// The keys while that screen is in front: OK opens the networks once
+    /// they are offered; nothing else does anything.
+    fn connecting_input(&mut self, input: Input) {
+        if input == Input::Select && self.connecting_words().1.is_some() {
+            self.wifi_shown = Some(self.stack.len());
+            self.open_wifi();
+        }
+    }
+
+    /// A network asked for while the speakers are still being looked
+    /// for: back to that screen, which says how the joining goes.
+    fn join(&mut self, name: String, password: Option<String>) {
+        self.wifi_requests.push(wifi::Request::Join { name, password });
+        if self.connecting() {
+            self.stack.truncate(1);
+            self.wifi_shown = None;
+            self.searching_for = 0.0;
+        }
+    }
+
     /// Show the networks now.
     pub fn open_wifi(&mut self) {
         if !self.wants_networks() {
             let title = self.t(Key::Wifi).to_owned();
             self.push(Kind::Wifi, title, None);
             self.wifi_requests.push(wifi::Request::Scan);
+            let loading = self.t(Key::Loading).to_owned();
+            let scanning = self.wifi.scanning || self.wifi.networks.is_empty();
+            if let Some(Screen::List(list)) = self.stack.last_mut() {
+                if list.entries.is_empty() && scanning {
+                    list.message = loading;
+                }
+            }
             self.dirty = true;
         }
     }
@@ -1265,14 +2118,26 @@ impl App {
             // A version not offered before is offered once, over whatever
             // is on the screen (tick_offer).
             if let Update::Available(version) = &update {
-                if *version != self.offered {
+                if *version != self.offered && !self.installs_itself {
                     self.offered = version.clone();
                     self.offer_waiting = true;
                 }
             }
             self.update = update;
+            // The offer goes once there is nothing left to offer or to
+            // follow.
+            if !matches!(self.update, Update::Available(_) | Update::Working(_) | Update::Failed(_)) && matches!(self.top(), Screen::List(l) if l.kind == Kind::UpdateOffer) {
+                self.pop();
+            }
             self.refresh(|_| false);
         }
+    }
+
+    /// Say whether the player installs every version it finds by itself,
+    /// as one following a computer does: then none is offered on the
+    /// screen.
+    pub fn set_installs_itself(&mut self, on: bool) {
+        self.installs_itself = on;
     }
 
     /// Put the offer of a new version on the screen once nothing would be
@@ -1284,7 +2149,7 @@ impl App {
             return false;
         }
         match self.top() {
-            Screen::Game | Screen::Entry(_) | Screen::Slider(_) => return false,
+            Screen::Game | Screen::Entry(_) | Screen::Slider(_) | Screen::Picker(_) => return false,
             Screen::List(l) if matches!(l.kind, Kind::Updates | Kind::UpdateOffer) => {
                 self.offer_waiting = false;
                 return false;
@@ -1302,6 +2167,13 @@ impl App {
             self.dirty = true;
         }
         self.fps = fps;
+    }
+
+    pub fn set_charging(&mut self, on: bool) {
+        if on != self.charging {
+            self.charging = on;
+            self.dirty = true;
+        }
     }
 
     pub fn set_battery(&mut self, level: Option<f32>) {
@@ -1350,23 +2222,56 @@ impl App {
         self.coordinator_of(&self.room)
     }
 
+    /// What a group is called: every room in it by name, its leader first
+    /// and the rest in the order of their names (CR300's groupTitle).
     pub(crate) fn group_name(&self, coordinator: &Zone) -> String {
-        let others = coordinator.group_members.len().saturating_sub(1);
-        if others == 0 {
-            coordinator.name.clone()
-        } else {
-            strings::fill(self.t(Key::RoomAndCount), &[("room", &coordinator.name), ("count", &others.to_string())])
-        }
+        let mut rest: Vec<String> = coordinator.group_members.iter().filter(|m| **m != coordinator.uuid).filter_map(|m| self.zone(m)).map(|z| z.name.clone()).collect();
+        rest.sort_by_key(|n| n.to_lowercase());
+        std::iter::once(coordinator.name.clone()).chain(rest).collect::<Vec<_>>().join(" + ")
     }
 
     /// One line saying what a room is playing.
+    /// A soundbar on its TV input: the input's name, and the line about its
+    /// signal (none, or the format's name, or what the speaker says), as
+    /// Sonora's themes show them.
+    pub(crate) fn tv_lines(&self, t: &Transport) -> (String, String) {
+        if t.source != "tv" {
+            return (String::new(), String::new());
+        }
+        let signal = if t.tv_signal == Some(false) {
+            self.t(Key::NoSignal).to_owned()
+        } else {
+            match t.tv_format_code.and_then(tv_format) {
+                Some(key) => self.t(key).to_owned(),
+                None => t.tv_signal_text.clone(),
+            }
+        };
+        (t.tv_input.clone(), signal)
+    }
+
+    /// Now Playing's three lines: what plays, who by, what from. A
+    /// soundbar on TV has TV, its input and its signal instead.
+    pub(crate) fn now_lines(&self, t: &Transport) -> [String; 3] {
+        if t.source == "tv" {
+            let (input, signal) = self.tv_lines(t);
+            return [self.t(Key::SourceTv).to_owned(), input, signal];
+        }
+        let heading = if model::words(&t.title).is_empty() { self.summary(t) } else { t.title.clone() };
+        let second = if t.artist.is_empty() { t.stream_content.as_str() } else { t.artist.as_str() };
+        let third = if t.album.is_empty() { t.container_title.as_str() } else { t.album.as_str() };
+        [heading, model::words(second).to_owned(), model::words(third).to_owned()]
+    }
+
     pub(crate) fn summary(&self, t: &Transport) -> String {
         if !t.title.is_empty() {
             return if t.artist.is_empty() { t.title.clone() } else { format!("{} \u{b7} {}", t.title, t.artist) };
         }
         match t.source.as_str() {
             "line_in" => self.t(Key::SourceLineIn).into(),
-            "tv" => self.t(Key::SourceTv).into(),
+            "tv" => {
+                let (input, signal) = self.tv_lines(t);
+                [self.t(Key::SourceTv).to_owned(), input, signal].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+            }
             "external_session" => self.t(Key::SourceExternal).into(),
             "radio" | "service_stream" | "service_radio" | "service_hls" | "http_stream" => {
                 [&t.stream_content, &t.container_title].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_else(|| self.t(Key::SourceRadio).into())
@@ -1414,7 +2319,7 @@ impl App {
     fn focus_room(&self, list: &mut ListScreen) {
         let Some(lead) = self.controlled().map(|z| z.uuid.clone()) else { return };
         if let Some(i) = list.entries.iter().position(|e| e.action == Action::Room(lead.clone())) {
-            list.drum.jump(i);
+            list.jump(i);
         }
     }
 
@@ -1426,89 +2331,163 @@ impl App {
     fn static_entries(&self, list: &ListScreen) -> Vec<Entry> {
         let t = |key| self.t(key);
         match &list.kind {
-            Kind::Rooms => self
-                .home_groups()
-                .0
-                .into_iter()
-                .filter_map(|g| self.zone(&g.coordinator))
-                .map(|lead| {
-                    let mark = match lead.transport.state.as_str() {
-                        "PLAYING" | "TRANSITIONING" => Mark::Playing,
-                        "PAUSED_PLAYBACK" => Mark::Paused,
-                        _ => Mark::None,
+            Kind::Rooms => {
+                let (groups, split) = self.home_groups();
+                let mut rows = Vec::new();
+                let mut last_gen = String::new();
+                for g in &groups {
+                    let Some(lead) = self.zone(&g.coordinator) else { continue };
+                    // Two rings: a small word over the first room of each
+                    // system says which it is.
+                    if split && lead.uuid != LOCAL_UUID {
+                        let generation = if self.generation_of(&lead.uuid) == "S2" { "S2" } else { "S1" };
+                        if generation != last_gen {
+                            rows.push(Entry::head(generation));
+                            last_gen = generation.to_owned();
+                        }
+                    }
+                    let tr = &lead.transport;
+                    let mark = if tr.is_playing {
+                        Mark::Playing
+                    } else if model::has_music(tr) && tr.source != "tv" {
+                        Mark::Paused
+                    } else {
+                        Mark::None
                     };
-                    Entry::new(self.group_name(lead), Action::Room(lead.uuid.clone())).detail(self.summary(&lead.transport)).mark(mark)
-                })
-                // The player's own settings belong to no room: they come
-                // last, after every room.
-                .chain([Entry::opens(t(Key::Settings), Kind::Settings)])
-                .collect(),
+                    let count = g.members.len().max(1);
+                    let detail = if model::has_music(tr) { self.summary(tr) } else { t(Key::NoMusic).to_owned() };
+                    let row = Entry::new(self.group_name(lead), Action::Room(lead.uuid.clone())).detail(detail).mark(mark);
+                    rows.push(if count > 1 { row.value(count.to_string()) } else { row });
+                }
+                // A hairline parts the rooms from the things of the whole
+                // house: the scenes, once there are any, and the player's
+                // own settings.
+                if !rows.is_empty() {
+                    rows.push(Entry::head(""));
+                }
+                if self.scenes.get("scenes").and_then(|v| v.as_array()).is_some_and(|s| !s.is_empty()) {
+                    rows.push(Entry::opens(t(Key::Scenes), Kind::Scenes).lead("Sparkle"));
+                }
+                // The ring marks Settings with CR300's gear; its row does too.
+                rows.push(Entry::opens(t(Key::Settings), Kind::Settings).lead("Gear"));
+                rows
+            }
             Kind::NowMenu => {
                 let Some(zone) = self.controlled() else { return Vec::new() };
                 let tr = &zone.transport;
-                let repeat = match tr.repeat() {
-                    0 => t(Key::Off).to_owned(),
-                    1 => t(Key::On).to_owned(),
-                    _ => format!("{} 1", t(Key::On)),
-                };
-                let muted = self.volume().is_some_and(|v| v.1);
-                let mut rows = vec![Entry::opens(t(Key::Queue), Kind::Queue), Entry::opens(t(Key::Music), Kind::Music)];
-                // The player itself is never grouped and has no settings of a room.
-                if !self.is_local() {
-                    rows.push(Entry::opens(t(Key::GroupRooms), Kind::Grouping));
-                }
-                // The settings of the room in hand, or of the rooms of its group.
-                let members = self.controlled().map(|z| z.group_members.len()).unwrap_or(0);
-                match self.controlled() {
-                    _ if self.is_local() => {}
-                    Some(z) if members <= 1 => rows.push(Entry::opens(t(Key::RoomSettings), Kind::RoomSetup(z.uuid.clone()))),
-                    Some(_) => rows.push(Entry::opens(t(Key::RoomSettings), Kind::RoomList(true))),
-                    None => {}
-                }
-                // The player's own track is not a speaker's, which Info asks about.
-                if tr.loaded() && !tr.fixed() && !self.is_local() {
-                    rows.push(Entry::opens(t(Key::InfoOptions), Kind::Info).with(Action::OpenInfo(None)));
-                }
-                if tr.can_shuffle {
-                    rows.push(Entry::new(t(Key::Shuffle), Action::Shuffle).value(self.on_off(tr.shuffle())));
-                }
-                if tr.can_repeat {
-                    rows.push(Entry::new(t(Key::Repeat), Action::Repeat).value(repeat));
-                }
-                if tr.can_crossfade {
-                    rows.push(Entry::new(t(Key::Crossfade), Action::Crossfade).value(self.on_off(tr.crossfade)));
-                }
-                rows.push(Entry::new(t(if muted { Key::Unmute } else { Key::Mute }), Action::Mute));
-                rows.push(Entry::new(t(Key::PauseAll), Action::PauseAll));
-                rows.push(Entry::opens(t(Key::AlarmsTimers), Kind::AlarmsTimers));
-                if lyrics::song_of(tr).is_some() {
-                    rows.insert(1, Entry::opens(t(Key::Lyrics), Kind::Lyrics));
-                }
+                let local = self.is_local();
+                let loaded = tr.loaded();
+                let mut rows = Vec::new();
                 // While an alarm sounds, a row to stop it comes first: the room
                 // in hand's alarm, or one sounding in another room.
-                if let Some(ringing) = self.ringing() {
-                    rows.insert(0, Entry::new(t(Key::StopAlarm), Action::StopAlarm(ringing.uuid.clone())));
+                let ringing = self.ringing().map(|z| z.uuid.clone());
+                if let Some(uuid) = &ringing {
+                    rows.push(Entry::new(t(Key::StopAlarm), Action::StopAlarm(uuid.clone())).lead("Alarm"));
+                }
+                // Now Playing itself, while there is something to show there,
+                // then the Music menu for this room.
+                rows.push(Entry { dim: !loaded || ringing.is_some(), ..Entry::new(t(Key::NowPlaying), Action::ToNow).lead("NowPlaying") });
+                rows.push(Entry::opens(t(Key::Music), Kind::Music).lead("Note"));
+                // The place in the song, set from here with the wheel.
+                if loaded {
+                    let duration = parse_time(&tr.track_duration).filter(|d| *d > 0.0);
+                    let can_seek = duration.is_some() && tr.can_seek && tr.state != "STOPPED";
+                    rows.push(Entry { dim: !can_seek, ..Entry::new(t(Key::Seek), Action::Slide(Slide::Seek)).value("\u{2039} \u{203a}").lead("Seek") });
+                }
+                // The service's own rating buttons, pressed from here.
+                for (n, button) in self.rating_buttons().iter().enumerate() {
+                    let mut row = Entry { dim: button.inert, picture: self.rating_icon(button), ..Entry::new(button.label.clone(), Action::Rate(n)) };
+                    if row.picture.is_none() {
+                        row.art = button.icon.clone();
+                    }
+                    rows.push(row);
+                }
+                if lyrics::song_of(tr).is_some() {
+                    rows.push(Entry::opens(t(Key::Lyrics), Kind::Lyrics).lead("Lyrics"));
+                }
+                let members = zone.group_members.len().max(1);
+                // The player itself groups with no room.
+                if !local {
+                    let row = Entry::new(t(Key::GroupRooms), Action::Open(Kind::Grouping, t(Key::GroupRooms).to_owned())).lead("Rooms");
+                    rows.push(if members > 1 { row.value(members.to_string()) } else { row });
+                }
+                let (level, muted) = self.volume().unwrap_or((0, false));
+                rows.push(Entry::new(t(Key::Volume), Action::Mixer).value(level.to_string()).lead(if muted || self.controlled().is_some_and(|z| z.group_muted) { "Muted" } else { "Volume" }));
+                // The player has no Mute key: muting is a row.
+                if !local {
+                    let group = members > 1;
+                    rows.push(Entry::new(t(if muted { Key::Unmute } else { Key::Mute }), Action::Mute { uuid: zone.uuid.clone(), group, muted: !muted }).lead(if muted { "Volume" } else { "Muted" }));
+                }
+                if tr.source == "tv" {
+                    // A soundbar's two switches, read from its EQ.
+                    let eq = self.extras(&zone.uuid).and_then(|e| e.get("eq")).cloned();
+                    for (key, label, glyph) in [("NightMode", Key::NightSound, "Moon"), ("DialogLevel", Key::Speech, "Speech")] {
+                        let on = eq.as_ref().and_then(|e| e.get(key)).and_then(|v| v.as_i64());
+                        let row = Entry::new(t(label), Action::TvToggle(key)).lead(glyph);
+                        rows.push(match on {
+                            Some(v) => row.value(self.on_off(v == 1)).lit(v == 1),
+                            None => Entry { dim: true, ..row },
+                        });
+                    }
+                } else {
+                    let repeat = match tr.repeat() {
+                        0 => t(Key::AlarmOff),
+                        1 => t(Key::RepeatAll),
+                        _ => t(Key::SceneModeRepeatOne),
+                    };
+                    rows.push(Entry { dim: !tr.can_shuffle, ..Entry::new(t(Key::Shuffle), Action::Shuffle).value(self.on_off(tr.shuffle())).lit(tr.shuffle()).lead("Shuffle") });
+                    rows.push(Entry { dim: !tr.can_repeat, ..Entry::new(t(Key::Repeat), Action::Repeat).value(repeat).lit(tr.repeat() != 0).lead("Repeat") });
+                    rows.push(Entry { dim: !tr.can_crossfade, ..Entry::new(t(Key::Crossfade), Action::Crossfade).value(self.on_off(tr.crossfade)).lit(tr.crossfade).lead("Crossfade") });
+                }
+                let sleeping = self.sleep_seconds().map(|left| sleep_clock(left)).unwrap_or_default();
+                rows.push(Entry::opens(t(Key::AlarmsTimers), Kind::AlarmsTimers(false)).lit(!sleeping.is_empty()).value(sleeping).lead("Moon"));
+                // The player's own track is not a speaker's, which Info asks about.
+                rows.push(Entry { dim: !loaded || tr.fixed() || local, ..Entry::opens(t(Key::InfoOptions), Kind::Info).with(Action::OpenInfo(None)).lead("Info") });
+                if !local {
+                    rows.push(match zone.group_members.len() {
+                        0 | 1 => Entry::opens(t(Key::RoomSettings), Kind::RoomSetup(zone.uuid.clone())),
+                        _ => Entry::opens(t(Key::RoomSettings), Kind::RoomList(true)),
+                    }
+                    .lead("Settings"));
                 }
                 rows
             }
+            Kind::Mixer => {
+                // CR300's mixer: the group, then each room, each with its
+                // mute glyph and its bar.
+                let Some(zone) = self.controlled() else { return Vec::new() };
+                let glyph = |level: i32, muted: bool| if muted { "Muted" } else if level < 40 { "VolumeLow" } else { "Volume" };
+                let row = |title: String, uuid: &str, group: bool, level: i32, muted: bool| {
+                    let held = self.mixer_held.as_ref().is_some_and(|(u, g)| u == uuid && *g == group);
+                    Entry { bar: Some(level as f32 / 100.0), held, ..Entry::new(title, Action::HoldVolume(uuid.to_owned(), group)).value(level.to_string()).lead(glyph(level, muted)) }
+                };
+                let mut rows = Vec::new();
+                if zone.group_members.len() > 1 {
+                    rows.push(row(t(Key::Group).to_owned(), &zone.uuid, true, zone.group_volume, zone.group_muted));
+                }
+                for m in zone.group_members.iter().filter_map(|u| self.zone(u)) {
+                    rows.push(Entry { dim: !m.online, ..row(m.name.clone(), &m.uuid, false, m.volume, m.muted) });
+                }
+                rows
+            }
+            Kind::LockPage => vec![Entry::new(t(Key::Lock), Action::Lock)],
             Kind::QueueRow(n) => {
                 let n = *n;
                 let len = self.controlled().map(|z| z.transport.queue_length).unwrap_or(0);
-                let mut rows = vec![Entry::new(t(Key::Play), Action::Jump(n)), Entry::new(t(Key::Remove), Action::RemoveTrack(n))];
+                let podcast = list.subject.as_deref().is_some_and(|i| i.kind == "podcast");
+                let mut rows = vec![Entry::new(t(if podcast { Key::RemoveEpisode } else { Key::RemoveSong }), Action::RemoveTrack(n))];
                 // The player's own list is the backend's session: it takes
-                // removals and clearing, not moves or saving.
-                if self.is_local() {
-                    rows.push(Entry::opens(t(Key::ClearQueue), Kind::ConfirmClear));
-                    return rows;
+                // removals, not moves.
+                if !self.is_local() {
+                    rows.push(Entry { dim: n <= 1, ..Entry::new(t(Key::MoveUp), Action::MoveTrack(n, n.saturating_sub(1))) });
+                    rows.push(Entry { dim: n >= len, ..Entry::new(t(Key::MoveDown), Action::MoveTrack(n, n + 2)) });
                 }
-                if n > 1 {
-                    rows.push(Entry::new(t(Key::MoveUp), Action::MoveTrack(n, n - 1)));
+                rows.push(Entry::new(t(Key::Play), Action::Jump(n)));
+                if !self.is_local() {
+                    if let Some(item) = list.subject.clone() {
+                        rows.push(Entry::new(t(Key::InfoOptions), Action::OpenInfo(Some(item))));
+                    }
                 }
-                if n < len {
-                    rows.push(Entry::new(t(Key::MoveDown), Action::MoveTrack(n, n + 2)));
-                }
-                rows.push(Entry::new(t(Key::SaveQueue), Action::SaveQueue));
-                rows.push(Entry::opens(t(Key::ClearQueue), Kind::ConfirmClear));
                 rows
             }
             Kind::Info => self.info_entries(),
@@ -1516,17 +2495,37 @@ impl App {
                 let lead = self.controlled().map(|z| z.group_members.clone()).unwrap_or_default();
                 let mut rooms: Vec<&Zone> = self.state.zones.iter().filter(|z| z.uuid != LOCAL_UUID && (!*group || lead.contains(&z.uuid))).collect();
                 rooms.sort_by_key(|z| z.name.to_lowercase());
+                // Where the house has both S1 and S2 rooms, each says which.
+                let mut kinds: Vec<&str> = self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect();
+                kinds.dedup();
+                let several = kinds.len() > 1;
                 rooms
                     .into_iter()
-                    .map(|z| Entry { picture: crate::room_icon::id(&z.room_icon, crate::room_icon::ROW), ..Entry::opens(z.name.clone(), Kind::RoomSetup(z.uuid.clone())) })
+                    .map(|z| {
+                        let sub = if several { self.state.households.iter().find(|h| h.zone_uuids.contains(&z.uuid)).map(|h| h.generation.clone()).unwrap_or_default() } else { String::new() };
+                        Entry { picture: crate::room_icon::id(&z.room_icon, crate::room_icon::ROW), ..Entry::opens(z.name.clone(), Kind::RoomSetup(z.uuid.clone())).detail(sub) }
+                    })
                     .collect()
             }
             Kind::RoomSetup(uuid) => self.room_rows(uuid),
             Kind::RoomEq(uuid) => self.eq_rows(uuid),
+            Kind::PlayerColor(id) => {
+                let f = self.player_details.get(id).cloned().unwrap_or_default();
+                let choice = f.get("color_choice").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                let mut rows = Vec::new();
+                if choice.is_empty() {
+                    rows.push(Entry::new(t(Key::ColorUnknown), Action::PlayerColor(id.clone(), String::new())).check(true));
+                }
+                for c in f.get("colors").and_then(|v| v.as_array()).into_iter().flatten() {
+                    let (Some(key), Some(name)) = (c.get("key").and_then(|v| v.as_str()), c.get("name").and_then(|v| v.as_str())) else { continue };
+                    rows.push(Entry::new(name, Action::PlayerColor(id.clone(), key.to_owned())).check(key == choice));
+                }
+                rows
+            }
             Kind::RoomChoice(uuid, field) => self.room_choices(uuid, field),
             Kind::RoomNames(uuid) => {
                 let Some(zone) = self.zone(uuid) else { return Vec::new() };
-                let mut rows = vec![Entry::new(t(Key::EnterNew), Action::RoomType(uuid.clone(), false))];
+                let mut rows = vec![Entry::new(t(Key::EnterNew), Action::RoomType(uuid.clone(), false)).lead("Edit")];
                 for (key, label) in room_names(self.locale()) {
                     let icon = if key == "lounge" { "living" } else { key };
                     let name = (label != zone.name).then_some(label);
@@ -1551,8 +2550,8 @@ impl App {
                     .collect()
             }
             Kind::RoomPair(uuid) => self.pair_candidates(uuid).into_iter().map(|z| Entry::opens(z.name.clone(), Kind::RoomPairAsk(uuid.clone(), z.uuid.clone()))).collect(),
-            Kind::RoomPairAsk(left, right) => vec![Entry::new(t(Key::Cancel), Action::Cancel), Entry::new(t(Key::CreatePair), Action::PairRooms(left.clone(), right.clone()))],
-            Kind::RoomSeparateAsk(uuid) => vec![Entry::new(t(Key::Cancel), Action::Cancel), Entry::new(t(Key::SeparatePair), Action::SeparateRooms(uuid.clone()))],
+            Kind::RoomPairAsk(left, right) => vec![Entry::new(t(Key::CreatePair), Action::PairRooms(left.clone(), right.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
+            Kind::RoomSeparateAsk(uuid) => vec![Entry::new(t(Key::SeparatePair), Action::SeparateRooms(uuid.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::SourceSystems => self.state.households.iter().map(|h| {
                 let mut names: Vec<String> = h.zone_uuids.iter().filter_map(|u| self.zone(u)).map(|z| z.name.clone()).collect();
                 names.sort();
@@ -1570,13 +2569,13 @@ impl App {
             Kind::SearchAll(term) => {
                 let mut rows = Vec::new();
                 for (_, sid, name, items) in self.all_found.iter().filter(|(.., items)| !items.is_empty()) {
-                    let mut head = Entry::new(name.clone(), Action::None);
+                    let mut head = Entry::new(name.clone(), Action::None).bare();
                     head.dim = true;
                     rows.push(head);
                     rows.extend(items.iter().map(|item| self.item_entry(item.clone(), Some(*sid), None)));
                     let more = strings::fill(t(Key::MoreFrom), &[("service", name)]);
                     let title = strings::fill(t(Key::SearchService), &[("service", name)]);
-                    rows.push(Entry::opens(more, Kind::SearchResults { sid: Some(*sid), category: String::new(), term: term.clone() }).with(Action::Open(Kind::SearchResults { sid: Some(*sid), category: String::new(), term: term.clone() }, title)));
+                    rows.push(Entry::opens(more, Kind::SearchResults { sid: Some(*sid), category: String::new(), term: term.clone() }).with(Action::Open(Kind::SearchResults { sid: Some(*sid), category: String::new(), term: term.clone() }, title)).bare());
                 }
                 rows
             }
@@ -1586,7 +2585,9 @@ impl App {
                 .iter()
                 .map(|h| {
                     let name = if h.generation.is_empty() { h.id.clone() } else { h.generation.clone() };
-                    Entry::opens(name, Kind::SysTime(h.id.clone())).with(Action::Open(Kind::SysTime(h.id.clone()), t(Key::DateTime).to_owned()))
+                    let mut rooms: Vec<String> = h.zone_uuids.iter().filter_map(|u| self.zone(u)).map(|z| z.name.clone()).collect();
+                    rooms.sort();
+                    Entry::opens(name, Kind::SysTime(h.id.clone())).with(Action::Open(Kind::SysTime(h.id.clone()), t(Key::DateTime).to_owned())).detail(rooms.join(", "))
                 })
                 .collect(),
             Kind::SysTime(household) => self.sys_time_rows(household),
@@ -1608,44 +2609,14 @@ impl App {
                 let now = self.sys_time.get(household).and_then(|d| d.get(field)).and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 choices.iter().map(|(v, k)| Entry::new(t(*k), Action::TimePatch { household: household.clone(), body: format!("\"{field}\":\"{v}\""), back: 1 }).check(*v == now)).collect()
             }
-            Kind::SysHour(household) => {
-                let (_, _, _, hour, _) = self.sys_local(household);
-                (0..24u32).map(|h| Entry::opens(self.clock_label(&format!("{h:02}:00")).replace(":00", ""), Kind::SysMinute(household.clone(), h)).check(h == hour)).collect()
-            }
-            Kind::SysMinute(household, hour) => {
-                let (y, mo, d, _, minute) = self.sys_local(household);
-                (0..60u32).map(|m| {
-                    let body = format!("\"desired_time\":\"{y:04}-{mo:02}-{d:02} {hour:02}:{m:02}:00\"");
-                    Entry::new(self.clock_label(&format!("{hour:02}:{m:02}")), Action::TimePatch { household: household.clone(), body, back: 2 }).check(m == minute)
-                }).collect()
-            }
-            Kind::SysYear(household) => {
-                let (y, _, _, _, _) = self.sys_local(household);
-                (y - 1..=y + 5).map(|year| Entry::opens(year.to_string(), Kind::SysMonth(household.clone(), year)).check(year == y)).collect()
-            }
-            Kind::SysMonth(household, year) => {
-                let (_, mo, _, _, _) = self.sys_local(household);
-                (1..=12u32).map(|m| Entry::opens(format!("{m:02}"), Kind::SysDay(household.clone(), *year, m)).check(m == mo)).collect()
-            }
-            Kind::SysDay(household, year, month) => {
-                let (_, _, d, hour, minute) = self.sys_local(household);
-                let days = match month {
-                    2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
-                    2 => 28,
-                    4 | 6 | 9 | 11 => 30,
-                    _ => 31,
-                };
-                (1..=days).map(|day| {
-                    let body = format!("\"desired_time\":\"{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:00\"");
-                    Entry::new(format!("{day:02}"), Action::TimePatch { household: household.clone(), body, back: 3 }).check(day == d)
-                }).collect()
-            }
             Kind::Shares(household) => {
                 let Some(lib) = self.library.get(household) else { return Vec::new() };
                 let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
                 let mut rows: Vec<Entry> = lib.get("shares").and_then(|v| v.as_array()).into_iter().flatten().map(|s| {
                     let name = if text(s, "path").is_empty() { text(s, "title") } else { text(s, "path") };
-                    Entry::opens(name, Kind::ShareRemoveAsk(household.clone(), text(s, "id")))
+                    let going = self.share_removing.as_ref().is_some_and(|(h, id)| h == household && *id == text(s, "id"));
+                    let row = Entry::opens_plain(name, Kind::ShareRemoveAsk(household.clone(), text(s, "id"))).lead("Folder");
+                    if going { Entry { dim: true, ..row.detail(t(Key::ShareRemoving)) } } else { row }
                 }).collect();
                 for p in lib.get("pending_shares").and_then(|v| v.as_array()).into_iter().flatten() {
                     let detail = match text(p, "state").as_str() {
@@ -1653,30 +2624,23 @@ impl App {
                         "indexing" => t(Key::UpdatingIndex).to_owned(),
                         _ => t(Key::ShareAdding).to_owned(),
                     };
-                    let mut row = Entry::new(text(p, "path"), Action::None).detail(detail);
+                    let mut row = Entry::new(text(p, "path"), Action::None).detail(detail).lead("Folder");
                     row.dim = true;
                     rows.push(row);
                 }
-                rows.push(Entry::opens(t(Key::AddShare), Kind::ShareHow(household.clone())));
+                rows.push(Entry::opens_plain(t(Key::AddShare), Kind::ShareHow(household.clone())).adds("Plus"));
                 rows
             }
             Kind::ShareHow(household) => vec![Entry::new(t(Key::EnterShare), Action::TypeShare(household.clone()))],
             Kind::ShareAdded(_) => vec![Entry::new(t(Key::Done), Action::Cancel)],
             Kind::ShareRemoveAsk(household, id) => vec![
+                Entry::new(t(Key::ShareRemove), Action::RemoveShare(household.clone(), id.clone())),
                 Entry::new(t(Key::Cancel), Action::Cancel),
-                Entry::new(t(Key::ShareRemove), Action::LibraryPatch { household: household.clone(), body: format!("\"remove_id\":{}", json_string(id)), back: 1 }),
             ],
             Kind::ScanAsk(household) => vec![
-                Entry::new(t(Key::Cancel), Action::Cancel),
                 Entry::new(t(Key::ScanNow), Action::LibraryPatch { household: household.clone(), body: "\"refresh\":true".to_owned(), back: 1 }),
+                Entry::new(t(Key::Cancel), Action::Cancel),
             ],
-            Kind::IndexTimes(household) => {
-                let now = self.library.get(household).and_then(|l| l.get("daily_refresh")).and_then(|v| v.as_str()).unwrap_or("02:00:00").get(..5).unwrap_or("02:00").to_owned();
-                (0..48).map(|i| {
-                    let hhmm = format!("{:02}:{:02}", i / 2, (i % 2) * 30);
-                    Entry::new(self.clock_label(&hhmm), Action::LibraryPatch { household: household.clone(), body: format!("\"daily_refresh\":\"{hhmm}:00\""), back: 1 }).check(hhmm == now)
-                }).collect()
-            }
             Kind::Compilations(household) => {
                 let now = self.library.get(household).and_then(|l| l.get("album_artist_option")).and_then(|v| v.as_str()).unwrap_or("WMP").to_owned();
                 [("ITUNES", Key::GroupItunes), ("WMP", Key::GroupWmp), ("NONE", Key::GroupNone)]
@@ -1684,6 +2648,10 @@ impl App {
                     .map(|(o, k)| Entry::new(t(k), Action::LibraryPatch { household: household.clone(), body: format!("\"album_artist_option\":\"{o}\""), back: 1 }).check(o == now))
                     .collect()
             }
+            Kind::ServiceRemoving => match self.removal {
+                Some(Ok(())) => vec![Entry::new(t(Key::Done), Action::Cancel)],
+                _ => Vec::new(),
+            },
             Kind::ServiceMenu(household, sid, account) => {
                 let Some(service) = self.service(household, *sid, account, true) else { return Vec::new() };
                 let mut rows = Vec::new();
@@ -1705,8 +2673,8 @@ impl App {
                     let sonos_label = strings::fill(t(Key::RemoveSonos), &[("gen", &generation)]);
                     vec![
                         Entry::new(format!("{} + {sonos_label}", t(Key::RemoveSonora)), go(true, true)),
-                        Entry::new(t(Key::RemoveSonora), go(true, false)),
-                        Entry::new(sonos_label, go(false, true)),
+                        Entry::new(t(Key::RemoveSonora), go(true, false)).detail(t(Key::RemoveSonoraSub)),
+                        Entry::new(sonos_label, go(false, true)).detail(t(Key::RemoveSonosSub)),
                     ]
                 }
             }
@@ -1722,36 +2690,51 @@ impl App {
                 _ => Vec::new(),
             },
             Kind::SpeakerUpdateAsk(household, player) => vec![
-                Entry::new(t(Key::UpdateNotNow), Action::Cancel),
                 Entry::new(t(if player.is_empty() { Key::UpdateAll } else { Key::UpdateOne }), Action::StartSpeakerUpdate(household.clone(), player.clone())),
+                Entry::new(t(Key::UpdateNotNow), Action::Cancel),
             ],
             Kind::RoomResetAsk(uuid) => vec![
-                Entry::new(t(Key::Cancel), Action::Cancel),
                 Entry::new(t(Key::ResetAll), Action::RoomPatch { uuid: uuid.clone(), verb: "tone", body: r#"{"bass":0,"treble":0,"balance":0,"loudness":true}"#.to_owned(), back: true }),
+                Entry::new(t(Key::Cancel), Action::Cancel),
             ],
-            Kind::AlarmsTimers => {
+            Kind::AlarmsTimers(every) => {
                 let (time, half, _) = self.clock_face();
                 let now = if half.is_empty() { time } else { format!("{time} {half}") };
-                let sleep = match self.sleep_seconds() {
-                    Some(left) => format!("{}:{:02}", left / 60, left % 60),
-                    None => t(Key::Off).to_owned(),
-                };
-                vec![
-                    Entry::new(format!("{} ({now})", t(Key::ViewClock)), Action::OpenClock),
-                    {
-                        let mut row = Entry::opens(format!("{} ({sleep})", t(Key::SleepTimer)), Kind::Sleep);
-                        row.dim = self.controlled().is_none();
-                        row
-                    },
-                    Entry::opens(t(Key::Alarms), Kind::Alarms),
-                ]
+                let clock = sleep_clock;
+                let mut rows = vec![Entry::new(format!("{} ({now})", t(Key::ViewClock)), Action::OpenClock)];
+                if *every {
+                    // Every room with a timer running, then the room in hand
+                    // if it has none, to set one.
+                    let mut running: Vec<(String, String, i64)> = self
+                        .sleep_all_left()
+                        .into_iter()
+                        .filter_map(|(uuid, left)| self.zone(&uuid).map(|z| (z.name.clone(), uuid, left)))
+                        .collect();
+                    running.sort_by_key(|(name, ..)| name.to_lowercase());
+                    let mine = self.controlled().map(|z| (z.uuid.clone(), z.name.clone()));
+                    let have_mine = mine.as_ref().is_some_and(|(u, _)| running.iter().any(|(_, r, _)| r == u));
+                    for (name, uuid, left) in running {
+                        rows.push(Entry::new(format!("{} ({})", t(Key::SleepTimer), clock(left)), Action::SleepFor(uuid)).detail(name));
+                    }
+                    if let Some((uuid, name)) = mine.filter(|_| !have_mine) {
+                        rows.push(Entry::new(format!("{} ({})", t(Key::SleepTimer), t(Key::Off)), Action::SleepFor(uuid)).detail(name));
+                    }
+                } else {
+                    let sleep = self.sleep_seconds().map(clock).unwrap_or_else(|| t(Key::Off).to_owned());
+                    let mut row = Entry::opens(format!("{} ({sleep})", t(Key::SleepTimer)), Kind::Sleep).plain();
+                    row.dim = self.controlled().is_none();
+                    rows.push(row);
+                }
+                // The list keeps the page's name, as CR300's does.
+                rows.push(Entry::opens(t(Key::Alarms), Kind::Alarms).with(Action::Open(Kind::Alarms, t(Key::AlarmsTimers).to_owned())));
+                rows
             }
             Kind::SceneMenu(id) => {
                 let on = self.scenes.pointer(&format!("/active/{}", id.replace('~', "~0").replace('/', "~1"))).is_some_and(|v| !v.is_null());
                 vec![
                     if on { Entry::new(t(Key::SceneEnd), Action::SceneEnd(id.clone())) } else { Entry::new(t(Key::SceneSet), Action::SceneApply(id.clone())) },
                     Entry::new(t(Key::SceneEdit), Action::SceneOpen(Some(id.clone()))),
-                    Entry::opens(t(Key::SceneDelete), Kind::SceneDelete(id.clone())),
+                    Entry::opens_plain(t(Key::SceneDelete), Kind::SceneDelete(id.clone())).with(Action::Open(Kind::SceneDelete(id.clone()), t(Key::SceneDeleteTitle).to_owned())),
                 ]
             }
             Kind::SceneEdit
@@ -1765,7 +2748,7 @@ impl App {
             | Kind::SceneMode(_)
             | Kind::SceneDelay(_)
             | Kind::SceneSleep(_) => self.scene_edit_rows(&list.kind),
-            Kind::SceneDelete(id) => vec![Entry::new(t(Key::Cancel), Action::Cancel), Entry::new(t(Key::SceneDelete), Action::SceneRemove(id.clone()))],
+            Kind::SceneDelete(id) => vec![Entry::new(t(Key::SceneDelete), Action::SceneRemove(id.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::Doom | Kind::DoomLeave => self.doom_rows(&list.kind),
             Kind::LocalRefused(_) => vec![Entry::new(t(Key::Ok), Action::Cancel)],
             Kind::InfoText { .. } => Vec::new(),
@@ -1773,26 +2756,31 @@ impl App {
             | Kind::AlarmAdvanced
             | Kind::AlarmRoom
             | Kind::AlarmFrequency
-            | Kind::AlarmHour
-            | Kind::AlarmMinute
             | Kind::AlarmLength
             | Kind::AlarmMusic
             | Kind::AlarmUseMusic
             | Kind::AlarmDelete
             | Kind::AlarmLeave => self.alarm_entries(&list.kind),
-            Kind::ConfirmClear => vec![Entry::new(t(Key::Cancel), Action::Cancel), Entry::new(t(Key::ClearAction), Action::ClearQueue)],
-            Kind::ConfirmStop => vec![Entry::new(t(Key::No), Action::Cancel), Entry::new(t(Key::NoRoomsYes), Action::StopRoom)],
-            Kind::Music => vec![
-                Entry::opens(t(Key::Favorites), Kind::Favorites),
-                // Search All Services stands under Sonos Favorites.
-                Entry::new(t(Key::SearchAll), Action::SearchAllServices),
-                Entry::opens(t(Key::Playlists), Kind::Playlists),
-                Entry::opens(t(Key::Library), Kind::LibraryRoot),
-                Entry::opens(t(Key::Radio), Kind::SavedRadio),
-                Entry::opens(t(Key::Sources), Kind::Services),
-                Entry::opens(t(Key::LineIn), Kind::LineIn),
-            ],
-            Kind::LibraryRoot => std::iter::once(Entry::opens(t(Key::Search), Kind::SearchBy(None)))
+            Kind::LibRow(which, at) => {
+                let (which, at) = (which.clone(), *at);
+                let count = self.lib_items.len();
+                let act = |what| Action::LibDo(which.clone(), at, what);
+                match &which {
+                    LibList::Favorites => vec![Entry::new(t(Key::RenameFavorite), act(LibDo::Rename)), Entry::new(t(Key::DeleteFavorite), act(LibDo::Delete))],
+                    LibList::Playlists => vec![Entry::new(t(Key::Rename), act(LibDo::Rename)), Entry::new(t(Key::DeleteAction), act(LibDo::Delete))],
+                    LibList::Radio => vec![Entry::new(t(Key::DeleteAction), act(LibDo::Delete))],
+                    LibList::Playlist(_) => vec![
+                        Entry::new(t(Key::PlaylistRemoveSong), act(LibDo::Remove)),
+                        Entry { dim: at <= 1, ..Entry::new(t(Key::MoveUp), act(LibDo::Up)) },
+                        Entry { dim: at >= count, ..Entry::new(t(Key::MoveDown), act(LibDo::Down)) },
+                    ],
+                }
+            }
+            Kind::LibDelete(which, at) => vec![Entry::new(t(Key::DeleteAction), Action::LibDo(which.clone(), *at, LibDo::Remove)), Entry::new(t(Key::Cancel), Action::Cancel)],
+            Kind::ConfirmClear => vec![Entry::new(t(Key::ClearAction), Action::ClearQueue), Entry::new(t(Key::Cancel), Action::Cancel)],
+            Kind::ConfirmStop => vec![Entry::new(t(Key::NoRoomsYes), Action::StopRoom), Entry::new(t(Key::No), Action::Cancel)],
+            Kind::Music => self.music_rows(),
+            Kind::LibraryRoot => std::iter::once(Entry::opens(t(Key::Search), Kind::SearchBy(None)).bare())
                 // In the desktop app's order; Contributing Artists only where
                 // the controller's preference asks for them (Sonora's
                 // libraryRootRows).
@@ -1823,7 +2811,7 @@ impl App {
                 let Some(item) = &list.subject else { return Vec::new() };
                 // A station, a line-in or an audiobook plays and nothing else.
                 let ways = if item.queueable() || !item.songs.is_empty() { 4 } else { 1 };
-                let mut rows: Vec<Entry> = [(Key::PlayNow, How::Now), (Key::PlayNext, How::Next), (Key::AddToQueue, How::AtEnd), (Key::ReplaceQueue, How::Replace)]
+                let mut rows: Vec<Entry> = [(Key::PlayNow, How::Now), (Key::PlayNext, How::Next), (Key::AddToQueueC3, How::AtEnd), (Key::ReplaceQueue, How::Replace)]
                     .into_iter()
                     .take(ways)
                     .map(|(key, how)| Entry::new(t(key), Action::Play(item.clone(), how)))
@@ -1840,78 +2828,87 @@ impl App {
                 .household_zones()
                 .into_iter()
                 .filter(|z| z.supports_line_in && z.line_in_connected)
-                .map(|z| Entry::new(z.name.clone(), Action::LineIn(z.uuid.clone())))
+                // A pick asks how to play it, as anything else to play does.
+                .map(|z| {
+                    let item = Item { title: z.name.clone(), uri: format!("x-rincon-stream:{}", z.uuid), ..Default::default() };
+                    Entry::new(z.name.clone(), Action::Item(Box::new(item), None))
+                })
                 .collect(),
             Kind::Grouping => {
                 let Some(lead) = self.controlled() else { return Vec::new() };
-                self.household_zones()
+                let mut rooms = self.household_zones();
+                rooms.sort_by_key(|z| z.name.to_lowercase());
+                rooms
                     .into_iter()
                     .map(|z| {
-                        let mut entry = Entry::new(z.name.clone(), Action::ToggleMember(z.uuid.clone())).check(lead.group_members.contains(&z.uuid));
-                        entry.dim = !z.online;
-                        entry
+                        let ticked = self.group_wanted.get(&z.uuid).map_or(lead.group_members.contains(&z.uuid), |w| w.0);
+                        Entry::new(z.name.clone(), Action::ToggleMember(z.uuid.clone())).tick(ticked)
                     })
                     .chain(std::iter::once(Entry::new(t(Key::PartyMode), Action::PartyMode)))
                     .collect()
             }
             Kind::Settings => vec![
-                Entry::opens(t(Key::Scenes), Kind::Scenes),
-                Entry::opens(t(Key::AlarmsTimers), Kind::AlarmsTimers),
-                Entry::opens(t(Key::ControllerSettings), Kind::Controller),
-                Entry::opens(t(Key::OnlineUpdates), Kind::Updates).value(match &self.update {
-                    Update::Available(_) => t(Key::UpdateAvailable),
-                    _ => "",
-                }),
+                Entry::opens(t(Key::Scenes), Kind::Scenes).say(t(Key::SayScenes)),
+                Entry::opens(t(Key::AlarmsTimers), Kind::AlarmsTimers(true)).say(t(Key::SayAlarms)),
+                Entry::opens(t(Key::ControllerSettings), Kind::Controller).say(t(Key::SayController)),
+                // Its title says when this player or a speaker has an update
+                // waiting.
+                Entry::opens(t(if matches!(self.update, Update::Available(_)) || self.speaker_update_waiting() { Key::OnlineUpdatesAvailable } else { Key::OnlineUpdates }), Kind::Updates)
+                    .with(Action::Open(Kind::Updates, t(Key::OnlineUpdates).to_owned()))
+                    .say(t(Key::SayUpdates)),
                 match self.state.households.as_slice() {
                     [only] => Entry::opens(t(Key::ManageSources), Kind::Sources(only.id.clone())),
                     _ => Entry::opens(t(Key::ManageSources), Kind::SourceSystems),
-                },
-                Entry::opens(t(Key::RoomSettings), Kind::RoomList(false)),
+                }
+                .say(t(Key::SaySources)),
+                Entry::opens(t(Key::RoomSettings), Kind::RoomList(false)).say(t(Key::SayRooms)),
                 match self.state.households.as_slice() {
                     [only] => Entry::opens(t(Key::DateTime), Kind::SysTime(only.id.clone())),
                     _ => Entry::opens(t(Key::DateTime), Kind::TimeSystems),
-                },
+                }
+                .say(t(Key::SayTime)),
                 Entry::opens(t(Key::Wifi), Kind::Wifi).value(self.wifi.connected.clone().unwrap_or_default()),
-                Entry::opens(t(Key::About), Kind::About).with(Action::Open(Kind::About, t(Key::AboutSystem).to_owned())),
-                Entry::new(crate::doom::TITLE, Action::DoomOpen),
-                // A developer's switch, named as developers name it.
-                Entry::new("Debug", Action::Debug).value(self.on_off(self.settings.debug)),
+                Entry::opens(t(Key::AboutSystem), Kind::About).say(t(Key::SayAbout)),
+                Entry::opens(t(Key::AboutSonora), Kind::AboutSonora),
+                Entry::new(crate::doom::TITLE, Action::DoomOpen).say(t(Key::SayDoom)),
             ]
             .into_iter()
             .chain(self.other_app.iter().map(|name| Entry::opens(name.clone(), Kind::OtherApp)))
             .collect(),
-            Kind::OtherApp => vec![Entry::new(t(Key::Cancel), Action::Cancel), Entry::new(t(Key::Ok), Action::Host(HostAction::SwitchApp))],
+            Kind::OtherApp => vec![Entry::new(t(Key::Ok), Action::Host(HostAction::SwitchApp)), Entry::new(t(Key::Cancel), Action::Cancel)],
             // CR300's Controller Settings, as far as this player has them.
             Kind::Controller => vec![
+                Entry::opens_plain(t(Key::Lock), Kind::LockPage).say(t(Key::LockSay)),
                 Entry::opens(t(Key::ControllerSounds), Kind::SoundsPage).value(match Wanted::from_setting(&self.settings.sounds) {
                     Wanted::On => t(Key::On),
                     Wanted::KeyboardOnly => t(Key::KeyboardOnly),
                     Wanted::Off => t(Key::Off),
-                }),
-                Entry::new(t(Key::InvertWheel), Action::InvertWheel).value(self.on_off(self.settings.invert_wheel)),
-                Entry::new(t(Key::Home), Action::HomeRing(!self.settings.home_ring)).value(if self.settings.home_ring { home_ring::RING_WORD } else { home_ring::LIST_WORD }),
-                Entry::new(t(Key::SplitRings), Action::SplitRings).value(self.on_off(self.settings.split_rings)),
-                Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.settings.display_sleep)),
+                })
+                .say(t(Key::SaySounds)),
+                Entry::new(t(Key::InvertWheel), Action::InvertWheel)
+                    .value(self.on_off(self.settings.invert_wheel)).lit(self.settings.invert_wheel)
+                    .say(t(if self.settings.invert_wheel { Key::InvertWheelOn } else { Key::InvertWheelOff })),
+                Entry::new(t(Key::SplitRings), Action::SplitRings)
+                    .value(self.on_off(self.settings.split_rings)).lit(self.settings.split_rings)
+                    .say(t(if self.settings.split_rings { Key::SplitRingsOn } else { Key::SplitRingsOff })),
+                Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
                 Entry::opens(NOW_DIM_WORDS, Kind::NowDimChoices).value(off_or_label(self.settings.now_dim, t(Key::Off))),
                 Entry::opens(NOW_DIM_SLEEP_WORDS, Kind::NowDimSleepChoices).value(off_or_label(self.settings.now_dim_sleep, t(Key::Off))),
-                slide_row(t(Key::Brightness), Slide::Brightness, self.settings.brightness.to_string()),
-                Entry::opens(t(Key::Style), Kind::Styles).value(style::ALL[self.settings.style % style::ALL.len()].name),
-                Entry::opens(t(Key::AdvancedSettings), Kind::ControllerAdvanced),
+                slide_row(t(Key::Brightness), Slide::Brightness, self.settings.brightness.to_string()).say(t(Key::SayBrightness)),
+                Entry::opens(t(Key::Style), Kind::Styles).value(style::ALL[self.settings.style % style::ALL.len()].name).say(t(Key::SayStyle)),
+                Entry::opens(t(Key::AdvancedSettings), Kind::ControllerAdvanced).say(t(Key::SayAdvanced)),
             ]
             .into_iter()
-            .filter(|e| self.settings.home_ring || e.action != Action::SplitRings)
+            // Only a house with both S1 and S2 rooms has rings to part.
+            .filter(|e| e.action != Action::SplitRings || self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::HashSet<_>>().len() > 1)
             .filter(|e| self.settings.now_dim > 0 || !matches!(&e.action, Action::Open(Kind::NowDimSleepChoices, _)))
             .collect(),
             Kind::SoundsPage => {
                 let now = Wanted::from_setting(&self.settings.sounds);
-                let mut rows: Vec<Entry> = [(Wanted::On, Key::On), (Wanted::KeyboardOnly, Key::KeyboardOnly), (Wanted::Off, Key::Off)]
+                let rows: Vec<Entry> = [(Wanted::On, Key::On), (Wanted::KeyboardOnly, Key::KeyboardOnly), (Wanted::Off, Key::Off)]
                     .into_iter()
                     .map(|(w, k)| Entry::new(t(k), Action::SetSounds(w.setting().to_owned())).check(w == now))
                     .collect();
-                let level = self.settings.sounds_volume.clamp(1, 10);
-                let mut volume = slide_row(t(Key::Volume), Slide::SoundVolume, level.to_string());
-                volume.dim = now == Wanted::Off;
-                rows.push(volume);
                 rows
             }
             Kind::SaveQueueHow => vec![Entry::new(t(Key::QueueEnterNew), Action::SaveQueueNew), Entry::opens(t(Key::QueueSaveOver), Kind::SaveQueueOver)],
@@ -1920,7 +2917,7 @@ impl App {
                 .iter()
                 .map(|(id, title)| Entry::opens(title.clone(), Kind::SaveQueueAsk(id.clone(), title.clone())).with(Action::Open(Kind::SaveQueueAsk(id.clone(), title.clone()), t(Key::SaveQueue).to_owned())))
                 .collect(),
-            Kind::SaveQueueAsk(id, title) => vec![Entry::new(t(Key::Cancel), Action::Cancel), Entry::new(t(Key::Save), Action::SaveQueueOver(id.clone(), title.clone()))],
+            Kind::SaveQueueAsk(id, title) => vec![Entry::new(t(Key::Save), Action::SaveQueueOver(id.clone(), title.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::FolderSorts => ["songName", "songNumber", "fileName"]
                 .into_iter()
                 .map(|mode| Entry::new(t(folder_sort_key(mode)), Action::FolderSort(mode.to_owned())).check(mode == self.settings.folder_sort))
@@ -1932,21 +2929,30 @@ impl App {
                 .map(|s| Entry::new(sleep_label(*s), Action::DisplaySleepSet(*s)).check(*s == self.settings.display_sleep))
                 .collect(),
             Kind::ControllerAdvanced => vec![
-                Entry::opens(format!("{} ({})", t(Key::Language), strings::LOCALE_NAMES[strings::locale_index(&self.settings.locale)]), Kind::Languages)
+                Entry::opens_plain(t(Key::AccountTitle), Kind::Account).detail(match &self.account {
+                    Some((true, email)) => email.clone(),
+                    Some((false, _)) => t(Key::NotSignedIn).to_owned(),
+                    None => String::new(),
+                }),
+                Entry::opens_plain(format!("{} ({})", t(Key::Language), strings::LOCALE_NAMES[strings::locale_index(&self.settings.locale)]), Kind::Languages)
                     .with(Action::Open(Kind::Languages, t(Key::Language).to_owned())),
-                Entry::opens(t(Key::TimeZone), Kind::TimeZones).value(self.utc_offset().map(|m| zones::offset_label(m).trim_matches(['(', ')']).to_owned()).unwrap_or_default()),
-                Entry::opens(t(Key::TurnOff), Kind::PowerAsk(false)),
-                Entry::opens(t(Key::Restart), Kind::PowerAsk(true)),
+                Entry::opens_plain(t(Key::TurnOff), Kind::PowerAsk(false)),
+                Entry::opens_plain(t(Key::Restart), Kind::PowerAsk(true)),
             ],
-            // Cancel first, so a press that slips does nothing.
+            Kind::Account => match (&self.account_token, &self.account) {
+                (Some((_, true)), signed) => vec![Entry { dim: true, ..Entry::new(t(if matches!(signed, Some((true, _))) { Key::Loading } else { Key::SigningIn }), Action::None) }],
+                (_, Some((true, _))) => vec![Entry::new(t(Key::SignOut), Action::AccountSignOut)],
+                (_, Some((false, _))) => vec![Entry::new(t(Key::SignIn), Action::AccountSignIn)],
+                (_, None) => Vec::new(),
+            },
             Kind::PowerMenu => vec![
                 Entry::new(t(Key::Cancel), Action::Cancel),
                 Entry::new(t(Key::TurnOff), Action::Host(HostAction::PowerOff)),
                 Entry::new(t(Key::Restart), Action::Host(HostAction::Restart)),
             ],
             Kind::PowerAsk(restart) => vec![
-                Entry::new(t(Key::Cancel), Action::Cancel),
                 if *restart { Entry::new(t(Key::RestartAction), Action::Host(HostAction::Restart)) } else { Entry::new(t(Key::TurnOffAction), Action::Host(HostAction::PowerOff)) },
+                Entry::new(t(Key::Cancel), Action::Cancel),
             ],
             Kind::Lyrics => self.lyrics_entries(),
             Kind::Styles => {
@@ -1992,9 +2998,29 @@ impl App {
                         m if m > 60 => strings::fill(t(Key::LengthHoursOther), &[("count", &(m / 60).to_string())]),
                         m => strings::fill(t(Key::LengthMinutes), &[("count", &m.to_string())]),
                     };
-                    Entry::new(title, Action::Sleep(minutes))
+                    // The room chosen from every room's timers, or the one in hand.
+                    let on = match &self.sleep_for {
+                        Some(room) => self.sleep_all_left().iter().any(|(u, _)| u == room),
+                        None => self.sleep_seconds().is_some(),
+                    };
+                    Entry::new(title, Action::Sleep(minutes)).check(minutes == 0 && !on)
                 })
                 .collect(),
+            Kind::NetworkMenu(name) => {
+                let network = self.wifi.networks.iter().find(|n| n.name == *name);
+                let mut rows = Vec::new();
+                if self.wifi.connected.as_deref() == Some(name.as_str()) {
+                    rows.push(Entry::opens(t(Key::NetDetails), Kind::WifiStatus).with(Action::Open(Kind::WifiStatus, name.clone())));
+                } else {
+                    rows.push(Entry::new(JOIN_NETWORK_WORDS, Action::JoinNetwork(name.clone())));
+                }
+                if network.is_none_or(|n| n.security == Security::Password) {
+                    rows.push(Entry::new(CHANGE_PASSWORD_WORDS, Action::NetworkPassword(name.clone())));
+                }
+                rows.push(Entry::opens(FORGET_NETWORK_WORDS, Kind::ForgetNetworkAsk(name.clone())).with(Action::Open(Kind::ForgetNetworkAsk(name.clone()), FORGET_NETWORK_WORDS.to_owned())));
+                rows
+            }
+            Kind::ForgetNetworkAsk(name) => vec![Entry::new(FORGET_WORDS, Action::ForgetNetwork(name.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::WifiStatus => {
                 let Some(link) = &self.wifi.link else { return Vec::new() };
                 // Each row is a value with its name under it. The names
@@ -2076,14 +3102,16 @@ impl App {
                 rows.extend(self.speaker_update_rows());
                 rows
             }
-            // Not Now first, so a press that slips does nothing.
-            Kind::SystemUpdateAsk => vec![Entry::new(t(Key::UpdateNotNow), Action::Cancel), Entry::new(t(Key::UpdateStart), Action::SystemUpdateNow)],
+            Kind::SystemUpdateAsk => vec![Entry::new(t(Key::UpdateStart), Action::SystemUpdateNow), Entry::new(t(Key::UpdateNotNow), Action::Cancel)],
             Kind::UpdateOffer => match &self.update {
                 Update::Available(version) => vec![
                     Entry::new(t(Key::UpdateStart), Action::UpdateNow).detail(strings::fill(t(Key::VersionOf), &[("version", version)])),
                     Entry::new(t(Key::UpdateNotNow), Action::Cancel),
                 ],
-                _ => vec![Entry::new(t(Key::UpdateNotNow), Action::Cancel)],
+                // Chosen: how far it has come, until the app starts again.
+                Update::Working(percent) => vec![Entry { dim: true, ..Entry::new(t(Key::UpdateStart), Action::None).value(format!("{percent}%")) }],
+                Update::Failed(why) => vec![Entry::new(why.clone(), Action::None).dim(), Entry::new(t(Key::Ok), Action::Cancel)],
+                _ => vec![Entry::new(t(Key::Ok), Action::Cancel)],
             },
             // What the speaker says of itself, a row each, as CR300's room
             // page lists it; its picture and model stand at the left.
@@ -2105,7 +3133,7 @@ impl App {
                 row(p.host.clone(), t(Key::Address));
                 rows
             }
-            Kind::About => Vec::new(),
+            Kind::About | Kind::AboutSonora => Vec::new(),
             _ => Vec::new(),
         }
     }
@@ -2132,7 +3160,10 @@ impl App {
         let (path, fetch) = match &list.kind {
             Kind::Queue => (format!("/api/queue/{zone}?start={start}&count={PAGE}"), Fetch::Page),
             Kind::Browse(id) => (format!("/api/browse?object_id={}&zone={zone}&start={start}&count={PAGE}", encode(id)), Fetch::Page),
-            Kind::Service { sid, item } => (format!("/api/services/{sid}/browse?zone={zone}&item={}&index={start}&count={PAGE}&plain=true", encode(item)), Fetch::Page),
+            Kind::Service { sid, item } => {
+                let account = self.service_account.get(sid).map(|a| format!("&account={}", encode(a))).unwrap_or_default();
+                (format!("/api/services/{sid}/browse?zone={zone}&item={}&index={start}&count={PAGE}&plain=true{account}", encode(item)), Fetch::Page)
+            }
             Kind::Favorites => (format!("/api/favorites?zone={zone}"), Fetch::Whole),
             Kind::Playlists => (format!("/api/playlists?zone={zone}"), Fetch::Whole),
             Kind::SavedRadio => (format!("/api/radio?zone={zone}"), Fetch::Whole),
@@ -2260,9 +3291,96 @@ impl App {
             }
             return self.refresh(|_| false);
         }
+        if self.ratings_token.as_ref().is_some_and(|(t, ..)| *t == token) {
+            let Some((_, key, sid)) = self.ratings_token.take() else { return };
+            let Ok(value) = result.and_then(|b| serde_json::from_str::<serde_json::Value>(&b).map_err(|e| e.to_string())) else {
+                // Asked again in a little while.
+                if let Some(r) = self.ratings.as_mut().filter(|r| r.key == key) {
+                    r.age = RATINGS_EVERY - 3.0;
+                } else {
+                    self.ratings = Some(Ratings { key, sid, age: RATINGS_EVERY - 3.0, ..Default::default() });
+                }
+                return;
+            };
+            let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
+            let buttons = value.get("ratings").and_then(|v| v.as_array()).into_iter().flatten()
+                .filter(|b| !text(b, "icon").is_empty())
+                .map(|b| Rating {
+                    id: b.get("id").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())).unwrap_or_default(),
+                    icon: text(b, "icon"),
+                    toggled: text(b, "toggled_icon"),
+                    label: text(b, "label"),
+                    message: text(b, "message"),
+                    inert: b.get("inert").and_then(|v| v.as_bool()).unwrap_or(false),
+                })
+                .collect();
+            self.ratings = Some(Ratings { key, sid, item: text(&value, "item_id"), buttons, age: 0.0 });
+            self.want_art();
+            self.refresh(|_| false);
+            self.dirty = true;
+            return;
+        }
+        if self.next_token.as_ref().is_some_and(|(t, ..)| *t == token) {
+            let Some((_, room, place)) = self.next_token.take() else { return };
+            let page: model::Page = result.ok().and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
+            // A song with no title of its own yet has no next line: its
+            // URI is never shown as words.
+            let words = page.items.first().filter(|i| !model::words(&i.title).is_empty()).map(|i| [model::words(&i.title), model::words(&i.artist)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")).unwrap_or_default();
+            if words.is_empty() {
+                self.next_retry = NEXT_RETRY;
+            }
+            self.next_song = Some((room, place, words));
+            self.dirty = true;
+            return;
+        }
+        if self.lib_token == Some(token) {
+            self.lib_token = None;
+            if result.is_err() {
+                self.show_toast(self.t(Key::ActionFailed).to_owned());
+            }
+            let edited = self.lib_edit.clone();
+            return self.refresh(|k| Some(k) == edited.as_ref() || lib_list(k).is_some());
+        }
+        if let Some(list_id) = self.letter_tokens.remove(&token) {
+            let letters: Vec<(char, usize)> = result
+                .ok()
+                .and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok())
+                .and_then(|v| v.get("letters").and_then(|l| l.as_array()).cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|l| Some((crate::letters::letter_named(l.get("letter")?.as_str()?), l.get("index")?.as_u64()? as usize)))
+                .collect();
+            if let Some(Screen::List(list)) = self.stack.iter_mut().find(|s| matches!(s, Screen::List(l) if l.id == list_id)) {
+                list.letters = letters;
+            }
+            return;
+        }
+        if self.radio_location_token == Some(token) {
+            self.radio_location_token = None;
+            if let Some(v) = result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()) {
+                let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
+                self.radio_location = (get("node"), get("city"));
+            }
+            return self.refresh(|k| matches!(k, Kind::Service { sid: 254, item } if item == "root"));
+        }
+        if self.services_token == Some(token) {
+            self.services_token = None;
+            // An answer without households, or none, leaves an empty list:
+            // Now Playing asks once, for the playing service's logo.
+            let value = result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).unwrap_or_default();
+            self.services = value.get("households").cloned().filter(|v| v.is_array()).unwrap_or(serde_json::json!([]));
+            self.want_art();
+            return self.refresh(|k| *k == Kind::Music);
+        }
         if let Some(household) = self.library_tokens.remove(&token) {
             match result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).filter(|v| v.is_object()) {
                 Some(v) => {
+                    if let Some((h, id)) = &self.share_removing {
+                        let listed = v.get("shares").and_then(|s| s.as_array()).is_some_and(|s| s.iter().any(|x| x.get("id").and_then(|i| i.as_str()) == Some(id.as_str())));
+                        if *h == household && !listed {
+                            self.share_removing = None;
+                        }
+                    }
                     self.library.insert(household, v);
                 }
                 None => self.show_toast(self.t(Key::ActionFailed).to_owned()),
@@ -2284,8 +3402,21 @@ impl App {
         }
         if let Some(uuid) = self.details_tokens.remove(&token) {
             let value = result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).filter(|v| v.is_object());
-            self.player_details.insert(uuid, value.unwrap_or_else(|| serde_json::json!({})));
-            return self.refresh(|k| matches!(k, Kind::AboutPlayer(_)));
+            match value {
+                Some(v) => {
+                    self.player_details.insert(uuid, v);
+                }
+                // A refusal keeps what was known; nothing known, it is
+                // known there is nothing.
+                None => {
+                    if self.player_details.contains_key(&uuid) {
+                        self.show_toast(self.t(Key::ActionFailed).to_owned());
+                    } else {
+                        self.player_details.insert(uuid, serde_json::json!({}));
+                    }
+                }
+            }
+            return self.refresh(|k| matches!(k, Kind::AboutPlayer(_) | Kind::RoomSetup(_) | Kind::PlayerColor(_)));
         }
         if let Some(uuid) = self.room_tokens.remove(&token) {
             let value = result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).filter(|v| v.is_object());
@@ -2301,6 +3432,43 @@ impl App {
                     }
                 }
             }
+            return self.refresh(|_| false);
+        }
+        if let Some((_, changes)) = self.account_token.filter(|(t, _)| *t == token) {
+            self.account_token = None;
+            match result {
+                Ok(body) => {
+                    let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    let signed = v.get("signed_in").and_then(|x| x.as_bool()).unwrap_or(false);
+                    let email = v.get("email").and_then(|x| x.as_str()).unwrap_or("").to_owned();
+                    self.account = Some((signed, email));
+                    if changes {
+                        self.account_error.clear();
+                    }
+                }
+                // A look that fails reads as signed out; a sign-in or out
+                // that fails says why.
+                Err(why) if changes => self.account_error = why,
+                Err(_) => self.account = Some((false, String::new())),
+            }
+            // What the speakers can say changes with the account.
+            if changes {
+                self.post("/api/refresh".to_owned(), String::new());
+            }
+            return self.refresh(|_| false);
+        }
+        if self.sleep_all_token == Some(token) {
+            self.sleep_all_token = None;
+            let value: serde_json::Value = result.ok().and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
+            self.sleep_all = value
+                .get("items")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|row| Some((row.get("zone")?.as_str()?.to_owned(), model::parse_time(row.get("remaining")?.as_str()?)? as i64)))
+                .filter(|(_, s)| *s > 0)
+                .collect();
+            self.sleep_all_at = self.now_utc;
             return self.refresh(|_| false);
         }
         if self.sleep_token == Some(token) {
@@ -2337,6 +3505,7 @@ impl App {
             let report = result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok());
             let text = self.scene_report(&name, report.as_ref(), ended);
             self.show_toast(text);
+            self.scene_busy = None;
             return self.refresh(|k| *k == Kind::Scenes);
         }
         if let Some((_, key)) = self.lyrics_token.as_ref().filter(|(t, _)| *t == token).cloned() {
@@ -2379,6 +3548,8 @@ impl App {
         let mut next = None;
         let mut total = 0;
         let mut append = false;
+        // A page read into the places of rows not read yet, part way down.
+        let mut splice = None;
         match result {
             Err(error) => message = error,
             Ok(body) => match fetch {
@@ -2395,7 +3566,10 @@ impl App {
                     }
                     let start = page.start.max(page.index);
                     append = start > 0 && start == had;
-                    let base = if append { had } else { 0 };
+                    if start > 0 && start < had {
+                        splice = Some(start);
+                    }
+                    let base = if append || splice.is_some() { start } else { 0 };
                     let count = page.items.len();
                     total = if matches!(fetch, Fetch::Whole) { count } else { page.total };
                     for (i, item) in page.items.into_iter().enumerate() {
@@ -2404,6 +3578,9 @@ impl App {
                             continue;
                         }
                         let number = (kind == Kind::Queue).then_some(base + i + 1);
+                        if let Some(n) = number {
+                            self.queue_items.insert(n as u32, item.clone());
+                        }
                         entries.push(self.item_entry(item, sid, number));
                     }
                     if matches!(fetch, Fetch::Page) && count > 0 && base + count < total {
@@ -2439,16 +3616,8 @@ impl App {
                     }
                 }
                 Fetch::Scenes => {
-                    let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                    entries = self.scene_rows(&value);
-                    // A new scene is the last row, under the scenes there are.
-                    let mut add = Entry::new(self.t(Key::SceneAdd), Action::SceneOpen(None));
-                    if entries.is_empty() {
-                        add = add.detail(format!("{} {}", self.t(Key::ScenesNone), self.t(Key::ScenesNoneBody)));
-                    }
-                    add.dim = value.get("households").and_then(|v| v.as_array()).is_none_or(|h| h.is_empty());
-                    entries.push(add);
-                    self.scenes = value;
+                    self.scenes = serde_json::from_str(&body).unwrap_or_default();
+                    entries = self.scene_list();
                     total = entries.len();
                 }
                 Fetch::Services => {
@@ -2468,7 +3637,7 @@ impl App {
                             "ONCE" => self.t(Key::AlarmOnce),
                             _ => "",
                         };
-                        let time = alarm.start_time.get(..5).unwrap_or(&alarm.start_time).to_owned();
+                        let time = self.clock_label(alarm.start_time.get(..5).unwrap_or(&alarm.start_time));
                         let when = if alarm.recurrence.starts_with("ON_") { self.days_label(&Form::from_alarm(&alarm).days) } else if alarm.recurrence == "DAILY" { self.t(Key::AlarmDailyShort).to_owned() } else { days.to_owned() };
                         let room = if alarm.scene_name.is_empty() { alarm.room.as_str() } else { alarm.scene_name.as_str() };
                         let detail = [room, when.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" - ");
@@ -2486,7 +3655,8 @@ impl App {
                         }
                     }
                     // A new alarm is the last row, under the alarms there are.
-                    entries.push(Entry::new(self.t(Key::NewAlarm), Action::EditAlarm(None)));
+                    let no_rooms = !self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID);
+                    entries.push(Entry { dim: no_rooms, ..Entry::new(self.t(Key::NewAlarm), Action::EditAlarm(None)).adds("Plus") });
                     total = entries.len();
                 }
             },
@@ -2494,7 +3664,29 @@ impl App {
         // A source's own list begins with Search, which searches that source.
         if let Kind::Service { sid, item } = &kind {
             if item == "root" && !append && message.is_empty() {
-                entries.insert(0, Entry::opens(self.t(Key::Search).to_owned(), Kind::SearchBy(Some(*sid))));
+                entries.insert(0, Entry::opens(self.t(Key::Search).to_owned(), Kind::SearchBy(Some(*sid))).bare());
+            }
+            // Radio's own rows lead its list: the stations and shows kept,
+            // and the radio nearby.
+            if *sid == 254 && item == "root" && !append {
+                let (node, city) = self.radio_location.clone();
+                let local = if city.is_empty() { self.t(Key::LocalRadio).to_owned() } else { strings::fill(self.t(Key::LocalRadioIn), &[("city", &city)]) };
+                let local_item = if node.is_empty() { "local".to_owned() } else { node };
+                let at = usize::from(message.is_empty());
+                let mine = [
+                    Entry::opens(self.t(Key::MyStations).to_owned(), Kind::Browse("R:0/0".into())),
+                    Entry::opens(self.t(Key::MyShows).to_owned(), Kind::Browse("R:0/1".into())),
+                    Entry::opens(local, Kind::Service { sid: 254, item: local_item }),
+                ];
+                for (n, row) in mine.into_iter().enumerate() {
+                    entries.insert((at + n).min(entries.len()), row);
+                }
+                message.clear();
+            }
+            // Local radio ends with the way to move it.
+            let local = item == "local" || (!self.radio_location.0.is_empty() && *item == self.radio_location.0);
+            if *sid == 254 && local && !append {
+                entries.push(Entry::new(self.t(Key::ChangeLocation), Action::ChangeLocation).mark(Mark::Opens));
             }
         }
         if entries.is_empty() && message.is_empty() && !append {
@@ -2523,19 +3715,149 @@ impl App {
                 }
             }
         }
+        let first_page = !append && splice.is_none();
         let Screen::List(list) = &mut self.stack[at] else { return };
         list.loading = false;
         list.fetching = false;
         list.next = next;
         list.total = total;
-        if append {
+        if let Some(start) = splice {
+            for (i, entry) in entries.into_iter().enumerate() {
+                match list.entries.get_mut(start + i) {
+                    Some(slot) => *slot = entry,
+                    None => list.entries.push(entry),
+                }
+            }
+            // What is still to read past the last row read.
+            let read_to = list.entries.iter().rposition(|e| !e.hole).map_or(0, |i| i + 1);
+            list.next = (read_to < list.total && list.entries.len() < list.total).then_some(list.entries.len());
+            list.message.clear();
+        } else if append {
             list.entries.extend(entries);
             list.message.clear();
         } else {
             list.message = message;
             list.set_entries(entries);
         }
+        if first_page {
+            self.ask_letters(at);
+        }
+        // Gone to a letter not read yet: read on from where the wheel is.
+        if let Some(Screen::List(list)) = self.stack.get(at) {
+            if list.focused().is_some_and(|e| e.hole) {
+                if let Some(start) = list.want_page(PAGE, PAGE_AHEAD) {
+                    let Screen::List(mut list) = std::mem::replace(&mut self.stack[at], Screen::Now) else { unreachable!() };
+                    self.fetch(&mut list, start);
+                    self.stack[at] = Screen::List(list);
+                }
+            }
+        }
+        if kind == Kind::Queue {
+            self.queue_tail();
+        }
+        if lib_list(&kind).is_some() {
+            self.lib_tail(&kind);
+        }
         self.mark_queue();
+        self.dirty = true;
+    }
+
+    /// The rows after the last song of the queue: Edit (Done while
+    /// editing), then Save Queue and Clear Queue.
+    fn queue_tail(&mut self) {
+        let t = |k| self.t(k).to_owned();
+        let mut rows = vec![Entry::head(""), Entry::new(t(if self.queue_edit { Key::Done } else { Key::EditQueue }), Action::QueueEdit).lead(if self.queue_edit { "Check" } else { "Edit" })];
+        if !self.queue_edit {
+            if !self.is_local() {
+                rows.push(Entry::new(t(Key::SaveQueue), Action::SaveQueue).lead("Playlist"));
+            }
+            rows.push(Entry::opens(t(Key::ClearQueue), Kind::ConfirmClear).lead("Close"));
+        }
+        for screen in &mut self.stack {
+            let Screen::List(list) = screen else { continue };
+            if list.kind != Kind::Queue {
+                continue;
+            }
+            list.entries.retain(|e| matches!(e.action, Action::Jump(_)));
+            if list.next.is_none() && !list.entries.is_empty() {
+                list.entries.extend(rows.iter().cloned());
+            }
+            list.drum.clamp(list.entries.len());
+        }
+        self.dirty = true;
+    }
+
+    /// Do what was chosen for a row of a list being edited.
+    fn lib_do(&mut self, which: LibList, at: usize, what: LibDo) {
+        let Some(item) = self.lib_items.get(at.wrapping_sub(1)).cloned() else { return };
+        let zone = self.browse_room();
+        match what {
+            LibDo::Rename => {
+                self.pop();
+                let (title, label) = if which == LibList::Favorites { (Key::RenameFavoriteTitle, Key::RenameFavoriteBody) } else { (Key::RenamePlaylistTitle, Key::RenamePlaylistBody) };
+                let mut entry = EntryScreen::new(self.t(title).to_owned(), self.t(label).to_owned(), self.t(Key::Ok), self.t(Key::Space), 100);
+                entry.text = item.title.clone();
+                entry.purpose = Purpose::LibName;
+                self.lib_naming = Some((which, item));
+                self.stack.push(Screen::Entry(entry));
+            }
+            LibDo::Delete => {
+                self.pop();
+                let title = strings::fill(self.t(Key::DeleteAsk), &[("name", &item.title)]);
+                self.push(Kind::LibDelete(which, at), title, Some(Box::new(item)));
+            }
+            LibDo::Remove | LibDo::Up | LibDo::Down => {
+                let (route, body) = match (&which, what) {
+                    (LibList::Favorites, _) => ("/api/favorites/remove", serde_json::json!({ "zone": zone, "id": item.id })),
+                    (LibList::Playlists, _) => ("/api/playlists/remove", serde_json::json!({ "zone": zone, "id": item.id })),
+                    (LibList::Radio, _) => ("/api/radio/remove", serde_json::json!({ "zone": zone, "id": item.id })),
+                    (LibList::Playlist(id), LibDo::Remove) => ("/api/playlists/remove-track", serde_json::json!({ "zone": zone, "id": id, "index": at })),
+                    (LibList::Playlist(id), LibDo::Up) if at > 1 => ("/api/playlists/move-track", serde_json::json!({ "zone": zone, "id": id, "index": at, "to": at - 1 })),
+                    (LibList::Playlist(id), LibDo::Down) if at < self.lib_items.len() => ("/api/playlists/move-track", serde_json::json!({ "zone": zone, "id": id, "index": at, "to": at + 1 })),
+                    _ => return,
+                };
+                self.pop();
+                let token = self.next_id;
+                self.next_id += 1;
+                self.lib_token = Some(token);
+                self.requests.push(Request::PostFor { token, path: route.to_owned(), body: body.to_string() });
+            }
+        }
+    }
+
+    /// A rename was sent: back to the list, which is read again once the
+    /// speakers have it.
+    fn lib_changed(&mut self) {
+        let token = self.next_id;
+        self.next_id += 1;
+        self.lib_token = Some(token);
+        if let Some(Request::Post { path, body }) = self.requests.pop() {
+            self.requests.push(Request::PostFor { token, path, body });
+        }
+    }
+
+    /// The foot of a list that can be edited: a hairline, then Edit, or
+    /// Done while it is being edited. Its items are kept by place.
+    fn lib_tail(&mut self, kind: &Kind) {
+        let editing = self.lib_edit.as_ref() == Some(kind);
+        let word = self.t(if editing { Key::Done } else { Key::EditRow }).to_owned();
+        let mut items = Vec::new();
+        for screen in &mut self.stack {
+            let Screen::List(list) = screen else { continue };
+            if list.kind != *kind {
+                continue;
+            }
+            list.entries.retain(|e| !e.head && e.action != Action::LibEdit);
+            items = list.entries.iter().filter_map(|e| match &e.action { Action::Item(item, _) => Some((**item).clone()), _ => None }).collect();
+            if list.next.is_none() && !items.is_empty() {
+                list.entries.push(Entry::head(""));
+                list.entries.push(Entry::new(word.clone(), Action::LibEdit));
+            }
+            list.drum.clamp(list.entries.len());
+        }
+        if editing {
+            self.lib_items = items;
+        }
         self.dirty = true;
     }
 
@@ -2591,39 +3913,28 @@ impl App {
                 }
                 self.dirty = true;
             }
-            Event::Snapshot(state) => {
-                let first = !self.have_state;
-                self.state = *state;
-                self.place_local();
-                self.have_state = true;
-                self.settle_room();
-                self.sync_position();
-                self.watch_alarms();
-                // Systems that came in after Online Updates opened are asked
-                // what their speakers have waiting.
-                if self.stack.iter().any(|s| matches!(s, Screen::List(l) if l.kind == Kind::Updates)) {
-                    self.ask_speaker_updates(true);
-                }
-                self.refresh(|_| false);
-                if first {
-                    if let Screen::List(mut rooms) = std::mem::replace(&mut self.stack[0], Screen::Now) {
-                        self.focus_room(&mut rooms);
-                        self.stack[0] = Screen::List(rooms);
-                    }
+            Event::Snapshot(state) if self.forgotten.is_some() => {
+                if let Some((_, kept)) = self.forgotten.as_mut() {
+                    *kept = state;
                 }
             }
+            Event::Zone(_) if self.forgotten.is_some() => {}
+            Event::Snapshot(state) => {
+                let speakers = |s: &State| s.zones.iter().any(|z| z.uuid != LOCAL_UUID);
+                if self.have_state && speakers(&self.state) && !speakers(&state) {
+                    let waited = self.held_empty.as_ref().map_or(0.0, |h| h.1);
+                    self.held_empty = Some((state, waited));
+                    return;
+                }
+                self.held_empty = None;
+                self.apply_snapshot(state);
+            }
             Event::Zone(zone) => {
-                let lead = self.controlled().map(|z| z.uuid.clone());
-                let is_lead = lead.as_deref() == Some(zone.uuid.as_str());
-                match self.state.zones.iter_mut().find(|z| z.uuid == zone.uuid) {
-                    Some(slot) => *slot = *zone,
-                    None => self.state.zones.push(*zone),
+                if self.held_empty.is_some() {
+                    // Speakers again: the household as last known, with this.
+                    self.held_empty = None;
                 }
-                if is_lead {
-                    self.sync_position();
-                }
-                self.watch_alarms();
-                self.refresh(|_| false);
+                self.apply_zone(zone);
             }
             Event::Notice { kind, zone } => {
                 let ours = zone.is_empty() || self.coordinator_of(&zone).map(|z| &z.uuid) == self.controlled().map(|z| &z.uuid);
@@ -2637,7 +3948,11 @@ impl App {
                     _ => {}
                 }
             }
-            Event::PlaybackError(message) | Event::CommandFailed(message) => self.show_toast(message),
+            Event::PlaybackError(error) => {
+                let words = self.cannot_play(&error);
+                self.show_notice(self.t(Key::CannotPlayTitle).to_owned(), words);
+            }
+            Event::CommandFailed(message) => self.show_notice(self.t(Key::NoticeError).to_owned(), message),
             Event::Reply { token, result } => self.reply(token, result),
             Event::Art { id, image } => {
                 let state = match image {
@@ -2677,10 +3992,54 @@ impl App {
 
     fn show_toast(&mut self, message: String) {
         if !message.is_empty() {
+            // One at a time: the one shown gives way.
+            self.put_toast_away();
             self.toast = message;
+            self.toast_title.clear();
+            self.toast_timed = true;
             self.toast_left = TOAST_SHOWN;
             self.dirty = true;
         }
+    }
+
+    /// A notice: what the system says went wrong, under its title. It
+    /// stays until Back puts it away or another takes its place.
+    fn show_notice(&mut self, title: String, message: String) {
+        self.show_toast(if message.is_empty() { title.clone() } else { message });
+        self.toast_title = title;
+        self.toast_timed = false;
+    }
+
+    /// A speaker's playback failure in words, as Sonora puts it.
+    fn cannot_play(&self, e: &model::PlaybackError) -> String {
+        if !e.service_text.is_empty() {
+            return e.service_text.clone();
+        }
+        let reason = match e.status.as_str() {
+            s if s.ends_with("_STREAM_LIMIT") => Some(Key::CannotPlayStreamLimit),
+            "ERROR_UNSUPPORTED_FORMAT" => Some(Key::CannotPlayFormat),
+            "ERROR_CANT_CONNECT" => Some(Key::CannotPlayConnect),
+            "ERROR_CANNOT_PLAY" => Some(Key::CannotPlayRefused),
+            "ERROR_NOT_FOUND" => Some(Key::CannotPlayMissing),
+            "ERROR_NO_PERMISSION" => Some(Key::CannotPlayPermission),
+            "ERROR_CORRUPT_FILE" => Some(Key::CannotPlayCorrupt),
+            "ERROR_NO_PLAYABLE_CONTENT" => Some(Key::CannotPlayEmpty),
+            _ => None,
+        };
+        let reason = reason.map(|k| self.t(k).to_owned()).unwrap_or_else(|| e.status.clone());
+        // The machine is named only when reaching it was the trouble.
+        let reach = !e.host.is_empty() && matches!(e.status.as_str(), "ERROR_CANT_CONNECT" | "ERROR_NOT_FOUND");
+        let key = if reach { Key::CannotPlayStream } else { Key::CannotPlayDetail };
+        strings::fill(self.t(key), &[("room", &e.room), ("item", &e.title), ("service", &e.service), ("host", &e.host), ("reason", &reason)]).trim().to_owned()
+    }
+
+    /// The message shown goes, over 200 ms.
+    fn put_toast_away(&mut self) {
+        if self.toast_left > 0.0 && !self.toast.is_empty() {
+            self.toast_leaving = Some((std::mem::take(&mut self.toast), std::mem::take(&mut self.toast_title), TOAST_OUT));
+        }
+        self.toast_left = 0.0;
+        self.dirty = true;
     }
 
     // ---- commands ----
@@ -2714,6 +4073,79 @@ impl App {
         self.volume_local = Some((level, 0.0));
         let body = if grouped { format!("{{\"level\":{level},\"group\":true}}") } else { format!("{{\"level\":{level}}}") };
         self.zone_post("volume", body);
+    }
+
+    /// The keys on the volume page, as CR300 has them: with hold of a
+    /// bar, the wheel turns it two at a step and OK or Back lets it go;
+    /// the volume keys turn the row the wheel is on, and Play/Pause (the
+    /// player has no Mute key) mutes or unmutes it. True when the key was
+    /// taken.
+    fn mixer_input(&mut self, input: Input) -> bool {
+        let focused = match self.top() {
+            Screen::List(l) => l.entries.get(l.drum.focus()).map(|e| e.action.clone()),
+            _ => None,
+        };
+        let row = match focused {
+            Some(Action::HoldVolume(uuid, group)) => Some((uuid, group)),
+            _ => None,
+        };
+        if let Some((uuid, group)) = self.mixer_held.clone() {
+            match input {
+                Input::WheelClockwise => {
+                    self.mixer_nudge(&uuid, group, 2);
+                    return true;
+                }
+                Input::WheelCounterclockwise => {
+                    self.mixer_nudge(&uuid, group, -2);
+                    return true;
+                }
+                Input::Select | Input::Back => {
+                    self.mixer_held = None;
+                    self.refresh(|_| false);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        let Some((uuid, group)) = row else { return false };
+        match input {
+            Input::VolumeUp => self.mixer_nudge(&uuid, group, KEY_VOLUME_STEP),
+            Input::VolumeDown => self.mixer_nudge(&uuid, group, -KEY_VOLUME_STEP),
+            Input::PlayPause => {
+                let Some(zone) = self.zone(&uuid) else { return true };
+                let muted = if group { zone.group_muted } else { zone.muted };
+                if let Some(z) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) {
+                    if group {
+                        z.group_muted = !muted;
+                    } else {
+                        z.muted = !muted;
+                    }
+                }
+                self.act(Action::Mute { uuid, group, muted: !muted }, Kind::Mixer);
+                self.refresh(|_| false);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// One row of the volume page louder or softer, shown at once.
+    fn mixer_nudge(&mut self, uuid: &str, group: bool, by: i32) {
+        let Some(zone) = self.zone(uuid) else { return };
+        let now = if group { zone.group_volume } else { zone.volume };
+        let level = (now + by).clamp(0, 100);
+        if level == now {
+            return;
+        }
+        if let Some(z) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) {
+            if group {
+                z.group_volume = level;
+            } else {
+                z.volume = level;
+            }
+        }
+        self.keep_slider(Slide::Volume(uuid.to_owned(), group), level as i64);
+        self.refresh(|_| false);
     }
 
     fn transport(&mut self, input: Input) {
@@ -2819,16 +4251,31 @@ impl App {
             };
             self.post(format!("/api/zones/{}/delegate", encode(uuid)), format!("{{\"heir\":{}}}", json_string(&heir)));
             self.set_room(heir);
-        } else if member {
-            self.requests.push(Request::Delete { path: format!("/api/zones/{}/group", encode(uuid)) });
         } else {
-            self.post(format!("/api/zones/{}/group", encode(uuid)), format!("{{\"coordinator\":{}}}", json_string(&lead_uuid)));
+            // The tick moves at once; the speakers take a while to say so.
+            let member = self.group_wanted.get(uuid).map_or(member, |w| w.0);
+            if member {
+                self.requests.push(Request::Delete { path: format!("/api/zones/{}/group", encode(uuid)) });
+            } else {
+                self.post(format!("/api/zones/{}/group", encode(uuid)), format!("{{\"coordinator\":{}}}", json_string(&lead_uuid)));
+            }
+            self.group_wanted.insert(uuid.to_owned(), (!member, 0.0));
+            self.refresh(|_| false);
         }
     }
 
     /// The room an alarm is sounding (or snoozed) in: the room in hand
     /// first, then any other.
-    fn ringing(&self) -> Option<&Zone> {
+    /// The clock's chips: Snooze while an alarm sounds, Stop while one
+    /// sounds or is put off.
+    pub(crate) fn clock_chips(&self) -> (bool, bool) {
+        match self.ringing() {
+            Some(z) => (z.transport.alarm_running, true),
+            None => (false, false),
+        }
+    }
+
+    pub(crate) fn ringing(&self) -> Option<&Zone> {
         let mine = self.controlled().filter(|z| z.transport.alarm_running || z.transport.snooze_running);
         mine.or_else(|| self.household_zones().into_iter().find(|z| z.is_coordinator && z.transport.alarm_running))
     }
@@ -2841,6 +4288,31 @@ impl App {
 
     /// A row for each scene: those that are on first, in the order they
     /// were set, then the rest as they were made (Sonora's orderScenes).
+    /// The Scenes page: the scenes, then a new scene as the last row, its
+    /// Plus in the accent (CR300's).
+    fn scene_list(&self) -> Vec<Entry> {
+        let mut entries = self.scene_rows(&self.scenes);
+        let mut add = Entry::new(self.t(Key::SceneAdd), Action::SceneOpen(None)).adds("Plus");
+        add.dim = self.scenes.get("households").and_then(|v| v.as_array()).is_none_or(|h| h.is_empty());
+        entries.push(add);
+        entries
+    }
+
+    /// The Scenes page's rows made again where it is open (a scene set,
+    /// ended, or a second of one's time gone).
+    fn redo_scene_list(&mut self) {
+        let rows = self.scene_list();
+        for screen in &mut self.stack {
+            if let Screen::List(l) = screen {
+                if l.kind == Kind::Scenes && !l.loading {
+                    l.total = rows.len();
+                    l.entries = rows.clone();
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
     fn scene_rows(&self, value: &serde_json::Value) -> Vec<Entry> {
         let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
         let active = value.get("active").cloned().unwrap_or_default();
@@ -2852,8 +4324,43 @@ impl App {
         on.iter().copied().map(|s| (s, true)).chain(off.map(|s| (s, false)))
             .map(|(s, live)| {
                 let id = text(s, "id");
-                let entry = Entry::opens(text(s, "name"), Kind::SceneMenu(id.clone())).detail(self.scene_summary(s));
-                if live { entry.value(self.t(Key::On)) } else { entry }
+                // Setting the scene, or ending it, while that runs; else
+                // what it does, and a line a group at the left.
+                let busy = self.scene_busy.as_ref().filter(|(b, _)| *b == id).map(|(_, ended)| *ended);
+                let detail = match busy {
+                    Some(false) => self.t(Key::SceneApplying).to_owned(),
+                    Some(true) => self.t(Key::SceneEnding).to_owned(),
+                    None => self.scene_summary(s),
+                };
+                let mut entry = Entry::opens_plain(text(s, "name"), Kind::SceneMenu(id.clone())).detail(detail).lead("Sparkle");
+                entry.dim = self.scene_busy.as_ref().is_some_and(|(b, _)| *b != id);
+                if busy.is_none() {
+                    entry.parts = self.scene_parts(s);
+                }
+                if !live {
+                    return entry;
+                }
+                // A scene that is on: its time left, counting down, or
+                // CR300's infinity for one that plays until it is ended.
+                match active.get(&id).and_then(|a| a.get("ends")).and_then(|v| v.as_f64()) {
+                    Some(ends) => entry.value(sleep_clock((ends - self.now_utc as f64).ceil() as i64)),
+                    None => Entry { endless: true, ..entry },
+                }
+            })
+            .collect()
+    }
+
+    /// A scene of several groups, a line a group, for the left column.
+    fn scene_parts(&self, scene: &serde_json::Value) -> Vec<String> {
+        let groups: Vec<serde_json::Value> = scene.get("groups").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        if groups.len() < 2 {
+            return Vec::new();
+        }
+        groups
+            .iter()
+            .map(|g| {
+                let one = serde_json::json!({ "groups": [g] });
+                self.scene_summary(&one)
             })
             .collect()
     }
@@ -2944,6 +4451,207 @@ impl App {
     /// The speakers on the updates page: whether the systems are up to
     /// date, a row to update each system with something waiting, and each
     /// speaker with its software (Sonora's UpdatesPage).
+    /// The Music menu (CR300's Directory): the queue of the room in hand,
+    /// then what its system can play, in CR300's order.
+    fn music_rows(&self) -> Vec<Entry> {
+        let t = |k| self.t(k);
+        let mut rows = Vec::new();
+        let room = self.browse_room();
+        if let Some(zone) = self.controlled() {
+            let count = zone.transport.queue_length;
+            let detail = [self.group_name(zone), if count > 0 { count.to_string() } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+            rows.push(Entry::opens(t(Key::Queue), Kind::Queue).detail(detail).menu_lead("Queue"));
+        }
+        let Some(h) = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)) else { return rows };
+        // Update Now heads the system's rows while its speakers have an
+        // update waiting.
+        if self.speaker_updates.get(&h.id).and_then(|u| u.get("pending")).and_then(|v| v.as_bool()).unwrap_or(false) {
+            rows.push(Entry::opens(t(Key::UpdateNow), Kind::SpeakerUpdateAsk(h.id.clone(), String::new())).menu_lead("Update"));
+        }
+        rows.push(Entry::opens(t(Key::Playlists), Kind::Playlists).menu_lead("Playlist"));
+        rows.push(Entry::opens(t(Key::Favorites), Kind::Favorites).menu_lead("Star"));
+        // Search All Services stands under Sonos Favorites.
+        rows.push(Entry::new(t(Key::SearchAll), Action::SearchAllServices).menu_lead("Search"));
+        // The television input, for a room that has one.
+        if let Some(zone) = self.zone(&room).filter(|z| ["arc", "beam", "ray", "playbar", "playbase", "amp"].iter().any(|m| z.model.to_lowercase().contains(m))) {
+            let item = Item { title: t(Key::Tv).to_owned(), uri: format!("x-sonos-htastream:{}:spdif", zone.uuid), ..Default::default() };
+            rows.push(Entry::new(t(Key::Tv), Action::Item(Box::new(item), None)).menu_lead("Tv"));
+        }
+        // The library only where the system has a share to read from.
+        let lib = self.library.get(&h.id);
+        let has_shares = lib.and_then(|l| l.get("shares")).and_then(|v| v.as_array()).is_none_or(|s| !s.is_empty());
+        if has_shares {
+            let indexing = lib.and_then(|l| l.get("indexing")).and_then(|v| v.as_bool()).unwrap_or(false);
+            rows.push(Entry::opens(t(if indexing { Key::LibIndexing } else { Key::Library }), Kind::LibraryRoot).with(Action::Open(Kind::LibraryRoot, t(Key::Library).to_owned())).menu_lead("Folder"));
+        }
+        rows.extend(self.services_in_use(h));
+        if h.zone_uuids.iter().filter_map(|u| self.zone(u)).any(|z| z.supports_line_in) {
+            rows.push(Entry::opens(t(Key::LineIn), Kind::LineIn).menu_lead("LineIn"));
+        }
+        rows.push(Entry::opens(t(Key::AddServices), Kind::AvailableServices(h.id.clone())).with(Action::Open(Kind::AvailableServices(h.id.clone()), t(Key::AddServices).to_owned())).menu_lead("Plus"));
+        rows
+    }
+
+    /// The household's services in use, as the Music menu lists them: each
+    /// account a row of its own, the account's name under the service's
+    /// where there are several, radio first.
+    fn services_in_use(&self, h: &model::Household) -> Vec<Entry> {
+        let t = |k| self.t(k);
+        let mut rows = Vec::new();
+        let in_use: Vec<serde_json::Value> = self
+            .services
+            .as_array()
+            .and_then(|hs| hs.iter().find(|x| x.get("household").and_then(|v| v.as_str()) == Some(h.id.as_str())))
+            .and_then(|x| x.get("in_use"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
+        let sid = |v: &serde_json::Value| v.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
+        let mut services: Vec<(i64, String, String, String, String)> = in_use
+            .iter()
+            .map(|s| {
+                let id = sid(s);
+                let title = if id == 254 && h.generation == "S1" { t(Key::RadioTuneIn).to_owned() } else { text(s, "name") };
+                let several = in_use.iter().filter(|o| sid(o) == id).count() > 1;
+                let account = s.get("account_id").map(|a| a.as_str().map(str::to_owned).unwrap_or_else(|| if a.is_null() { String::new() } else { a.to_string() })).unwrap_or_default();
+                (id, title, if several { text(s, "nickname") } else { String::new() }, account, text(s, "icon"))
+            })
+            .collect();
+        services.sort_by(|a, b| (a.0 != 254).cmp(&(b.0 != 254)).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())).then(a.2.cmp(&b.2)));
+        for (id, title, sub, account, icon) in services {
+            // A service with no logo of its own keeps CR300's mark: radio's
+            // for TuneIn, a note for the rest.
+            let mut row = Entry::new(title.clone(), Action::OpenService { sid: id, account, title }).detail(sub).mark(Mark::Opens).menu_lead(if id == 254 { "Radio" } else { "Note" });
+            row.art = icon;
+            rows.push(row);
+        }
+        rows
+    }
+
+    /// Whether the system has a share for its library (not yet known counts
+    /// as having one).
+    fn has_shares(&self, household: &str) -> bool {
+        self.library.get(household).and_then(|l| l.get("shares")).and_then(|v| v.as_array()).is_none_or(|s| !s.is_empty())
+    }
+
+    /// Some system has a speaker update waiting to be started.
+    fn speaker_update_waiting(&self) -> bool {
+        self.speaker_updates.values().any(|u| u.get("pending").and_then(|v| v.as_bool()).unwrap_or(false) && u.get("updating").and_then(|v| v.as_array()).is_none_or(|a| a.is_empty()))
+    }
+
+    /// The lines at the left of Online Updates, as CR300 has them: this app,
+    /// then the speakers (a line a system where the house has both S1 and
+    /// S2), each up to date or not.
+    pub(crate) fn updates_lines(&self) -> Vec<(String, bool)> {
+        let app_ok = !matches!(self.update, Update::Available(_) | Update::Working(_));
+        let due = |h: &model::Household| {
+            self.speaker_updates.get(&h.id).is_some_and(|u| {
+                u.get("pending").and_then(|v| v.as_bool()).unwrap_or(false) || u.get("updating").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty())
+            })
+        };
+        let gens: std::collections::BTreeSet<&str> = self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect();
+        let mut lines = vec![("Sonora Pocket".to_owned(), app_ok)];
+        if gens.len() > 1 {
+            for gen in gens {
+                let ok = !self.state.households.iter().any(|h| h.generation == gen && due(h));
+                lines.push((strings::fill(self.t(Key::DevicesGen), &[("gen", gen)]), ok));
+            }
+        } else {
+            lines.push((self.t(Key::SonosDevices).to_owned(), !self.state.households.iter().any(due)));
+        }
+        lines
+    }
+
+    /// What there is to say under the lines: an update started, the
+    /// speakers' waiting updates (each build a line, by system where the
+    /// house has both), and a newer release of this app.
+    pub(crate) fn updates_news(&self) -> Vec<String> {
+        let t = |k| self.t(k);
+        let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
+        let gens: std::collections::BTreeSet<&str> = self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect();
+        let mut news = Vec::new();
+        let installing = |u: &serde_json::Value| u.get("updating").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty());
+        if self.speaker_updates.values().any(installing) {
+            news.push(t(Key::UpdateStarted).to_owned());
+        }
+        let mut total = 0;
+        let mut sections = Vec::new();
+        for h in &self.state.households {
+            let Some(u) = self.speaker_updates.get(&h.id) else { continue };
+            if !u.get("pending").and_then(|v| v.as_bool()).unwrap_or(false) || installing(u) {
+                continue;
+            }
+            // Each build, and how many speakers take it.
+            let mut builds: Vec<(String, usize)> = Vec::new();
+            for target in u.get("targets").and_then(|v| v.as_array()).into_iter().flatten() {
+                let label = model::version_label(&text(target, "display"), &text(target, "version"));
+                match builds.iter_mut().find(|(l, _)| *l == label) {
+                    Some((_, n)) => *n += 1,
+                    None => builds.push((label, 1)),
+                }
+            }
+            let lines: Vec<String> = builds
+                .iter()
+                .map(|(label, n)| {
+                    total += n;
+                    strings::fill(t(if *n == 1 { Key::UpdateLineOne } else { Key::UpdateLineOther }), &[("version", label), ("count", &n.to_string())])
+                })
+                .collect();
+            if !lines.is_empty() {
+                let head = if gens.len() > 1 && !h.generation.is_empty() { format!("{}:\n", h.generation) } else { String::new() };
+                sections.push(format!("{head}{}", lines.join("\n")));
+            }
+        }
+        if !sections.is_empty() {
+            news.push([t(if total == 1 { Key::UpdateLeadOne } else { Key::UpdateLeadOther }).to_owned(), sections.join("\n\n"), t(Key::UpdateInterrupt).to_owned()].join("\n\n"));
+        }
+        if let Update::Available(version) = &self.update {
+            news.push(format!("{}\n{SOURCE}", strings::fill(APP_UPDATE_WORDS, &[("version", version)])));
+        }
+        news
+    }
+
+    /// The lines Info & Options shows at its left: each one's name and
+    /// value.
+    pub(crate) fn info_leaders(&self) -> Vec<(String, String)> {
+        let Some(info) = &self.info else { return Vec::new() };
+        info.lines()
+            .into_iter()
+            .map(|(line, value)| {
+                let key = match line {
+                    Line::Station => Key::InfoStation,
+                    Line::Song => Key::InfoSong,
+                    Line::Artist => Key::InfoArtist,
+                    Line::Album => Key::InfoAlbum,
+                    Line::Book => Key::InfoBook,
+                    Line::Author => Key::InfoAuthor,
+                    Line::Episode => Key::InfoEpisode,
+                    Line::Podcast => Key::InfoPodcast,
+                };
+                (self.t(key).to_owned(), value)
+            })
+            .collect()
+    }
+
+    /// The picture Info & Options shows: the item's own, or the cover of
+    /// what plays.
+    pub(crate) fn info_art(&self) -> Option<ImageId> {
+        let own = self.info_own_art();
+        match own {
+            Some(art) => Some(Self::art_id(&art_path(&art, PREVIEW_ART))).filter(|id| matches!(self.art.get(id), Some((Art::Here, _)))),
+            None => self.cover().filter(|c| c.1).map(|c| c.0),
+        }
+    }
+
+    /// Info & Options' own picture, unless there is none or it could not
+    /// be had: then what plays shows its cover.
+    fn info_own_art(&self) -> Option<String> {
+        let art = self.info.as_ref().map(|i| i.art.clone()).filter(|a| !a.is_empty())?;
+        let failed = matches!(self.art.get(&Self::art_id(&art_path(&art, PREVIEW_ART))), Some((Art::Failed, _)));
+        (!failed).then_some(art)
+    }
+
     fn speaker_update_rows(&self) -> Vec<Entry> {
         let t = |k| self.t(k);
         let several = self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::BTreeSet<_>>().len() > 1;
@@ -2951,39 +4659,44 @@ impl App {
         let names = |v: &serde_json::Value, k: &str| -> Vec<String> { v.get(k).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect() };
         let mut heads = Vec::new();
         let mut rows = Vec::new();
-        let mut due_any = false;
         for h in &self.state.households {
             let update = self.speaker_updates.get(&h.id);
             let updating = update.map(|u| names(u, "updating")).unwrap_or_default();
             let pending = update.and_then(|u| u.get("pending")).and_then(|v| v.as_bool()).unwrap_or(false);
             if pending && updating.is_empty() {
-                due_any = true;
                 let label = if several { format!("{} ({})", t(Key::UpdateAll), h.generation) } else { t(Key::UpdateAll).to_owned() };
-                heads.push(Entry::opens(label, Kind::SpeakerUpdateAsk(h.id.clone(), String::new())));
+                heads.push(Entry::opens_plain(label, Kind::SpeakerUpdateAsk(h.id.clone(), String::new())).adds("Update").go());
             }
             let mut players = h.players.clone();
             players.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.role.cmp(&b.role)));
+            // A heading a system, where the house has both.
+            if several && !players.is_empty() {
+                rows.push(Entry::head(h.generation.clone()));
+            }
             for p in players {
                 let going = updating.iter().any(|n| *n == p.name || *n == p.label());
                 let target = update.and_then(|u| u.get("targets")).and_then(|v| v.as_array()).and_then(|ts| ts.iter().find(|x| text(x, "uuid") == p.uuid)).cloned();
                 let due = !going && pending && target.is_some();
+                // CR300's table: the speaker, its model under it, and at the
+                // end its version, with the build waiting (or Started) in
+                // the accent under that.
                 let mut row = if due {
-                    Entry::opens(p.label(), Kind::SpeakerUpdateAsk(h.id.clone(), p.uuid.clone()))
+                    Entry::opens_plain(p.label(), Kind::SpeakerUpdateAsk(h.id.clone(), p.uuid.clone())).go()
                 } else {
                     Entry::new(p.label(), Action::None)
                 };
-                let detail = match &target {
+                row = row.detail(p.model.clone()).value(p.version());
+                row.note = match &target {
                     _ if going => t(Key::UpdateStarted).to_owned(),
-                    Some(x) if due => format!("{}: {}", t(Key::UpdateTitle), model::version_label(&text(x, "display"), &text(x, "version"))),
-                    _ if several => format!("{} \u{b7} {}", p.model, h.generation),
-                    _ => p.model.clone(),
+                    Some(x) if due => model::version_label(&text(x, "display"), &text(x, "version")),
+                    _ => String::new(),
                 };
-                row = row.detail(detail).value(p.version());
+                row.note_glyph = due;
                 rows.push(row);
             }
         }
-        let summary = Entry::new(t(if due_any || self.speaker_updates.values().any(|u| !names(u, "updating").is_empty()) { Key::UpdatesDue } else { Key::SystemUpToDate }), Action::None);
-        let mut out = vec![summary];
+        // Whether all is up to date is said at the left (view.rs).
+        let mut out = Vec::new();
         out.extend(heads);
         out.extend(rows);
         out
@@ -3007,14 +4720,34 @@ impl App {
             }
             Slide::AlarmVolume => {
                 let Some(form) = &self.alarm_form else { return };
-                SliderScreen::new(t(Key::AlarmVolume), slide.clone(), form.volume as i64, 0, 100, 1, Shown::Plain)
+                SliderScreen::new(t(Key::AlarmVolume), slide.clone(), form.volume as i64, 0, 100, 2, Shown::Plain)
+            }
+            Slide::Seek => {
+                let Some(tr) = self.controlled().map(|z| &z.transport) else { return };
+                let Some(duration) = parse_time(&tr.track_duration).filter(|d| *d > 0.0) else { return };
+                if !tr.can_seek || tr.state == "STOPPED" {
+                    return;
+                }
+                let step = ((duration / 50.0).round() as i64).max(1);
+                SliderScreen::new(t(Key::Seek), slide.clone(), self.position as i64, 0, duration as i64, step, Shown::Plain)
+            }
+            Slide::Volume(uuid, group) => {
+                let Some(zone) = self.zone(uuid) else { return };
+                let (title, level) = if *group {
+                    (t(Key::Group), zone.group_volume)
+                } else if self.room == *uuid && zone.group_members.len() <= 1 {
+                    (zone.name.clone(), self.volume().map_or(zone.volume, |v| v.0))
+                } else {
+                    (zone.name.clone(), zone.volume)
+                };
+                SliderScreen::new(title, slide.clone(), level as i64, 0, 100, 2, Shown::Plain)
             }
             Slide::Tone(uuid, key) => {
                 let Some(zone) = self.zone(uuid) else { return };
                 match *key {
                     "bass" => SliderScreen::new(t(Key::Bass), slide.clone(), zone.bass as i64, -10, 10, 1, Shown::Signed),
                     "treble" => SliderScreen::new(t(Key::Treble), slide.clone(), zone.treble as i64, -10, 10, 1, Shown::Signed),
-                    _ => SliderScreen::new(t(Key::Balance), slide.clone(), zone.balance as i64, -100, 100, 10, Shown::Signed),
+                    _ => SliderScreen::new(t(Key::Balance), slide.clone(), zone.balance as i64, -100, 100, 4, Shown::Signed),
                 }
             }
             Slide::Setting(uuid, key) => {
@@ -3022,7 +4755,7 @@ impl App {
                 if *key == "line_in_level" {
                     SliderScreen::new(t(Key::LineInLevel), slide.clone(), now.unwrap_or(1), 1, 10, 1, Shown::Plain)
                 } else {
-                    SliderScreen::new(t(Key::AutoplayVolume), slide.clone(), now.unwrap_or(0), 0, 100, 1, Shown::Plain)
+                    SliderScreen::new(t(Key::AutoplayVolume), slide.clone(), now.unwrap_or(0), 0, 100, 2, Shown::Plain)
                 }
             }
             Slide::Eq(uuid, key) => {
@@ -3044,6 +4777,7 @@ impl App {
         slider.label = match &slider.slide {
             Slide::Tone(_, "balance") => Some(balance_label(self, slider.value as i32)),
             Slide::Setting(_, "line_in_level") => Some(strings::fill(self.t(Key::LevelN), &[("n", &slider.value.to_string())])),
+            Slide::Seek => Some(crate::model::format_time(slider.value as f32)),
             _ => None,
         };
     }
@@ -3062,23 +4796,20 @@ impl App {
                 match slide {
                     Slide::SoundVolume => self.settings.sounds_volume = value as u8,
                     Slide::Brightness => self.host_actions.push(HostAction::Brightness(value as u8)),
-                    _ => {}
+                    // The rest is sent once the wheel rests (tick).
+                    _ => slider.unsent = true,
                 }
                 if let Some(Screen::Slider(mut slider)) = self.stack.pop() {
                     self.label_slider(&mut slider);
                     self.stack.push(Screen::Slider(slider));
                 }
             }
-            Input::Select | Input::Menu => {
+            // OK or Back lets go of the slider, as CR300's do, with what
+            // it was turned to kept.
+            Input::Select | Input::Menu | Input::Back | Input::Home => {
                 let Some(Screen::Slider(slider)) = self.stack.pop() else { return };
-                self.keep_slider(slider.slide, slider.value);
-            }
-            Input::Back | Input::Home => {
-                let Some(Screen::Slider(slider)) = self.stack.pop() else { return };
-                match slider.slide {
-                    Slide::SoundVolume => self.settings.sounds_volume = slider.kept as u8,
-                    Slide::Brightness => self.host_actions.push(HostAction::Brightness(self.settings.brightness)),
-                    _ => {}
+                if slider.unsent || matches!(slider.slide, Slide::SoundVolume | Slide::Brightness) {
+                    self.keep_slider(slider.slide, slider.value);
                 }
                 if input == Input::Home {
                     self.stack.truncate(1);
@@ -3087,6 +4818,76 @@ impl App {
             Input::VolumeUp => self.change_volume(KEY_VOLUME_STEP),
             Input::VolumeDown => self.change_volume(-KEY_VOLUME_STEP),
             _ => {}
+        }
+    }
+
+    /// The picker for a time or a date, starting at what is set now.
+    fn open_picker(&mut self, goes: PickFor) {
+        let done = self.t(Key::Done).to_owned();
+        let twelve = self.locale() == 0;
+        let picker = match &goes {
+            PickFor::Alarm => {
+                let Some(form) = &self.alarm_form else { return };
+                PickerScreen::time(self.t(Key::AlarmTimeTitle).to_owned(), goes.clone(), &form.time, twelve, done)
+            }
+            PickFor::Index(household) => {
+                let now = self.library.get(household).and_then(|l| l.get("daily_refresh")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("02:00:00").to_owned();
+                PickerScreen::time(self.t(Key::IndexTime).to_owned(), goes.clone(), &now, twelve, done)
+            }
+            PickFor::SysTime(household) => {
+                let (_, _, _, h, mi) = self.sys_local(household);
+                let twelve = self.sys_time.get(household).and_then(|d| d.get("time_format")).and_then(|v| v.as_str()) != Some("24H");
+                PickerScreen::time(self.t(Key::SysTime).to_owned(), goes.clone(), &format!("{h:02}:{mi:02}"), twelve, done)
+            }
+            PickFor::SysDate(household) => {
+                let (y, mo, d, _, _) = self.sys_local(household);
+                PickerScreen::date(self.t(Key::SysDate).to_owned(), goes.clone(), y, mo, d, done)
+            }
+        };
+        self.stack.push(Screen::Picker(picker));
+    }
+
+    /// The wheel turns the column in hand, a step a notch and up for
+    /// clockwise, as a slider; OK goes on to the next column and from the
+    /// last presses Done; Back leaves what was set.
+    fn picker_input(&mut self, input: Input) {
+        let Some(Screen::Picker(picker)) = self.stack.last_mut() else { return };
+        match input {
+            Input::WheelClockwise | Input::Next => picker.step(1),
+            Input::WheelCounterclockwise | Input::Previous => picker.step(-1),
+            Input::Select | Input::PlayPause => {
+                if !picker.press() && input == Input::Select {
+                    return;
+                }
+                let Some(Screen::Picker(picker)) = self.stack.pop() else { return };
+                self.picked(picker);
+            }
+            Input::Back => {
+                self.stack.pop();
+            }
+            Input::Home => self.stack.truncate(1),
+            Input::VolumeUp => self.change_volume(KEY_VOLUME_STEP),
+            Input::VolumeDown => self.change_volume(-KEY_VOLUME_STEP),
+            _ => {}
+        }
+    }
+
+    /// Done on a picker: the value goes where it was asked for.
+    fn picked(&mut self, picker: PickerScreen) {
+        let value = picker.value();
+        match picker.goes {
+            PickFor::Alarm => self.alarm_set(AlarmChange::Time(value)),
+            PickFor::Index(household) => self.act(Action::LibraryPatch { household, body: format!("\"daily_refresh\":\"{value}:00\""), back: 0 }, Kind::Settings),
+            PickFor::SysTime(household) => {
+                let (y, mo, d, _, _) = self.sys_local(&household);
+                let body = format!("\"desired_time\":\"{y:04}-{mo:02}-{d:02} {value}:00\"");
+                self.act(Action::TimePatch { household, body, back: 0 }, Kind::Settings);
+            }
+            PickFor::SysDate(household) => {
+                let (_, _, _, h, mi) = self.sys_local(&household);
+                let body = format!("\"desired_time\":\"{value} {h:02}:{mi:02}:00\"");
+                self.act(Action::TimePatch { household, body, back: 0 }, Kind::Settings);
+            }
         }
     }
 
@@ -3103,10 +4904,26 @@ impl App {
                 self.changed_settings();
             }
             Slide::AlarmVolume => self.alarm_set(AlarmChange::Volume(value as i32)),
+            Slide::Seek => {
+                self.position = value as f32;
+                self.act(Action::SeekTo(value as f32), Kind::NowMenu);
+            }
+            Slide::Volume(uuid, group) => {
+                let level = value.clamp(0, 100);
+                if uuid == self.room && (group || self.controlled().is_some_and(|z| z.group_members.len() <= 1)) {
+                    self.volume_local = Some((level as i32, 0.0));
+                }
+                if uuid == LOCAL_UUID {
+                    self.local_command("volume", &format!("{{\"level\":{level}}}"));
+                } else {
+                    let body = if group { format!("{{\"level\":{level},\"group\":true}}") } else { format!("{{\"level\":{level}}}") };
+                    self.post(format!("/api/zones/{}/volume", encode(&uuid)), body);
+                }
+            }
             Slide::SceneLevel(g, uuid, field) => self.scene_level_kept(g, &uuid, field, value),
-            Slide::Tone(uuid, key) => self.act(Action::RoomPatch { uuid, verb: "tone", body: format!("{{\"{key}\":{value}}}"), back: false }, Kind::Rooms, false),
-            Slide::Setting(uuid, key) => self.act(Action::RoomPatch { uuid, verb: "settings", body: serde_json::json!({ key: value }).to_string(), back: false }, Kind::Rooms, false),
-            Slide::Eq(uuid, key) => self.act(Action::RoomPatch { uuid, verb: "settings", body: serde_json::json!({ "eq": { key: value } }).to_string(), back: false }, Kind::Rooms, false),
+            Slide::Tone(uuid, key) => self.act(Action::RoomPatch { uuid, verb: "tone", body: format!("{{\"{key}\":{value}}}"), back: false }, Kind::Rooms),
+            Slide::Setting(uuid, key) => self.act(Action::RoomPatch { uuid, verb: "settings", body: serde_json::json!({ key: value }).to_string(), back: false }, Kind::Rooms),
+            Slide::Eq(uuid, key) => self.act(Action::RoomPatch { uuid, verb: "settings", body: serde_json::json!({ "eq": { key: value } }).to_string(), back: false }, Kind::Rooms),
         }
         self.refresh(|_| false);
     }
@@ -3154,12 +4971,12 @@ impl App {
         let internet = fixed || !text("server").is_empty();
         let auto_dst = data.get("auto_dst").and_then(|v| v.as_bool()).unwrap_or(false);
         let patch = |body: String| Action::TimePatch { household: household.to_owned(), body, back: 0 };
-        let mut rows = vec![Entry::opens(format!("{} ({zone_label})", t(Key::SysTimeZone)), Kind::SysZones(household.to_owned()))];
+        let mut rows = vec![Entry::opens_plain(format!("{} ({zone_label})", t(Key::SysTimeZone)), Kind::SysZones(household.to_owned()))];
         if entry.as_ref().and_then(|z| z.get("dst")).and_then(|v| v.as_bool()).unwrap_or(false) {
-            rows.push(Entry::new(t(Key::Dst), patch(format!("\"auto_dst\":{}", !auto_dst))).value(self.on_off(auto_dst)));
+            rows.push(Entry::new(t(Key::Dst), patch(format!("\"auto_dst\":{}", !auto_dst))).value(self.on_off(auto_dst)).lit(auto_dst));
         }
         if !fixed {
-            rows.push(Entry::new(t(Key::InternetTime), patch(format!("\"internet_time\":{}", !internet))).value(self.on_off(internet)));
+            rows.push(Entry::new(t(Key::InternetTime), patch(format!("\"internet_time\":{}", !internet))).value(self.on_off(internet)).lit(internet));
         }
         if !internet {
             let (y, mo, d, h, mi) = self.sys_local(household);
@@ -3169,8 +4986,8 @@ impl App {
                 _ => format!("{mo:02}/{d:02}/{y}"),
             };
             let time = if text("time_format") == "24H" { format!("{h:02}:{mi:02}") } else { format!("{}:{mi:02} {}", (h + 11) % 12 + 1, if h < 12 { "AM" } else { "PM" }) };
-            rows.push(Entry::opens(format!("{} ({date})", t(Key::SysDate)), Kind::SysYear(household.to_owned())));
-            rows.push(Entry::opens(format!("{} ({time})", t(Key::SysTime)), Kind::SysHour(household.to_owned())));
+            rows.push(Entry::new(format!("{} ({date})", t(Key::SysDate)), Action::Pick(PickFor::SysDate(household.to_owned()))));
+            rows.push(Entry::new(format!("{} ({time})", t(Key::SysTime)), Action::Pick(PickFor::SysTime(household.to_owned()))));
         }
         let date_fmt = match text("date_format").as_str() {
             "MDY" => t(Key::FmtMdy),
@@ -3239,13 +5056,13 @@ impl App {
             "NONE" => Key::GroupNone,
             _ => Key::GroupWmp,
         };
-        let mut scan = Entry::opens(t(if indexing { Key::UpdatingIndex } else { Key::UpdateIndexNow }), Kind::ScanAsk(household.to_owned()));
+        let mut scan = Entry::opens_plain(t(if indexing { Key::UpdatingIndex } else { Key::UpdateIndexNow }), Kind::ScanAsk(household.to_owned()));
         if indexing {
             scan.action = Action::None;
             scan.dim = true;
         }
         let schedule = if daily.is_empty() { format!("\"daily_refresh\":\"{time}:00\"") } else { "\"daily_refresh\":\"\"".to_owned() };
-        let mut when = Entry::opens(format!("{} ({})", t(Key::IndexTime), self.clock_label(&time)), Kind::IndexTimes(household.to_owned()));
+        let mut when = Entry::opens_plain(format!("{} ({})", t(Key::IndexTime), self.clock_label(&time)), Kind::Library(String::new())).with(Action::Pick(PickFor::Index(household.to_owned())));
         if daily.is_empty() {
             when.action = Action::None;
             when.dim = true;
@@ -3253,10 +5070,10 @@ impl App {
         vec![
             Entry::opens(t(Key::LibrarySetup), Kind::Shares(household.to_owned())),
             scan,
-            Entry::new(t(Key::ScheduleIndex), Action::LibraryPatch { household: household.to_owned(), body: schedule, back: 0 }).value(self.on_off(!daily.is_empty())),
+            Entry::new(t(Key::ScheduleIndex), Action::LibraryPatch { household: household.to_owned(), body: schedule, back: 0 }).value(self.on_off(!daily.is_empty())).lit(!daily.is_empty()),
             when,
             Entry::opens(t(Key::Compilations), Kind::Compilations(household.to_owned())).value(t(group)),
-            Entry::new(t(Key::ViewContributing), Action::ToggleContributing).value(self.on_off(self.settings.library_contributing)),
+            Entry::new(t(Key::ViewContributing), Action::ToggleContributing).value(self.on_off(self.settings.library_contributing)).lit(self.settings.library_contributing),
             Entry::opens(t(Key::SortFoldersBy), Kind::FolderSorts).value(t(folder_sort_key(&self.settings.folder_sort))),
         ]
     }
@@ -3272,13 +5089,34 @@ impl App {
         }
     }
 
+    /// Ask the backend about the account, or change it: the answer is its
+    /// state either way.
+    fn account_ask(&mut self, path: &str, body: String, changes: bool) {
+        let token = self.next_id;
+        self.next_id += 1;
+        self.account_token = Some((token, changes));
+        let path = path.to_owned();
+        self.requests.push(if changes { Request::PostFor { token, path, body } } else { Request::Get { token, path } });
+    }
+
+    /// The keyboard for the account's email or its password.
+    fn open_account_field(&mut self, purpose: Purpose) {
+        let (label, done) = if purpose == Purpose::AccountEmail { (Key::AccountEmail, Key::Ok) } else { (Key::Password, Key::SignIn) };
+        let mut entry = EntryScreen::new(self.t(Key::AccountTitle).to_owned(), self.t(label).to_owned(), self.t(done), self.t(Key::Space), 200);
+        entry.purpose = purpose;
+        if purpose == Purpose::AccountEmail {
+            entry.text = self.account_email.clone();
+        }
+        self.stack.push(Screen::Entry(entry));
+    }
+
     fn open_share_field(&mut self, purpose: Purpose) {
         let key = match purpose {
             Purpose::SharePath => Key::SharePath,
             Purpose::ShareUser => Key::ShareUser,
             _ => Key::SharePass,
         };
-        let mut entry = EntryScreen::new(self.t(Key::AddShare).to_owned(), self.t(key).to_owned(), self.t(Key::Ok), self.t(Key::Delete), 200);
+        let mut entry = EntryScreen::new(self.t(Key::AddShare).to_owned(), self.t(key).to_owned(), self.t(Key::Ok), self.t(Key::Space), 200);
         entry.purpose = purpose;
         self.stack.push(Screen::Entry(entry));
     }
@@ -3322,6 +5160,7 @@ impl App {
                             row = row.detail(nick);
                         }
                         row.art = icon(s);
+                        row.initials = text(s, "initials");
                         row
                     })
                     .collect()
@@ -3348,9 +5187,10 @@ impl App {
                                 _ => String::new(),
                             }
                         };
-                        let mut row = if unpairable { Entry::new(text(s, "name"), Action::None) } else { Entry::opens(text(s, "name"), Kind::ServiceLink(household.clone(), sid, String::new(), false)) };
+                        let mut row = if unpairable { Entry::new(text(s, "name"), Action::None) } else { Entry::opens_plain(text(s, "name"), Kind::ServiceLink(household.clone(), sid, String::new(), false)) };
                         row.dim = unpairable;
                         row.art = icon(s);
+                        row.initials = text(s, "initials");
                         row.detail(detail)
                     })
                     .collect()
@@ -3408,6 +5248,18 @@ impl App {
         }
     }
 
+    /// The logo of the service being signed in to, as its list showed it.
+    pub(crate) fn link_logo(&self) -> Option<String> {
+        let sid = self.link.as_ref()?.sid;
+        let icon = self.services.as_array()?.iter().flat_map(|h| {
+            ["in_use", "available"].into_iter().flat_map(move |k| h.get(k).and_then(|v| v.as_array()).into_iter().flatten())
+        })
+        .find(|s| s.get("id").and_then(|v| v.as_i64()) == Some(sid))
+        .and_then(|s| s.get("icon").and_then(|v| v.as_str()))
+        .filter(|i| !i.is_empty())?;
+        Some(art_path(icon, PREVIEW_ART))
+    }
+
     fn link_reply(&mut self, step: LinkStep, result: Result<String, String>) {
         let value = result.as_ref().ok().and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok()).unwrap_or_default();
         // The backend says why in its "detail" when it refuses.
@@ -3417,9 +5269,11 @@ impl App {
         };
         if let LinkStep::Remove = step {
             let name = std::mem::take(&mut self.removing_service);
-            let text = if result.is_ok() { strings::fill(self.t(Key::ServiceRemovedToast), &[("service", &name)]) } else { strings::fill(self.t(Key::ServiceRemoveFailed), &[("service", &name), ("error", &error)]) };
-            self.show_toast(text);
-            return self.refresh(|k| matches!(k, Kind::MyServices(_) | Kind::AvailableServices(_)));
+            if result.is_ok() {
+                self.show_toast(strings::fill(self.t(Key::ServiceRemovedToast), &[("service", &name)]));
+            }
+            self.removal = Some(result.map(|_| ()).map_err(|_| strings::fill(self.t(Key::ServiceRemoveFailed), &[("service", &name), ("error", &error)])));
+            return self.refresh(|k| matches!(k, Kind::MyServices(_) | Kind::AvailableServices(_) | Kind::ServiceRemoving));
         }
         let Some(link) = &mut self.link else { return };
         let linked = value.get("linked").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -3507,11 +5361,27 @@ impl App {
     /// About My Sonos System, as CR300 has it: the app, then every
     /// speaker of every system with its model, serial number, software,
     /// hardware and address.
+    /// What About Sonora says under the logo, a line each.
+    pub(crate) fn about_sonora_lines(&self) -> Vec<String> {
+        let mut lines = vec![format!("Sonora Pocket {} \u{b7} {}", env!("CARGO_PKG_VERSION"), self.device.name)];
+        lines.push(strings::fill(self.t(Key::AboutLicense), &[("license", "AGPL-3.0-only")]));
+        lines.push(SOURCE.trim_start_matches("https://").to_owned());
+        lines.extend(self.t(Key::AboutTrademark).lines().map(str::to_owned));
+        lines
+    }
+
     fn about_prose(&self) -> String {
+        // A newer release said beside the version, and where the notices
+        // for what the app is made with are, as CR300 has them.
+        let newer = match &self.update {
+            Update::Available(version) => format!(" ({})", strings::fill(APP_UPDATE_WORDS, &[("version", version)])),
+            _ => String::new(),
+        };
         let mut lines = vec![
-            format!("Sonora Pocket {} ({})", env!("CARGO_PKG_VERSION"), self.device.name),
+            format!("Sonora Pocket {} ({}){newer}", env!("CARGO_PKG_VERSION"), self.device.name),
             strings::fill(self.t(Key::AboutLicense), &[("license", "AGPL-3.0-only")]),
             SOURCE.to_owned(),
+            format!("{SOURCE}/blob/main/THIRD-PARTY-NOTICES.md"),
             self.t(Key::AboutTrademark).to_owned(),
         ];
         for h in &self.state.households {
@@ -3541,35 +5411,49 @@ impl App {
         let flag = |k: &str| extras.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
         let switch = |label: Key, k: &str| {
             let body = serde_json::json!({ k: !flag(k) }).to_string();
-            Entry::new(t(label), Action::RoomPatch { uuid: uuid.to_owned(), verb: "settings", body, back: false }).value(self.on_off(flag(k)))
+            Entry::new(t(label), Action::RoomPatch { uuid: uuid.to_owned(), verb: "settings", body, back: false }).value(self.on_off(flag(k))).lit(flag(k))
         };
         let icon = zone.room_icon.strip_prefix("x-rincon-roomicon:").unwrap_or("");
         let icon_label = room_names(self.locale()).into_iter().find(|(k, _)| *k == icon).map(|(_, l)| l).unwrap_or("");
-        // The speakers the room is made of, each opening its picture and
-        // what it says of itself: a pair's halves left, then right.
-        let mut halves: Vec<_> = self.state.households.iter().flat_map(|h| h.players.iter()).filter(|p| p.zone == uuid).collect();
-        halves.sort_by(|a, b| a.role.cmp(&b.role));
-        let mut rows: Vec<Entry> = halves
-            .iter()
-            .map(|p| {
-                let title = if p.role.is_empty() { t(Key::About).to_owned() } else { format!("{} ({})", t(Key::About), p.role) };
-                Entry::opens(title, Kind::AboutPlayer(p.uuid.clone())).with(Action::Open(Kind::AboutPlayer(p.uuid.clone()), p.label())).value(p.model.clone())
-            })
-            .collect();
-        if rows.is_empty() {
-            rows.push(Entry::opens(t(Key::About), Kind::AboutPlayer(uuid.to_owned())).with(Action::Open(Kind::AboutPlayer(uuid.to_owned()), zone.name.clone())).value(zone.model.clone()));
+        // What the room is made of is at the page's left (view.rs).
+        let mut rows: Vec<Entry> = Vec::new();
+        rows.extend([
+            Entry::opens_plain(format!("{} ({})", t(Key::RoomName), zone.name), Kind::RoomNames(uuid.to_owned())),
+            // The room's picture at the row's end; its name where there is none.
+            match crate::room_icon::id(&zone.room_icon, crate::room_icon::ROW).filter(|id| self.images.contains(*id)) {
+                Some(id) => Entry { trail_picture: Some(id), ..Entry::opens_plain(t(Key::RoomIcon), Kind::RoomIcons(uuid.to_owned())) },
+                None => Entry::opens_plain(t(Key::RoomIcon), Kind::RoomIcons(uuid.to_owned())).value(icon_label),
+            },
+            switch(if zone.paired { Key::StatusLights } else { Key::StatusLight }, "status_light"),
+            // The page is named for the room too, unless it has nothing to set.
+            Entry::opens(t(Key::MusicEq), Kind::RoomEq(uuid.to_owned())).with(Action::Open(
+                Kind::RoomEq(uuid.to_owned()),
+                if zone.fixed_output { t(Key::MusicEq).to_owned() } else { format!("{} - {}", t(Key::MusicEq), zone.name) },
+            )),
+        ]);
+        // A speaker that does not say what color it is is told here, from
+        // the colors its model came in: each half of a pair on its own row.
+        for (id, role) in self.room_sides(uuid) {
+            let Some(f) = self.player_details.get(&id) else { continue };
+            let colors = f.get("colors").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let reported = f.get("color_reported").and_then(|v| v.as_bool()).unwrap_or(false);
+            let online = f.get("online").and_then(|v| v.as_bool()).unwrap_or(true);
+            if !online || reported || colors.is_empty() {
+                continue;
+            }
+            let choice = f.get("color_choice").and_then(|v| v.as_str()).unwrap_or("");
+            let shown = colors.iter().find(|c| c.get("key").and_then(|k| k.as_str()) == Some(choice)).and_then(|c| c.get("name")).and_then(|n| n.as_str()).unwrap_or(t(Key::ColorUnknown));
+            let label = if role.is_empty() { t(Key::RoomColor).to_owned() } else { format!("{} ({role})", t(Key::RoomColor)) };
+            rows.push(Entry::opens(label, Kind::PlayerColor(id)).value(shown));
         }
         rows.extend([
-            Entry::opens(format!("{} ({})", t(Key::RoomName), zone.name), Kind::RoomNames(uuid.to_owned())),
-            Entry::opens(t(Key::RoomIcon), Kind::RoomIcons(uuid.to_owned())).value(icon_label),
-            switch(if zone.paired { Key::StatusLights } else { Key::StatusLight }, "status_light"),
-            Entry::opens(t(Key::MusicEq), Kind::RoomEq(uuid.to_owned())),
         ]);
         if has("line_in_level") {
             let name = extras.get("line_in_name").and_then(|v| v.as_str()).unwrap_or("");
             rows.push(Entry::new(format!("{} ({name})", t(Key::LineInName)), Action::RoomType(uuid.to_owned(), true)));
             let level = extras.get("line_in_level").and_then(|v| v.as_i64()).unwrap_or(0);
-            rows.push(slide_row(t(Key::LineInLevel), Slide::Setting(uuid.to_owned(), "line_in_level"), strings::fill(t(Key::LevelN), &[("n", &level.to_string())])));
+            let label = strings::fill(t(Key::LevelN), &[("n", &level.to_string())]);
+            rows.push(Entry::opens(t(Key::LineInLevel), Kind::RoomChoice(uuid.to_owned(), RoomField::LineInLevel)).value(label));
         }
         if has("autoplay_room") {
             let room = extras.get("autoplay_room").and_then(|v| v.as_str()).unwrap_or("");
@@ -3597,9 +5481,9 @@ impl App {
             rows.push(switch(Key::IrRepeater, "ir_repeater"));
         }
         if zone.paired {
-            rows.push(Entry::opens(t(Key::SeparatePair), Kind::RoomSeparateAsk(uuid.to_owned())));
+            rows.push(Entry::opens_plain(t(Key::SeparatePair), Kind::RoomSeparateAsk(uuid.to_owned())));
         } else if zone.can_stereo_pair() {
-            rows.push(Entry::opens(t(Key::CreatePair), Kind::RoomPair(uuid.to_owned())));
+            rows.push(Entry::opens_plain(t(Key::CreatePair), Kind::RoomPair(uuid.to_owned())));
         }
         rows
     }
@@ -3619,7 +5503,7 @@ impl App {
         if zone.has_balance != Some(false) {
             rows.push(slide(Key::Balance, Slide::Tone(uuid.to_owned(), "balance"), balance_label(self, zone.balance)));
         }
-        rows.push(Entry::new(t(Key::Loudness), Action::RoomPatch { uuid: uuid.to_owned(), verb: "tone", body: format!("{{\"loudness\":{}}}", !zone.loudness), back: false }).value(self.on_off(zone.loudness)));
+        rows.push(Entry::new(t(Key::Loudness), Action::RoomPatch { uuid: uuid.to_owned(), verb: "tone", body: format!("{{\"loudness\":{}}}", !zone.loudness), back: false }).value(self.on_off(zone.loudness)).lit(zone.loudness));
         let extras = self.extras(uuid).cloned().unwrap_or_default();
         let eq = extras.get("eq").cloned().unwrap_or_default();
         let patch = |body: serde_json::Value| Action::RoomPatch { uuid: uuid.to_owned(), verb: "settings", body: body.to_string(), back: false };
@@ -3627,7 +5511,7 @@ impl App {
             let Some(value) = eq.get(key).and_then(|v| v.as_i64()) else { continue };
             match kind {
                 'l' => rows.push(slide(label, Slide::Eq(uuid.to_owned(), key), if key == "AudioDelay" { value.to_string() } else { signed(value) })),
-                's' => rows.push(Entry::new(t(label), patch(serde_json::json!({ "eq": { key: if value == 1 { 0 } else { 1 } } }))).value(self.on_off(value == 1))),
+                's' => rows.push(Entry::new(t(label), patch(serde_json::json!({ "eq": { key: if value == 1 { 0 } else { 1 } } }))).value(self.on_off(value == 1)).lit(value == 1)),
                 _ => rows.push(choice(label, RoomField::Eq(key), eq_choices(key).into_iter().find(|(v, _)| *v == value).map(|(_, l)| eq_choice_label(self, l)).unwrap_or_default())),
             }
         }
@@ -3636,12 +5520,12 @@ impl App {
             rows.push(choice(Key::SpeechLevel, RoomField::SpeechLevel, t(SPEECH_LEVELS.iter().find(|(v, _)| *v == level).map_or(Key::LevelLow, |(_, k)| *k)).to_owned()));
         }
         if let Some(on) = extras.get("trueplay").and_then(|v| v.as_bool()) {
-            rows.push(Entry::new(t(Key::Trueplay), patch(serde_json::json!({ "trueplay": !on }))).value(self.on_off(on)));
+            rows.push(Entry::new(t(Key::Trueplay), patch(serde_json::json!({ "trueplay": !on }))).value(self.on_off(on)).lit(on));
         }
         if let Some(locked) = extras.get("button_lock").and_then(|v| v.as_bool()) {
-            rows.push(Entry::new(t(Key::TouchControls), patch(serde_json::json!({ "button_lock": !locked }))).value(self.on_off(!locked)));
+            rows.push(Entry::new(t(Key::TouchControls), patch(serde_json::json!({ "button_lock": !locked }))).value(self.on_off(!locked)).lit(!locked));
         }
-        rows.push(Entry::opens(t(Key::ResetAll), Kind::RoomResetAsk(uuid.to_owned())));
+        rows.push(Entry::opens_plain(t(Key::ResetAll), Kind::RoomResetAsk(uuid.to_owned())).with(Action::Open(Kind::RoomResetAsk(uuid.to_owned()), t(Key::ResetAsk).to_owned())));
         rows
     }
 
@@ -3660,6 +5544,9 @@ impl App {
                 rows.extend(rooms.into_iter().map(|z| Entry::new(z.name.clone(), set(serde_json::json!({ "autoplay_room": z.uuid }))).check(z.uuid == now)));
                 rows
             }
+            RoomField::LineInLevel => (1..=10)
+                .map(|n| Entry::new(strings::fill(self.t(Key::LevelN), &[("n", &n.to_string())]), set(serde_json::json!({ "line_in_level": n }))).check(int("line_in_level") == Some(n)))
+                .collect(),
             RoomField::SpeechLevel => {
                 let max = extras.get("speech_max").and_then(|v| v.as_bool()).unwrap_or(false);
                 SPEECH_LEVELS.iter().filter(|(v, _)| *v < 4 || max).map(|(v, k)| Entry::new(self.t(*k), set(serde_json::json!({ "speech_level": v }))).check(int("speech_level").unwrap_or(1) == *v)).collect()
@@ -3695,7 +5582,14 @@ impl App {
                 Info::of_item(item, browsing)
             }
             None => match self.controlled() {
-                Some(z) => Info::of_transport(&z.transport),
+                Some(z) => {
+                    let mut info = Info::of_transport(&z.transport);
+                    // A picture the speaker serves itself is a path on it.
+                    if info.art.starts_with('/') {
+                        info.art = format!("http://{}:1400{}", z.host, info.art);
+                    }
+                    info
+                }
                 None => return,
             },
         };
@@ -3824,7 +5718,7 @@ impl App {
         let kind = info.kind();
         let episode = info.episode();
         let favorite = match info.favorite() {
-            Some(f) => Entry::new(t(Key::RemoveFavorite), Action::InfoDo(InfoAct::RemoveFavorite(f.id.clone()))),
+            Some(f) => Entry::new(t(Key::RemoveFavorite), Action::InfoDo(InfoAct::RemoveFavorite(f.id.clone()))).menu_lead("Star"),
             None => {
                 let key = if info.station {
                     Key::AddStationFavorite
@@ -3837,7 +5731,7 @@ impl App {
                 } else {
                     Key::AddSongFavorite
                 };
-                Entry::new(t(key), Action::InfoDo(InfoAct::AddFavorite))
+                Entry::new(t(key), Action::InfoDo(InfoAct::AddFavorite)).menu_lead("Star")
             }
         };
         let open = |label: String, id: &str| Entry::opens(label.clone(), Kind::Service { sid: info.sid, item: id.to_owned() });
@@ -3847,7 +5741,8 @@ impl App {
                 rows.push(match info.my_station() {
                     Some(s) => Entry::new(t(Key::RemoveMyStations), Action::InfoDo(InfoAct::RemoveMyStation(s.id.clone()))),
                     None => Entry::new(t(Key::AddMyStations), Action::InfoDo(InfoAct::AddMyStation)),
-                });
+                }
+                .menu_lead("Radio"));
             }
             rows.push(favorite);
             return rows;
@@ -3859,13 +5754,13 @@ impl App {
         let menu = info.menu_rows();
         let mut rows = Vec::new();
         if related_play && !menu.iter().any(|(i, _)| i == "RelatedPlay") {
-            rows.push(Entry::new(t(Key::StartRadio), Action::InfoDo(InfoAct::StartRadio)));
+            rows.push(Entry::new(t(Key::StartRadio), Action::InfoDo(InfoAct::StartRadio)).menu_lead("Radio"));
         }
         for (item, label) in menu {
             if item == "RelatedPlay" {
-                rows.push(Entry::new(label, Action::InfoDo(InfoAct::StartRadio)));
+                rows.push(Entry::new(label, Action::InfoDo(InfoAct::StartRadio)).menu_lead("Radio"));
             } else if info.item.is_some() || !info.provider_id.is_empty() {
-                rows.push(Entry::new(label.clone(), Action::InfoDo(InfoAct::ServiceFavorite(item.starts_with("Add"), label))));
+                rows.push(Entry::new(label.clone(), Action::InfoDo(InfoAct::ServiceFavorite(item.starts_with("Add"), label))).menu_lead("Heart"));
             }
         }
         for r in ext.get("related").and_then(|v| v.as_array()).into_iter().flatten() {
@@ -3904,7 +5799,7 @@ impl App {
         for l in ext.get("links").and_then(|v| v.as_array()).into_iter().flatten() {
             let label = text(l, "label");
             if !label.is_empty() && text(l, "type") != "openUrl" {
-                rows.push(Entry::new(label, Action::InfoDo(InfoAct::Link { url: text(l, "url"), success: text(l, "success"), failure: text(l, "failure") })));
+                rows.push(Entry::new(label, Action::InfoDo(InfoAct::Link { url: text(l, "url"), success: text(l, "success"), failure: text(l, "failure") })).menu_lead("Link"));
             }
         }
         rows.push(favorite);
@@ -3914,7 +5809,13 @@ impl App {
         };
         if kind != "audiobook" && !playlist_uri.is_empty() {
             let key = if kind == "album" { Key::AddAlbumPlaylist } else if episode { Key::AddEpisodePlaylist } else { Key::AddSongPlaylist };
-            rows.push(Entry::opens(t(key), Kind::PlaylistPick));
+            rows.push(Entry::opens(t(key), Kind::PlaylistPick).menu_lead("Playlist"));
+        }
+        // A row with no glyph of its own has CR300's sparkle.
+        for row in &mut rows {
+            if row.glyph.is_none() {
+                *row = std::mem::replace(row, Entry::new("", Action::None)).menu_lead("Sparkle");
+            }
         }
         rows
     }
@@ -3999,26 +5900,30 @@ impl App {
                 } else {
                     form.music_title.clone()
                 };
+                // As CR300 has them: only Advanced goes on with a chevron;
+                // the room shows its name; Save stands in the accent under a
+                // hairline.
                 let mut rows = vec![
-                    Entry::new(t(Key::AlarmToggle), Action::AlarmSet(AlarmChange::Enabled)).value(self.on_off(form.enabled)),
-                    Entry::opens(format!("{} ({})", t(Key::AlarmTime), form.time), Kind::AlarmHour),
+                    Entry::new(t(Key::AlarmToggle), Action::AlarmSet(AlarmChange::Enabled)).value(self.on_off(form.enabled)).lit(form.enabled),
+                    Entry::opens(format!("{} ({})", t(Key::AlarmTime), self.clock_label(&form.time)), Kind::Alarms).with(Action::Pick(PickFor::Alarm)).plain(),
                     Entry::opens(t(Key::AlarmRoom), Kind::AlarmRoom).value(room),
-                    Entry::opens(format!("{} ({music})", t(Key::AlarmMusic)), Kind::AlarmMusic),
-                    Entry { mark: crate::drum::Mark::Opens, ..Entry::new(format!("{} ({})", t(Key::AlarmFrequency), self.when_label(form)), Action::AlarmFrequency) },
-                    slide_row(t(Key::AlarmVolume), Slide::AlarmVolume, form.volume.to_string()),
+                    Entry::opens(format!("{} ({music})", t(Key::AlarmMusic)), Kind::AlarmMusic).plain(),
+                    Entry::new(format!("{} ({})", t(Key::AlarmFrequency), self.when_label(form)), Action::AlarmFrequency),
+                    Entry::new(t(Key::AlarmVolume), Action::Slide(Slide::AlarmVolume)),
                     Entry::opens(t(Key::Advanced), Kind::AlarmAdvanced),
-                    Entry::new(t(Key::AlarmSave), Action::AlarmSave),
+                    Entry::head(""),
+                    Entry { dim: form.room.is_empty(), ..Entry::new(t(Key::AlarmSave), Action::AlarmSave).go() },
                 ];
                 if form.id.is_some() {
-                    rows.push(Entry::opens(t(Key::AlarmDeleteTitle), Kind::AlarmDelete));
+                    rows.push(Entry::opens(t(Key::AlarmDeleteTitle), Kind::AlarmDelete).plain());
                 }
                 rows
             }
             Kind::AlarmAdvanced => vec![
                 Entry::opens(t(Key::AlarmDuration), Kind::AlarmLength).value(if form.no_limit { t(Key::NoLimit).to_owned() } else { length(&form.duration) }),
-                Entry::new(t(Key::IncludeGrouped), Action::AlarmSet(AlarmChange::Linked)).value(self.on_off(form.linked)),
-                Entry::new(t(Key::ShowClock), Action::AlarmSet(AlarmChange::ShowClock)).value(self.on_off(form.show_clock)),
-                Entry::new(t(Key::AlarmShuffle), Action::AlarmSet(AlarmChange::Shuffle)).value(self.on_off(form.shuffle)),
+                Entry::new(t(Key::IncludeGrouped), Action::AlarmSet(AlarmChange::Linked)).value(self.on_off(form.linked)).lit(form.linked),
+                Entry::new(t(Key::ShowClock), Action::AlarmSet(AlarmChange::ShowClock)).value(self.on_off(form.show_clock)).lit(form.show_clock),
+                Entry::new(t(Key::AlarmShuffle), Action::AlarmSet(AlarmChange::Shuffle)).value(self.on_off(form.shuffle)).lit(form.shuffle),
             ],
             Kind::AlarmRoom => {
                 let mut zones = self.household_zones();
@@ -4028,18 +5933,10 @@ impl App {
             Kind::AlarmFrequency => {
                 let (once, days) = self.alarm_draft.clone().unwrap_or((form.once, form.days.clone()));
                 let day_keys = [Key::DayLong0, Key::DayLong1, Key::DayLong2, Key::DayLong3, Key::DayLong4, Key::DayLong5, Key::DayLong6];
-                std::iter::once(Entry::new(t(Key::AlarmOnce), Action::AlarmSet(AlarmChange::Once)).check(once))
-                    .chain((0..7u8).map(|d| Entry::new(t(day_keys[d as usize]), Action::AlarmSet(AlarmChange::Day(d))).check(!once && days.contains(&d))))
-                    .chain(std::iter::once(Entry::new(t(Key::Done), Action::AlarmFrequencyDone)))
+                std::iter::once(Entry::new(t(Key::AlarmOnce), Action::AlarmSet(AlarmChange::Once)).tick(once))
+                    .chain((0..7u8).map(|d| Entry::new(t(day_keys[d as usize]), Action::AlarmSet(AlarmChange::Day(d))).tick(!once && days.contains(&d))))
+                    .chain([Entry::head(""), Entry::new(t(Key::Done), Action::AlarmFrequencyDone).go()])
                     .collect()
-            }
-            Kind::AlarmHour => {
-                let (h, _) = form.hour_minute();
-                (0..24).map(|i| Entry::new(format!("{i:02}"), Action::AlarmSet(AlarmChange::Hour(i))).check(i == h)).collect()
-            }
-            Kind::AlarmMinute => {
-                let (_, m) = form.hour_minute();
-                (0..60).map(|i| Entry::new(format!("{i:02}"), Action::AlarmSet(AlarmChange::Minute(i))).check(i == m)).collect()
             }
             Kind::AlarmLength => {
                 let mut lengths: Vec<String> = alarm::LENGTHS.iter().map(|s| (*s).to_owned()).collect();
@@ -4056,15 +5953,24 @@ impl App {
             // The chime, then everything the room's system can play.
             Kind::AlarmMusic => {
                 let chime = Item { title: t(Key::Chime).to_owned(), uri: alarm::CHIME.to_owned(), ..Default::default() };
-                vec![
-                    Entry::new(t(Key::Chime), Action::Item(Box::new(chime), None)),
-                    Entry::opens(t(Key::MusicLibraryShort), Kind::LibraryRoot),
-                    Entry::opens(t(Key::Sources), Kind::Services),
-                    Entry::opens(t(Key::Playlists), Kind::Playlists),
-                ]
+                // As CR300's picker: the chime, the library where there is
+                // one, each service with its logo, then the playlists.
+                let mut rows = vec![Entry::new(t(Key::Chime), Action::Item(Box::new(chime), None))];
+                let h = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == form.room)).cloned();
+                if h.as_ref().is_none_or(|h| self.has_shares(&h.id)) {
+                    rows.push(Entry::opens(t(Key::MusicLibraryShort), Kind::LibraryRoot));
+                }
+                if let Some(h) = &h {
+                    rows.extend(self.services_in_use(h).into_iter().map(|mut r| {
+                        r.glyph = None;
+                        r
+                    }));
+                }
+                rows.push(Entry::opens(t(Key::Playlists), Kind::Playlists));
+                rows
             }
-            Kind::AlarmUseMusic => vec![Entry::new(t(Key::No), Action::Cancel), Entry::new(t(Key::NoRoomsYes), Action::AlarmUseMusic)],
-            Kind::AlarmDelete => vec![Entry::new(t(Key::Cancel), Action::Cancel), Entry::new(t(Key::DeleteAction), Action::AlarmDelete)],
+            Kind::AlarmUseMusic => vec![Entry::new(t(Key::NoRoomsYes), Action::AlarmUseMusic), Entry::new(t(Key::No), Action::Cancel)],
+            Kind::AlarmDelete => vec![Entry::new(t(Key::DeleteAction), Action::AlarmDelete), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::AlarmLeave => vec![Entry::new(t(Key::AlarmSave), Action::AlarmSave), Entry::new(t(Key::AlarmDiscard), Action::AlarmDiscard)],
             _ => Vec::new(),
         }
@@ -4102,17 +6008,10 @@ impl App {
                 form.room = uuid;
                 back = 1;
             }
-            AlarmChange::Hour(h) => {
-                let (_, m) = form.hour_minute();
-                form.time = format!("{h:02}:{m:02}");
-                let title = self.t(Key::AlarmTimeTitle).to_owned();
-                self.alarm_changed = true;
-                return self.push(Kind::AlarmMinute, title, None);
-            }
-            AlarmChange::Minute(m) => {
-                let (h, _) = form.hour_minute();
-                form.time = format!("{h:02}:{m:02}");
-                back = 2;
+            // The picker has gone already.
+            AlarmChange::Time(time) => {
+                form.time = time;
+                back = 0;
             }
             AlarmChange::Volume(v) => {
                 form.volume = v;
@@ -4175,7 +6074,7 @@ impl App {
     }
 
     fn alarm_title(&self, form: &Form) -> String {
-        strings::fill(self.t(Key::AlarmHeader), &[("time", &form.time)])
+        strings::fill(self.t(Key::AlarmHeader), &[("time", &self.clock_label(&form.time))])
     }
 
     /// Once, Daily, or the days it sounds on, Sunday first.
@@ -4238,8 +6137,7 @@ impl App {
     pub fn focus_named(&mut self, title: &str) -> bool {
         let Some(Screen::List(list)) = self.stack.last_mut() else { return false };
         let Some(at) = list.entries.iter().position(|e| e.title == title) else { return false };
-        let len = list.entries.len();
-        list.drum.glide(at, len);
+        list.glide(at);
         self.dirty = true;
         true
     }
@@ -4324,6 +6222,33 @@ impl App {
         if list.kind == Kind::Lyrics {
             self.lyrics_hand = f32::MAX;
         }
+        // Radio's own rows name the city its local radio is for.
+        if matches!(&list.kind, Kind::Service { sid: 254, item } if item == "root") {
+            let token = self.next_id;
+            self.next_id += 1;
+            self.radio_location_token = Some(token);
+            let zone = encode(&self.browse_room());
+            self.requests.push(Request::Get { token, path: format!("/api/radio-location?zone={zone}") });
+        }
+        // Music is made from the system's services, its library and its
+        // updates: each is asked for again as it opens.
+        if list.kind == Kind::Music {
+            let token = self.next_id;
+            self.next_id += 1;
+            self.services_token = Some(token);
+            self.requests.push(Request::Get { token, path: "/api/services".to_owned() });
+            let room = self.browse_room();
+            if let Some(h) = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)).map(|h| h.id.clone()) {
+                self.library_read(&h);
+            }
+            self.ask_speaker_updates(true);
+        }
+        // Now Playing's list reads a soundbar's switches.
+        if list.kind == Kind::NowMenu {
+            if let Some(uuid) = self.controlled().filter(|z| z.transport.source == "tv").map(|z| z.uuid.clone()) {
+                self.room_get(&uuid);
+            }
+        }
         if let Kind::AboutPlayer(uuid) = &list.kind {
             let token = self.next_id;
             self.next_id += 1;
@@ -4331,6 +6256,17 @@ impl App {
             self.requests.push(Request::Get { token, path: format!("/api/players/{}/details", encode(uuid)) });
         }
         if let Kind::RoomSetup(uuid) = &list.kind {
+            // What each of its speakers says of itself, for its color.
+            let mut ids: Vec<String> = self.state.households.iter().flat_map(|h| h.players.iter()).filter(|p| p.zone == *uuid).map(|p| p.uuid.clone()).collect();
+            if ids.is_empty() {
+                ids.push(uuid.clone());
+            }
+            for id in ids.into_iter().filter(|id| !self.player_details.contains_key(id)) {
+                let token = self.next_id;
+                self.next_id += 1;
+                self.details_tokens.insert(token, id.clone());
+                self.requests.push(Request::Get { token, path: format!("/api/players/{}/details", encode(&id)) });
+            }
             let uuid = uuid.clone();
             if self.room_extras.as_ref().is_none_or(|(u, _)| *u != uuid) {
                 self.room_extras = None;
@@ -4386,7 +6322,17 @@ impl App {
         if list.kind == Kind::Updates {
             self.ask_speaker_updates(false);
         }
-        if list.kind == Kind::AlarmsTimers {
+        // The account is asked about each time its row or page opens.
+        if matches!(list.kind, Kind::ControllerAdvanced | Kind::Account) && self.account_token.is_none() {
+            self.account_ask("/api/cloud/status", String::new(), false);
+        }
+        if list.kind == Kind::AlarmsTimers(true) {
+            let token = self.next_id;
+            self.next_id += 1;
+            self.sleep_all_token = Some(token);
+            self.requests.push(Request::Get { token, path: "/api/sleep".to_owned() });
+        }
+        if matches!(list.kind, Kind::AlarmsTimers(_)) {
             if let Some(uuid) = self.controlled().map(|z| z.uuid.clone()) {
                 let token = self.next_id;
                 self.next_id += 1;
@@ -4402,24 +6348,34 @@ impl App {
         }
         if list.kind == Kind::Styles {
             // At the kind of the style kept.
-            list.drum.jump(style_group(&style::ALL[self.settings.style % style::ALL.len()]) as usize);
+            list.jump(style_group(&style::ALL[self.settings.style % style::ALL.len()]) as usize);
         }
-        if matches!(list.kind, Kind::StyleGroup(_) | Kind::Languages | Kind::TimeZones | Kind::AlarmRoom | Kind::AlarmHour | Kind::AlarmMinute | Kind::AlarmLength | Kind::RoomChoice(..) | Kind::RoomNames(_) | Kind::RoomIcons(_) | Kind::SysZones(_) | Kind::SysDateFormat(_) | Kind::SysTimeFormat(_) | Kind::SysHour(_) | Kind::SysMinute(..) | Kind::SysYear(_) | Kind::SysMonth(..) | Kind::SysDay(..) | Kind::IndexTimes(_) | Kind::Compilations(_) | Kind::SceneSystem(_) | Kind::SceneMusicKind(_) | Kind::SceneMusic(_) | Kind::SceneSource(_) | Kind::SceneMode(_) | Kind::SceneDelay(_) | Kind::SceneSleep(_)) {
+        if matches!(list.kind, Kind::StyleGroup(_) | Kind::Languages | Kind::TimeZones | Kind::AlarmRoom | Kind::AlarmLength | Kind::RoomChoice(..) | Kind::RoomNames(_) | Kind::RoomIcons(_) | Kind::SysZones(_) | Kind::SysDateFormat(_) | Kind::SysTimeFormat(_) | Kind::Compilations(_) | Kind::SceneSystem(_) | Kind::SceneMusicKind(_) | Kind::SceneMusic(_) | Kind::SceneSource(_) | Kind::SceneMode(_) | Kind::SceneDelay(_) | Kind::SceneSleep(_)) {
             // Open a choice at what is chosen; the zones at UTC if none is.
             let chosen = list.entries.iter().position(|e| e.mark == Mark::Checked);
             let start = chosen;
-            list.drum.jump(start.unwrap_or(0));
+            list.jump(start.unwrap_or(0));
+        }
+        // Now Playing's list opens on its first row that can be chosen:
+        // the alarm's Stop, Now Playing, or Music when nothing plays.
+        if list.kind == Kind::NowMenu {
+            let first = list.entries.iter().position(|e| !e.dim && !e.head).unwrap_or(0);
+            list.jump(first);
         }
         if list.kind == Kind::Queue {
+            self.queue_edit = false;
             // Open the queue at the playing track.
             if let Some(n) = self.controlled().filter(|z| z.transport.on_queue()).map(|z| z.transport.track_number as usize) {
-                list.drum.jump(n.saturating_sub(1).min(PAGE - 1));
+                list.jump(n.saturating_sub(1).min(PAGE - 1));
             }
         }
         self.stack.push(Screen::List(list));
     }
 
     fn pop(&mut self) {
+        if matches!(self.top(), Screen::List(l) if l.kind == Kind::Sleep) {
+            self.sleep_for = None;
+        }
         if self.stack.len() > 1 {
             self.stack.pop();
         }
@@ -4431,6 +6387,33 @@ impl App {
     }
 
     pub fn input(&mut self, input: Input) {
+        self.input_here(input);
+        self.note_top();
+    }
+
+    /// Note a page turned to Now Playing from Home, so its lines come in
+    /// from the first frame it is drawn.
+    fn note_top(&mut self) {
+        let top = (self.stack.len(), matches!(self.top(), Screen::Now));
+        // Between Now Playing and its menu, Now Playing moves.
+        let menu = matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu);
+        if top.1 && !self.last_top.1 && top.0 + 1 == self.last_top.0 && self.menu_was {
+            self.stage_move = Some((true, 0.0));
+            self.sleeve_record();
+        } else if menu && self.last_top.1 && top.0 == self.last_top.0 + 1 {
+            self.stage_move = Some((false, 0.0));
+            self.sleeve_record();
+        }
+        self.menu_was = menu;
+        if top.1 && !self.last_top.1 && self.last_top.0 == 1 {
+            self.came_in = 0.0;
+        } else if !top.1 {
+            self.came_in = f32::MAX;
+        }
+        self.last_top = top;
+    }
+
+    fn input_here(&mut self, input: Input) {
         self.dirty = true;
         // Held, the power key asks whether to turn off or restart, over
         // whatever is in front.
@@ -4441,6 +6424,13 @@ impl App {
                 }
                 let title = self.device.name.to_owned();
                 self.push(Kind::PowerMenu, title, None);
+            }
+            return;
+        }
+        // Locked, the keys answer nothing; Home held unlocks.
+        if self.locked {
+            if input == Input::Home {
+                self.locked = false;
             }
             return;
         }
@@ -4475,7 +6465,33 @@ impl App {
             Input::VolumeUp | Input::VolumeDown | Input::Power => {}
             _ => self.sound(Sound::Key),
         }
+        if self.connecting_shown() {
+            return self.connecting_input(input);
+        }
+        if matches!(self.top(), Screen::List(l) if l.kind == Kind::Mixer) && self.mixer_input(input) {
+            return;
+        }
+        // While a group's volume shows, OK opens every room's volume.
+        if input == Input::Select && self.volume_shown > 0.0 && self.volume_of_group() && !matches!(self.top(), Screen::List(l) if l.kind == Kind::Mixer) {
+            self.volume_shown = 0.0;
+            let title = self.t(Key::Volume).to_owned();
+            self.mixer_held = None;
+            return self.push(Kind::Mixer, title, None);
+        }
+        if matches!(self.top(), Screen::Picker(_)) {
+            return self.picker_input(input);
+        }
         if matches!(self.top(), Screen::Slider(_)) {
+            // Sliders always go up clockwise, whichever way the wheel walks
+            // a list.
+            let input = match input {
+                Input::WheelClockwise | Input::WheelCounterclockwise => {
+                    self.wheel_run.2 = 0.0;
+                    let up = (input == Input::WheelClockwise) != self.settings.invert_wheel;
+                    if up { Input::WheelClockwise } else { Input::WheelCounterclockwise }
+                }
+                other => other,
+            };
             return self.slider_input(input);
         }
         if let Some(Screen::Entry(entry)) = self.stack.last_mut() {
@@ -4493,7 +6509,12 @@ impl App {
                     Outcome::None
                 }
                 Input::Select => entry.select(),
-                Input::Menu | Input::PlayPause => Outcome::Done,
+                // OK held on a letter brings up its capital and accents.
+                Input::Menu => {
+                    entry.hold();
+                    Outcome::None
+                }
+                Input::PlayPause if entry.can_finish() => Outcome::Done,
                 Input::Back => entry.back(),
                 Input::Home => Outcome::Leave,
                 _ => Outcome::None,
@@ -4561,7 +6582,7 @@ impl App {
                                 }
                                 let (household, fields) = std::mem::take(&mut self.share_draft);
                                 let body = format!("\"add_path\":{},\"add_username\":{},\"add_password\":{}", json_string(&fields[0]), json_string(&fields[1]), json_string(&fields[2]));
-                                self.act(Action::LibraryPatch { household: household.clone(), body, back: 1 }, Kind::Rooms, false);
+                                self.act(Action::LibraryPatch { household: household.clone(), body, back: 1 }, Kind::Rooms);
                                 let title = self.t(Key::AddShare).to_owned();
                                 self.push(Kind::ShareAdded(household), title, None);
                             }
@@ -4577,8 +6598,57 @@ impl App {
                         let Some(uuid) = self.entry_room.take() else { return };
                         let key = if entry.purpose == Purpose::RoomName { "name" } else { "line_in_name" };
                         let body = serde_json::json!({ key: name }).to_string();
-                        self.act(Action::RoomPatch { uuid, verb: "settings", body, back: false }, Kind::Rooms, false);
+                        self.act(Action::RoomPatch { uuid, verb: "settings", body, back: false }, Kind::Rooms);
                         return;
+                    }
+                    if entry.purpose == Purpose::LibName {
+                        let title = entry.text.trim().to_owned();
+                        let Some((which, item)) = self.lib_naming.take() else { return };
+                        if title.is_empty() {
+                            self.lib_naming = Some((which, item));
+                            self.stack.push(Screen::Entry(entry));
+                            return;
+                        }
+                        let route = if which == LibList::Favorites { "/api/favorites/rename" } else { "/api/playlists/rename" };
+                        let body = serde_json::json!({ "zone": self.browse_room(), "id": item.id, "current": item.title, "title": title }).to_string();
+                        self.post(route.to_owned(), body);
+                        return self.lib_changed();
+                    }
+                    if matches!(entry.purpose, Purpose::AccountEmail | Purpose::AccountPass) {
+                        if entry.text.trim().is_empty() {
+                            self.stack.push(Screen::Entry(entry));
+                            return;
+                        }
+                        if entry.purpose == Purpose::AccountEmail {
+                            self.account_email = entry.text.trim().to_owned();
+                            return self.open_account_field(Purpose::AccountPass);
+                        }
+                        // Both pages go; the account's page says how it went.
+                        // The password goes to the backend once and is not kept.
+                        while matches!(self.top(), Screen::Entry(_)) {
+                            self.stack.pop();
+                        }
+                        let body = serde_json::json!({ "email": self.account_email, "password": entry.text }).to_string();
+                        self.account_error.clear();
+                        self.account_ask("/api/cloud/login", body, true);
+                        return self.refresh(|_| false);
+                    }
+                    if entry.purpose == Purpose::RadioZip {
+                        let place: String = entry.text.chars().filter(|c| !c.is_whitespace()).collect();
+                        if place.is_empty() {
+                            self.stack.push(Screen::Entry(entry));
+                            return;
+                        }
+                        let zone = self.browse_room();
+                        let node = format!("z{place}");
+                        self.post("/api/radio-location".to_owned(), serde_json::json!({ "zone": zone, "node": node, "city": "" }).to_string());
+                        self.show_toast(strings::fill(self.t(Key::LocationSet), &[("city", &place)]));
+                        self.radio_location = (node.clone(), String::new());
+                        // Back to radio's own list, with local radio moved.
+                        while self.stack.len() > 1 && !matches!(self.top(), Screen::List(l) if matches!(&l.kind, Kind::Service { sid: 254, item } if item == "root")) {
+                            self.stack.pop();
+                        }
+                        return self.refresh(|k| matches!(k, Kind::Service { sid: 254, item } if item == "root"));
                     }
                     if entry.purpose == Purpose::SceneName {
                         self.scene_named(entry.text.trim());
@@ -4596,7 +6666,7 @@ impl App {
                     }
                     // A WPA password is 8 to 63 characters.
                     if entry.text.chars().count() >= 8 {
-                        self.wifi_requests.push(wifi::Request::Join { name: entry.title, password: Some(entry.text) });
+                        self.join(entry.title, Some(entry.text));
                     } else {
                         self.stack.push(Screen::Entry(entry));
                     }
@@ -4608,6 +6678,18 @@ impl App {
             Input::VolumeUp => return self.change_volume(KEY_VOLUME_STEP),
             Input::VolumeDown => return self.change_volume(-KEY_VOLUME_STEP),
             Input::PlayPause | Input::Next | Input::Previous => return self.transport(input),
+            // At Home with nothing over it, Home opens Now Playing of the
+            // room the wheel is on, if that room is playing.
+            Input::Home if self.stack.len() == 1 => {
+                let Screen::List(list) = self.top() else { return };
+                if let Some(Action::Room(uuid)) = list.focused().map(|e| e.action.clone()) {
+                    if self.zone(&uuid).is_some_and(|z| z.transport.is_playing) {
+                        self.set_room(uuid);
+                        self.stack.push(Screen::Now);
+                    }
+                }
+                return;
+            }
             Input::Home => {
                 if self.scene_form.is_some() {
                     self.scene_close();
@@ -4632,17 +6714,45 @@ impl App {
                 return self.close_alarm();
             }
             Input::Back if matches!(self.top(), Screen::List(l) if l.kind == Kind::DoomLeave) => return self.doom_leave(false),
+            // A message is put away before anything else answers Back.
+            Input::Back if self.toast_left > 0.0 => return self.put_toast_away(),
+            // Back leaves editing first, as Done does.
+            Input::Back if matches!(self.top(), Screen::List(l) if Some(&l.kind) == self.lib_edit.as_ref()) => {
+                let kind = self.lib_edit.take().unwrap_or(Kind::Rooms);
+                return self.lib_tail(&kind);
+            }
+            Input::Back if self.queue_edit && matches!(self.top(), Screen::List(l) if l.kind == Kind::Queue) => {
+                self.queue_edit = false;
+                return self.queue_tail();
+            }
             Input::Back => return self.pop(),
             Input::Power => return,
             _ => {}
         }
         if matches!(self.top(), Screen::Clock) {
-            // A press puts off a sounding alarm, or else leaves the clock.
-            if matches!(input, Input::Select | Input::Menu) {
-                match self.controlled().filter(|z| z.transport.alarm_running).map(|z| z.uuid.clone()) {
-                    Some(uuid) => self.post(format!("/api/zones/{}/alarm/snooze", encode(&uuid)), "{\"duration\":\"0:09:00\"}".to_owned()),
-                    None => self.pop(),
+            // While an alarm sounds, Snooze and Stop: the wheel goes from
+            // one to the other and a press presses it. With neither, a
+            // press leaves the clock.
+            let (snooze, stop) = self.clock_chips();
+            match input {
+                Input::WheelClockwise | Input::WheelCounterclockwise if snooze && stop => self.clock_chip = 1 - self.clock_chip.min(1),
+                Input::Select | Input::Menu => {
+                    let ringing = self.ringing().map(|z| z.uuid.clone());
+                    match (ringing, snooze, stop) {
+                        (Some(uuid), true, _) if self.clock_chip == 0 || !stop => {
+                            self.post(format!("/api/zones/{}/alarm/snooze", encode(&uuid)), "{\"duration\":\"0:09:00\"}".to_owned());
+                        }
+                        (Some(uuid), _, true) => {
+                            let Some(zone) = self.zone(&uuid) else { return };
+                            let t = &zone.transport;
+                            let action = if t.snooze_running || t.next_press() == Some("stop") { "stop" } else { "pause" };
+                            self.post(format!("/api/zones/{}/transport/{action}", encode(&uuid)), String::new());
+                            self.clock_chip = 0;
+                        }
+                        _ => self.pop(),
+                    }
                 }
+                _ => {}
             }
             return;
         }
@@ -4674,16 +6784,20 @@ impl App {
                     list.scroll = if way > 0 { (list.scroll + 1).min(last) } else { list.scroll.saturating_sub(1) };
                     return;
                 }
-                // A long spin through a long list covers more rows a detent.
-                let len = list.total.max(list.entries.len());
-                let steps = way * match run {
-                    40.. if len > 200 => 8,
-                    24.. if len > 60 => 4,
-                    12.. if len > 30 => 2,
-                    _ => 1,
-                };
-                list.drum.turn(steps, list.entries.len());
-                let want = list.next.filter(|_| !list.fetching && list.drum.focus() + PAGE_AHEAD >= list.entries.len());
+                let _ = run;
+                // Spun fast down a long list in letter order, the wheel goes
+                // by letters (CR300's fast turn): seven detents one way
+                // inside half a second start it, and while it goes the list
+                // stays where it is.
+                let now = self.uptime;
+                self.notches.retain(|(t, w)| now - *t < FAST_TIME && *w == way);
+                self.notches.push((now, way));
+                if self.spin_letters(way) {
+                    return;
+                }
+                let Some(Screen::List(list)) = self.stack.last_mut() else { return };
+                list.turn(way);
+                let want = list.want_page(PAGE, PAGE_AHEAD);
                 if let Some(start) = want {
                     let Some(Screen::List(mut list)) = self.stack.pop() else { return };
                     self.fetch(&mut list, start);
@@ -4697,13 +6811,15 @@ impl App {
                     return;
                 }
                 let (action, kind) = (entry.action.clone(), list.kind.clone());
-                self.act(action, kind, input == Input::Menu);
+                // OK held does what a press does: holding it opens a
+                // submenu only on the keyboard.
+                self.act(action, kind);
             }
             _ => {}
         }
     }
 
-    pub(crate) fn act(&mut self, action: Action, from: Kind, held: bool) {
+    pub(crate) fn act(&mut self, action: Action, from: Kind) {
         match action {
             Action::None => {}
             Action::Cancel => self.pop(),
@@ -4715,7 +6831,7 @@ impl App {
                 if let SystemUpdate::Offered(release) | SystemUpdate::Failed(release, _) = self.system_update.clone() {
                     self.system_update = SystemUpdate::Working(release, 0);
                     self.refresh(|_| false);
-                    self.act(Action::Host(HostAction::InstallSystem), Kind::Updates, false);
+                    self.act(Action::Host(HostAction::InstallSystem), Kind::Updates);
                 }
             }
             Action::UpdateNow => {
@@ -4723,7 +6839,7 @@ impl App {
                 if !matches!(self.top(), Screen::List(l) if l.kind == Kind::Updates) {
                     self.push(Kind::Updates, self.t(Key::OnlineUpdates).to_owned(), None);
                 }
-                self.act(Action::Host(HostAction::InstallUpdate), Kind::Updates, false);
+                self.act(Action::Host(HostAction::InstallUpdate), Kind::Updates);
             }
             Action::LyricsAgree => {
                 self.settings.lyrics_agreed = true;
@@ -4738,15 +6854,12 @@ impl App {
             }
             Action::Room(uuid) => {
                 self.set_room(uuid);
-                if held {
-                    self.push(Kind::Grouping, self.t(Key::GroupRooms).to_owned(), None);
-                } else {
-                    self.stack.push(Screen::Now);
-                }
+                self.stack.push(Screen::Now);
             }
             Action::Open(kind, title) => {
                 if kind == Kind::Wifi {
                     self.wifi_requests.push(wifi::Request::Scan);
+                    self.wifi.scanning = self.wifi.networks.is_empty();
                 }
                 if kind == Kind::Lyrics {
                     self.want_lyrics();
@@ -4755,13 +6868,26 @@ impl App {
                     self.update = Update::Checking;
                     self.host_actions.push(HostAction::CheckUpdate);
                 }
-                self.push(kind, title, None)
+                let wifi = kind == Kind::Wifi;
+                self.push(kind, title, None);
+                if wifi {
+                    self.say_wifi_loading();
+                }
             }
             Action::Item(item, _) if self.picking_alarm_music() && item.playable_leaf() => {
                 // A press on something that can play asks whether it is the
                 // music for the alarm.
                 let title = self.t(Key::SelectMusic).to_owned();
                 self.push(Kind::AlarmUseMusic, title, Some(item));
+            }
+            Action::Item(item, _) if self.lib_edit.as_ref() == Some(&from) && lib_list(&from).is_some() => {
+                // In edit mode a row asks what to do with it.
+                let at = self.lib_items.iter().position(|i| i.id == item.id && i.title == item.title).map_or(0, |n| n + 1);
+                let Some(which) = lib_list(&from) else { return };
+                if at > 0 {
+                    let title = item.title.clone();
+                    self.push(Kind::LibRow(which, at), title, Some(item));
+                }
             }
             Action::Item(item, sid) => {
                 // A favorite from a service no longer on the system, and a
@@ -4770,7 +6896,7 @@ impl App {
                 if item.available == Some(false) || item.dead() {
                     return;
                 }
-                if from == Kind::Favorites && !held && !item.browse_id.is_empty() {
+                if from == Kind::Favorites && !item.browse_id.is_empty() {
                     if let Some(sid) = item.service_id {
                         return self.push(Kind::Service { sid, item: item.browse_id.clone() }, item.title.clone(), None);
                     }
@@ -4779,7 +6905,7 @@ impl App {
                 // collection is opened.
                 let leaf = item.playable_leaf();
                 let container = !leaf && (item.is_container || item.can_enumerate == Some(true));
-                if container && !(held && !item.uri.is_empty()) {
+                if container {
                     let kind = match sid {
                         Some(sid) => Kind::Service { sid, item: item.id.clone() },
                         None => Kind::Browse(item.id.clone()),
@@ -4805,12 +6931,13 @@ impl App {
                 }
             }
             Action::Jump(n) => {
-                if held && from == Kind::Queue {
-                    let title = match self.top() {
-                        Screen::List(l) => l.focused().map(|e| e.title.clone()).unwrap_or_default(),
-                        _ => String::new(),
+                // In edit mode a song's row asks what to do with it.
+                if self.queue_edit && from == Kind::Queue {
+                    let (title, item) = match self.top() {
+                        Screen::List(l) => (l.focused().map(|e| e.title.clone()).unwrap_or_default(), self.queue_items.get(&n).cloned()),
+                        _ => (String::new(), None),
                     };
-                    return self.push(Kind::QueueRow(n), title, None);
+                    return self.push(Kind::QueueRow(n), title, item.map(Box::new));
                 }
                 let playing = self.controlled().is_some_and(|z| z.transport.is_playing);
                 self.zone_post("seek", format!("{{\"track\":{n}}}"));
@@ -4832,7 +6959,6 @@ impl App {
             Action::ClearQueue if self.is_local() => {
                 self.local_edit(None);
                 self.pop();
-                self.pop();
             }
             Action::RemoveTrack(n) => {
                 self.sound(Sound::Delete);
@@ -4845,13 +6971,12 @@ impl App {
                 if let Some(uuid) = self.controlled().map(|z| z.uuid.clone()) {
                     self.requests.push(Request::Delete { path: format!("/api/queue/{}", encode(&uuid)) });
                 }
-                // The question, then the row's menu.
-                self.pop();
+                // The question closes on the queue.
                 self.pop();
             }
             Action::SearchAllServices => {
                 let label = self.t(Key::SearchAll).to_owned();
-                let mut entry = EntryScreen::new(label.clone(), label, self.t(Key::Search), self.t(Key::Delete), 100);
+                let mut entry = EntryScreen::new(label.clone(), label, self.t(Key::Search), self.t(Key::Space), 100);
                 entry.purpose = Purpose::Search;
                 self.search_all = true;
                 self.stack.push(Screen::Entry(entry));
@@ -4859,7 +6984,7 @@ impl App {
             Action::SearchIn { sid, category, label } => {
                 self.search_all = false;
                 let prompt = strings::fill(self.t(Key::SearchFor), &[("category", &label)]);
-                let mut entry = EntryScreen::new(self.t(Key::Search).to_owned(), prompt, self.t(Key::Search), self.t(Key::Delete), 100);
+                let mut entry = EntryScreen::new(self.t(Key::Search).to_owned(), prompt, self.t(Key::Search), self.t(Key::Space), 100);
                 entry.purpose = Purpose::Search;
                 self.search_target = Some((sid, category));
                 self.stack.push(Screen::Entry(entry));
@@ -4912,11 +7037,13 @@ impl App {
                 self.link_tokens.insert(token, LinkStep::Remove);
                 self.requests.push(Request::DeleteFor { token, path: format!("/api/services/{sid}"), body });
                 let name = self.service(&household, sid, &account, true).and_then(|s| s.get("name")).and_then(|v| v.as_str()).unwrap_or("").to_owned();
-                self.show_toast(self.t(Key::ServiceRemoving).to_owned());
-                self.removing_service = name;
-                // Back to My Services, whose list is read again once it is done.
+                self.removing_service = name.clone();
+                self.removal = None;
+                // A page of its own says how it goes, over My Services
+                // (CR300's): Removing, then Removed with Done.
                 self.pop();
                 self.pop();
+                self.push(Kind::ServiceRemoving, name, None);
             }
             Action::StartSpeakerUpdate(household, player) => {
                 self.post(format!("/api/households/{}/software-update", encode(&household)), format!("{{\"player\":{}}}", json_string(&player)));
@@ -4950,7 +7077,7 @@ impl App {
                 if !line_in {
                     self.pop();
                 }
-                let mut entry = EntryScreen::new(title.to_owned(), title.to_owned(), self.t(Key::Ok), self.t(Key::Delete), 60);
+                let mut entry = EntryScreen::new(title.to_owned(), title.to_owned(), self.t(Key::Ok), self.t(Key::Space), 60);
                 entry.text = initial;
                 entry.purpose = if line_in { Purpose::LineInName } else { Purpose::RoomName };
                 self.entry_room = Some(uuid);
@@ -4974,7 +7101,9 @@ impl App {
                 self.scene_tokens.insert(token, (name, ended));
                 let verb = if ended { "end" } else { "apply" };
                 self.requests.push(Request::PostFor { token, path: format!("/api/scenes/{}/{verb}", encode(&id)), body: String::new() });
+                self.scene_busy = Some((id, ended));
                 self.pop();
+                self.redo_scene_list();
             }
             Action::SceneRemove(id) => {
                 self.requests.push(Request::Delete { path: format!("/api/scenes/{}", encode(&id)) });
@@ -5077,7 +7206,6 @@ impl App {
                 self.pop();
             }
             Action::SaveQueue => {
-                self.pop();
                 let title = self.t(Key::SaveQueue).to_owned();
                 self.push(Kind::SaveQueueHow, title, None);
             }
@@ -5092,7 +7220,7 @@ impl App {
             }
             Action::SaveQueueNew => {
                 self.pop();
-                let mut entry = EntryScreen::new(self.t(Key::SaveQueue).to_owned(), self.t(Key::QueueName).to_owned(), self.t(Key::Ok), self.t(Key::Delete), 100);
+                let mut entry = EntryScreen::new(self.t(Key::SaveQueue).to_owned(), self.t(Key::QueueName).to_owned(), self.t(Key::Ok), self.t(Key::Space), 100);
                 entry.purpose = Purpose::QueueName;
                 self.stack.push(Screen::Entry(entry));
             }
@@ -5157,34 +7285,117 @@ impl App {
                 let on = self.controlled().is_some_and(|z| z.transport.crossfade);
                 self.zone_post("crossfade", format!("{{\"enabled\":{}}}", !on));
             }
-            Action::Mute => {
-                let Some(zone) = self.controlled() else { return };
-                let grouped = zone.group_members.len() > 1;
-                let muted = if grouped { zone.group_muted } else { zone.muted };
-                self.zone_post("mute", format!("{{\"muted\":{},\"group\":{grouped}}}", !muted));
+            Action::ChangeLocation => {
+                let mut entry = EntryScreen::new(self.t(Key::EnterZip).to_owned(), self.t(Key::ZipBody).to_owned(), self.t(Key::Ok), self.t(Key::Space), 12);
+                entry.purpose = Purpose::RadioZip;
+                entry.start_on_figures();
+                self.stack.push(Screen::Entry(entry));
             }
-            Action::PauseAll => {
-                // As Sonora's Pause All: Stop for what will not pause, and
-                // television rooms left alone.
-                let leads: Vec<(String, &str)> = self
-                    .state
-                    .zones
-                    .iter()
-                    .filter(|z| z.is_coordinator && z.uuid != LOCAL_UUID && z.transport.state == "PLAYING" && z.transport.source != "tv")
-                    .map(|z| (z.uuid.clone(), if z.transport.pausable() { "pause" } else { "stop" }))
-                    .collect();
-                for (uuid, action) in leads {
-                    self.post(format!("/api/zones/{}/transport/{action}", encode(&uuid)), String::new());
-                }
-                self.local_pause();
+            Action::OpenService { sid, account, title } => {
+                self.service_account.insert(sid, account);
+                self.push(Kind::Service { sid, item: "root".into() }, title, None);
+            }
+            Action::ToNow => {
                 self.pop();
+                if !matches!(self.top(), Screen::Now) {
+                    self.stack.push(Screen::Now);
+                }
+            }
+            Action::Rate(n) => self.rate(n),
+            Action::RemoveShare(household, id) => {
+                // Marked at once: the speakers take a few seconds to let go.
+                self.share_removing = Some((household.clone(), id.clone()));
+                self.act(Action::LibraryPatch { household, body: format!("\"remove_id\":{}", json_string(&id)), back: 1 }, Kind::Shares(String::new()));
+                self.refresh(|_| false);
+            }
+            Action::HoldVolume(uuid, group) => {
+                let target = (uuid, group);
+                self.mixer_held = if self.mixer_held.as_ref() == Some(&target) { None } else { Some(target) };
+                self.refresh(|_| false);
+            }
+            Action::Mute { uuid, group, muted } => {
+                self.post(format!("/api/zones/{}/mute", encode(&uuid)), format!("{{\"muted\":{muted},\"group\":{group}}}"));
+            }
+            Action::Mixer => {
+                let Some(zone) = self.controlled() else { return };
+                if zone.group_members.len() > 1 {
+                    let title = self.t(Key::Volume).to_owned();
+                    self.mixer_held = None;
+                    self.push(Kind::Mixer, title, None);
+                } else {
+                    let uuid = zone.uuid.clone();
+                    self.open_slider(Slide::Volume(uuid, false));
+                }
+            }
+            Action::TvToggle(key) => {
+                let Some(uuid) = self.controlled().map(|z| z.uuid.clone()) else { return };
+                let now = self.extras(&uuid).and_then(|e| e.get("eq")).and_then(|e| e.get(key)).and_then(|v| v.as_i64());
+                let Some(now) = now else { return };
+                let on = if now == 1 { 0 } else { 1 };
+                if let Some((_, extras)) = &mut self.room_extras {
+                    extras["eq"][key] = serde_json::Value::from(on);
+                }
+                self.act(Action::RoomPatch { uuid, verb: "settings", body: serde_json::json!({ "eq": { key: on } }).to_string(), back: false }, Kind::Rooms);
+                let message = if key == "NightMode" {
+                    self.t(if on == 1 { Key::NightOn } else { Key::NightOff }).to_owned()
+                } else {
+                    strings::fill(self.t(Key::SpeechIs), &[("state", self.t(if on == 1 { Key::AlarmOn } else { Key::AlarmOff }))])
+                };
+                self.show_toast(message);
+                self.refresh(|_| false);
+            }
+            Action::LibEdit => {
+                let kind = match self.top() {
+                    Screen::List(l) => l.kind.clone(),
+                    _ => return,
+                };
+                self.lib_edit = if self.lib_edit.as_ref() == Some(&kind) { None } else { Some(kind.clone()) };
+                self.lib_tail(&kind);
+            }
+            Action::LibDo(which, at, what) => return self.lib_do(which, at, what),
+            Action::QueueEdit => {
+                self.queue_edit = !self.queue_edit;
+                self.queue_tail();
+            }
+            Action::Lock => {
+                self.locked = true;
+                self.stack.truncate(1);
+            }
+            Action::Pick(goes) => self.open_picker(goes),
+            Action::PlayerColor(id, key) => {
+                // The answer is the speaker's details as they now read.
+                let token = self.next_id;
+                self.next_id += 1;
+                self.details_tokens.insert(token, id.clone());
+                self.requests.push(Request::PostFor { token, path: format!("/api/players/{}/color", encode(&id)), body: serde_json::json!({ "color": key }).to_string() });
+                self.pop();
+            }
+            Action::SleepFor(room) => {
+                self.sleep_for = Some(room);
+                let title = self.t(Key::SleepTimer).to_owned();
+                self.push(Kind::Sleep, title, None);
             }
             Action::Sleep(minutes) => {
                 let body = if minutes == 0 { "{\"duration\":null}".to_owned() } else { format!("{{\"duration\":\"{}:{:02}:00\"}}", minutes / 60, minutes % 60) };
-                self.zone_post("sleep", body);
-                self.sleep_left = (minutes > 0).then(|| (minutes as i64 * 60, self.now_utc));
+                // A room chosen from every room's timers, or the one in hand.
+                let mine = self.controlled().map(|z| z.uuid.clone());
+                let room = self.sleep_for.take().or_else(|| mine.clone().filter(|_| !self.is_local()));
+                match &room {
+                    Some(uuid) if Some(uuid) != mine.as_ref() => self.post(format!("/api/zones/{}/sleep", encode(uuid)), body),
+                    _ => self.zone_post("sleep", body),
+                }
+                if room == mine || room.is_none() {
+                    self.sleep_left = (minutes > 0).then(|| (minutes as i64 * 60, self.now_utc));
+                }
                 self.pop();
-                self.refresh(|k| *k == Kind::AlarmsTimers);
+                if let Some(room) = room {
+                    self.sleep_all.retain(|(u, _)| *u != room);
+                    if minutes > 0 {
+                        self.sleep_all.push((room, minutes as i64 * 60));
+                    }
+                    self.sleep_all_at = self.now_utc;
+                }
+                self.refresh(|k| matches!(k, Kind::AlarmsTimers(_)));
             }
             Action::Style(index) => {
                 // A press keeps the style and closes both pages.
@@ -5195,6 +7406,15 @@ impl App {
                 self.pop();
                 self.pop();
             }
+            Action::AccountSignIn => {
+                self.account_error.clear();
+                self.open_account_field(Purpose::AccountEmail);
+            }
+            Action::AccountSignOut => {
+                self.account_error.clear();
+                self.account_ask("/api/cloud/logout", String::new(), true);
+                self.refresh(|_| false);
+            }
             Action::TimeZone(zone) => {
                 self.settings.time_zone = zone;
                 if zone.is_none() {
@@ -5202,20 +7422,51 @@ impl App {
                 }
                 self.changed_settings();
             }
-            Action::Network(at) => {
-                let Some(network) = self.wifi.networks.get(at).cloned() else { return };
-                // The network the player is on opens what is known about
-                // the connection.
-                if self.wifi.connected.as_deref() == Some(network.name.as_str()) {
-                    self.push(Kind::WifiStatus, network.name, None);
+            Action::JoinNetwork(name) => {
+                self.pop();
+                self.join(name, None);
+            }
+            Action::NetworkPassword(name) => {
+                let entry = EntryScreen::new(name, self.t(Key::Password).to_owned(), self.t(Key::Done), self.t(Key::Space), 63);
+                // Done goes back to the networks, past this page.
+                self.pop();
+                self.stack.push(Screen::Entry(entry));
+            }
+            Action::ForgetNetwork(name) => {
+                // The network the player is on: off it, nothing here works,
+                // so back to where a new player starts.
+                if self.wifi.connected.as_deref() == Some(name.as_str()) {
+                    self.wifi_requests.push(wifi::Request::Forget { name: name.clone() });
+                    self.wifi.connected = None;
+                    self.wifi.link = None;
+                    self.held_empty = None;
+                    let gone = std::mem::take(&mut self.state);
+                    // The player itself stays: it plays without a network.
+                    self.state.zones = gone.zones.iter().filter(|z| z.uuid == LOCAL_UUID).cloned().collect();
+                    self.forgotten = Some((name, Box::new(gone)));
+                    self.stack.truncate(1);
+                    self.wifi_shown = None;
+                    self.searching_for = 0.0;
+                    self.refresh(|_| false);
                     return;
                 }
+                self.wifi_requests.push(wifi::Request::Forget { name });
+                // Back to the networks.
+                while matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::NetworkMenu(_) | Kind::ForgetNetworkAsk(_))) {
+                    self.pop();
+                }
+            }
+            Action::Network(at) => {
+                let Some(network) = self.wifi.networks.get(at).cloned() else { return };
+                // A saved network, and the one the player is on, open what
+                // can be done with it.
+                let here = self.wifi.connected.as_deref() == Some(network.name.as_str());
                 match network.security {
+                    _ if here || network.saved => self.push(Kind::NetworkMenu(network.name.clone()), network.name, None),
                     Security::Unsupported => {}
-                    _ if network.saved && !held => self.wifi_requests.push(wifi::Request::Join { name: network.name, password: None }),
-                    Security::Open => self.wifi_requests.push(wifi::Request::Join { name: network.name, password: Some(String::new()) }),
+                    Security::Open => self.join(network.name, Some(String::new())),
                     Security::Password => {
-                        let entry = EntryScreen::new(network.name, self.t(Key::Password).to_owned(), self.t(Key::Done), self.t(Key::Delete), 63);
+                        let entry = EntryScreen::new(network.name, self.t(Key::Password).to_owned(), self.t(Key::Done), self.t(Key::Space), 63);
                         self.stack.push(Screen::Entry(entry));
                     }
                 }
@@ -5224,19 +7475,17 @@ impl App {
                 self.settings.locale = LOCALES[index.min(LOCALES.len() - 1)].to_owned();
                 self.changed_settings();
                 // Titles were written in the old language.
-                let (settings, language) = (self.t(Key::Settings), self.t(Key::Language));
+                let (settings, controller, advanced) = (self.t(Key::Settings), self.t(Key::ControllerSettings), self.t(Key::AdvancedSettings));
                 for screen in &mut self.stack {
                     match screen {
                         Screen::List(l) if l.kind == Kind::Settings => l.title = settings.to_owned(),
-                        Screen::List(l) if l.kind == Kind::Languages => l.title = language.to_owned(),
+                        Screen::List(l) if l.kind == Kind::Controller => l.title = controller.to_owned(),
+                        Screen::List(l) if l.kind == Kind::ControllerAdvanced => l.title = advanced.to_owned(),
                         _ => {}
                     }
                 }
-            }
-            Action::HomeRing(ring) => {
-                self.settings.home_ring = ring;
-                self.changed_settings();
-                self.rooms_reordered();
+                // The language chosen, its page closes.
+                self.pop();
             }
             Action::SplitRings => {
                 self.settings.split_rings = !self.settings.split_rings;
@@ -5293,10 +7542,6 @@ impl App {
                 self.settings.invert_wheel = !self.settings.invert_wheel;
                 self.changed_settings();
             }
-            Action::Debug => {
-                self.settings.debug = !self.settings.debug;
-                self.changed_settings();
-            }
             Action::Alarm(id, enable) => {
                 let zone = self.browse_room();
                 self.post(format!("/api/alarms/{}", encode(&id)), format!("{{\"zone\":{},\"enabled\":{enable}}}", json_string(&zone)));
@@ -5340,8 +7585,41 @@ impl App {
         let real_dt = real_dt.max(0.0);
         let dt = real_dt.min(0.25);
         let mut dirty = std::mem::take(&mut self.dirty);
+        // The flag on the language page sways, and light runs across it.
+        if matches!(self.top(), Screen::List(l) if l.kind == Kind::Languages) {
+            self.flag_time = (self.flag_time + real_dt) % (4.6 * 2.6 * 10.0);
+            dirty = true;
+        }
+        // The clock's dot fades in over 400 ms, as CR300's does.
+        if self.ring_age < 0.4 && matches!(self.top(), Screen::Clock) {
+            self.ring_age = (self.ring_age + real_dt).min(0.4);
+            dirty = true;
+        }
         let (accent, ink) = (self.style().accent, self.style().ink);
         self.room_icons.tint(&mut self.images, accent, ink);
+        // A row's glyph is dim at rest and in the accent on the line.
+        let dim = ink.alpha(self.style().dim);
+        let over = if crate::style::contrast(crate::color::Color::BLACK, accent) >= crate::style::contrast(crate::color::Color::WHITE, accent) { crate::color::Color::BLACK } else { crate::color::Color::WHITE };
+        self.row_glyphs.tint(&mut self.images, dim, accent, over);
+        crate::flag::load(&mut self.images);
+        // The logo on the screen that finds the speakers, made while that
+        // screen is in front, in the style worn.
+        if self.connecting_shown() || matches!(self.top(), Screen::List(l) if l.kind == Kind::AboutSonora) {
+            let index = self.worn_index();
+            if self.logo_for != Some(index) {
+                let style = *self.style();
+                crate::boot::make_logo(&mut self.images, &style);
+                self.logo_for = Some(index);
+                dirty = true;
+            }
+            if self.connecting_shown() && self.wifi_known && self.wifi.connected.is_some() {
+                let was = self.searching_for;
+                self.searching_for += real_dt;
+                dirty |= was < SEARCH_HINT_AFTER && self.searching_for >= SEARCH_HINT_AFTER;
+            }
+        } else if self.logo_for.take().is_some() {
+            crate::boot::drop_logo(&mut self.images);
+        }
         if let Some(mut boot) = self.boot.take() {
             let style = *self.style();
             if boot.tick(real_dt, &mut self.images, &style) {
@@ -5350,6 +7628,135 @@ impl App {
             dirty = true;
         }
         self.wheel_run.2 += real_dt;
+        self.uptime += real_dt;
+        self.next_retry = (self.next_retry - real_dt).max(0.0);
+        if let Some(r) = &mut self.ratings {
+            r.age += real_dt;
+        }
+        self.want_ratings();
+        self.trim_rating_icons();
+        // A household with no speakers waits a while before it is taken.
+        if let Some((_, waited)) = self.held_empty.as_mut() {
+            *waited += real_dt;
+            if *waited >= SPEAKERS_GONE_AFTER {
+                if let Some((state, _)) = self.held_empty.take() {
+                    self.apply_snapshot(state);
+                    dirty = true;
+                }
+            }
+        }
+        // A tick in Group Rooms follows the speakers again once they agree,
+        // or once they have had long enough to.
+        if !self.group_wanted.is_empty() {
+            let members = self.controlled().map(|z| z.group_members.clone()).unwrap_or_default();
+            let before = self.group_wanted.len();
+            self.group_wanted.retain(|uuid, (want, age)| {
+                *age += real_dt;
+                *age < GROUP_WAIT && members.contains(uuid) != *want
+            });
+            if self.group_wanted.len() != before {
+                self.refresh(|_| false);
+                dirty = true;
+            }
+        }
+        self.want_next_song();
+        // The letters go to the one rested on; the rows brighten again.
+        if let Some((letter, age, rest)) = self.spin.as_mut() {
+            *age += real_dt;
+            *rest += real_dt;
+            dirty = true;
+            if *rest >= LETTER_REST {
+                let letter = *letter;
+                self.spin = None;
+                self.notches.clear();
+                self.go_to_letter(letter);
+            }
+        }
+        // A setting's words come in when its row comes to the line.
+        let on = match self.top() {
+            Screen::List(l) if l.focused().is_some_and(|e| !e.say.is_empty()) => (l.id, l.drum.focus()),
+            _ => (0, 0),
+        };
+        if on != self.say_on {
+            self.say_on = on;
+            self.say_age = 0.0;
+        }
+        if on.0 != 0 && self.say_age < SAY_IN {
+            self.say_age += real_dt;
+            dirty = true;
+        }
+        let dim_to = if self.spin.is_some() { 1.0 } else { 0.0 };
+        if self.spin_dim != dim_to {
+            let step = real_dt / SPIN_DIM;
+            self.spin_dim = if dim_to > self.spin_dim { (self.spin_dim + step).min(1.0) } else { (self.spin_dim - step).max(0.0) };
+            dirty = true;
+        }
+        // The page turned from fades from over the new one.
+        {
+            let mut ghost = self.ghost.borrow_mut();
+            if let Some((_, left, _)) = ghost.as_mut() {
+                // A slow frame (the new page's first, as a rule) takes no
+                // more than its share, so the fade is seen on a player
+                // that draws a page in a good part of its time.
+                if self.ghost_wait.get() > 0 {
+                    self.ghost_wait.set(self.ghost_wait.get() - 1);
+                } else {
+                    *left -= real_dt.min(GHOST_STEP);
+                }
+                dirty = true;
+                if *left <= 0.0 {
+                    *ghost = None;
+                }
+            }
+        }
+        // Now Playing's lines come in when it is gone to from Home.
+        self.note_top();
+        if self.came_in < COME_IN_ALL {
+            self.came_in += real_dt;
+            dirty = true;
+        }
+        // Now Playing moving between its two places.
+        if let Some((to, age)) = self.stage_move {
+            let age = age + real_dt;
+            self.stage_move = (age < STAGE_MOVE).then_some((to, age));
+            if self.stage_move.is_none() && to {
+                self.menu_rows.borrow_mut().clear();
+            }
+            dirty = true;
+        }
+        // The services, for the logo of the one playing.
+        if self.shows_now() && self.services.is_null() && self.services_token.is_none() && self.have_state {
+            let token = self.next_id;
+            self.next_id += 1;
+            self.services_token = Some(token);
+            self.requests.push(Request::Get { token, path: "/api/services".to_owned() });
+        }
+        // The volume bar rises while it is shown and sinks once it is not.
+        let want = if self.volume_shown > 0.0 { 1.0 } else { 0.0 };
+        if self.volume_rise != want {
+            let step = real_dt / VOLUME_RISE;
+            self.volume_rise = if want > self.volume_rise { (self.volume_rise + step).min(1.0) } else { (self.volume_rise - step).max(0.0) };
+            dirty = true;
+        }
+        // The audio's tags open and close over 300 ms.
+        let tags = self.controlled().is_some_and(|z| (z.transport.is_playing || z.transport.state == "PAUSED_PLAYBACK") && crate::audio_format::of(&z.transport).is_some());
+        let want = if tags { 1.0 } else { 0.0 };
+        if self.format_open != want {
+            let step = real_dt / FORMAT_OPEN;
+            self.format_open = if want > self.format_open { (self.format_open + step).min(1.0) } else { (self.format_open - step).max(0.0) };
+            dirty = true;
+        }
+        // A slider's value goes once the wheel has rested on it.
+        if self.wheel_run.2 >= SLIDER_SETTLE {
+            if let Some(Screen::Slider(slider)) = self.stack.last_mut() {
+                if slider.unsent {
+                    slider.unsent = false;
+                    let (slide, value) = (slider.slide.clone(), slider.value);
+                    self.keep_slider(slide, value);
+                    dirty = true;
+                }
+            }
+        }
         self.tick_link(real_dt);
         self.tick_library(real_dt);
         if let Some((_, age)) = &mut self.play_guard {
@@ -5375,7 +7782,7 @@ impl App {
         dirty |= self.tick_ring(dt);
         dirty |= self.tick_offer();
         // The game covers the screen: the style's picture waits under it.
-        if self.motion.is_some() && !matches!(self.top(), Screen::Game) {
+        if self.motion.is_some() && !self.dimmed && !matches!(self.top(), Screen::Game) {
             self.run_motion(dt);
             dirty = true;
         }
@@ -5412,14 +7819,32 @@ impl App {
                 dirty = true;
             }
         }
-        for timer in [&mut self.volume_shown, &mut self.toast_left] {
-            if *timer > 0.0 {
-                *timer -= real_dt;
-                dirty |= *timer <= 0.0;
+        if self.volume_shown > 0.0 {
+            self.volume_shown -= real_dt;
+            dirty |= self.volume_shown <= 0.0;
+        }
+        // A message drains, and goes when it has run out. A notice only
+        // comes in, and stays.
+        if self.toast_left > 0.0 && (self.toast_timed || self.toast_left > TOAST_SHOWN - TOAST_IN) {
+            self.toast_left -= real_dt;
+            if !self.toast_timed {
+                self.toast_left = self.toast_left.max(TOAST_SHOWN - TOAST_IN);
+            }
+            dirty = true;
+            if self.toast_left <= 0.0 {
+                self.toast_left = 1e-6;
+                self.put_toast_away();
+            }
+        }
+        if let Some((_, _, left)) = self.toast_leaving.as_mut() {
+            *left -= real_dt;
+            dirty = true;
+            if *left <= 0.0 {
+                self.toast_leaving = None;
             }
         }
         // The playing bars move a few times a second while any are shown.
-        if self.bars_shown() {
+        if self.bars_shown() && !self.dimmed {
             let before = (self.beat * BEAT_RATE) as i64;
             self.beat += dt;
             dirty |= (self.beat * BEAT_RATE) as i64 != before;
@@ -5431,7 +7856,7 @@ impl App {
         let playing = self.controlled().is_some_and(|z| z.transport.is_playing && !z.transport.position_waiting);
         if playing {
             self.position += real_dt;
-            if matches!(self.top(), Screen::Now) && self.position as i64 != self.shown_second {
+            if self.shows_now() && self.position as i64 != self.shown_second {
                 dirty = true;
             }
         }
@@ -5451,8 +7876,9 @@ impl App {
         }
         match self.top() {
             Screen::Now => self.controlled().is_some_and(|z| z.transport.is_playing),
+            Screen::List(list) if list.kind == Kind::NowMenu && self.controlled().is_some_and(|z| z.transport.is_playing) => true,
             Screen::List(list) => list.drum.visible(list.entries.len()).any(|i| list.entries[i].mark == Mark::Playing),
-            Screen::Entry(_) | Screen::Clock | Screen::Slider(_) | Screen::Game => false,
+            Screen::Entry(_) | Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => false,
         }
     }
 
@@ -5465,30 +7891,41 @@ impl App {
         let moving = match self.top() {
             Screen::List(l) => l.drum.moving(),
             Screen::Entry(e) => e.moving(),
-            Screen::Now | Screen::Clock | Screen::Slider(_) | Screen::Game => false,
+            Screen::Now | Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => false,
         };
-        moving || self.fading.is_some()
+        // A page fading from over the next, Now Playing's lines coming in,
+        // a message coming or going, the audio's tags opening: all drawn at
+        // the glide's pace.
+        let toast_moving = self.toast_left > TOAST_SHOWN - TOAST_IN || self.toast_leaving.is_some();
+        let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || toast_moving || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || self.spin.is_some() || (self.spin_dim > 0.0 && self.spin_dim < 1.0);
+        moving || turning || self.fading.is_some()
     }
 
     pub fn wake_in(&self) -> Option<f32> {
         let moving = match self.top() {
             Screen::List(l) => l.drum.moving(),
             Screen::Entry(e) => e.moving(),
-            Screen::Now | Screen::Clock | Screen::Slider(_) | Screen::Game => false,
+            Screen::Now | Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => false,
         };
         // A game draws its own frames; the host looks for them often.
         if matches!(self.top(), Screen::Game) {
             return Some(if self.dirty { 0.0 } else { 0.01 });
         }
-        if self.dirty || moving || self.style().picture != Picture::None || self.fading.is_some() || self.boot.is_some() {
+        let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || self.spin.is_some() || self.spin_dim > 0.0 || (self.say_on.0 != 0 && self.say_age < SAY_IN);
+        if self.dirty || moving || turning || (self.style().picture != Picture::None && !self.dimmed) || self.fading.is_some() || self.boot.is_some() {
             return Some(0.0);
         }
         if self.ring_shown() {
-            if self.home.turning() || crate::ring::Home::pulsing(&self.ring_view()) {
+            if self.home.turning() || (crate::ring::Home::pulsing(&self.ring_view()) && !self.dimmed) {
                 return Some(0.0);
             }
             if self.wheel_run.2 < home_ring::SELECT_REST {
                 return Some((home_ring::SELECT_REST - self.wheel_run.2).max(0.01));
+            }
+        }
+        if let Screen::Slider(slider) = self.top() {
+            if slider.unsent {
+                return Some((SLIDER_SETTLE - self.wheel_run.2).max(0.01));
             }
         }
         if let Screen::List(list) = self.top() {
@@ -5501,23 +7938,27 @@ impl App {
         if self.volume_shown > 0.0 {
             sooner(self.volume_shown);
         }
+        if self.connecting_shown() && self.searching_for < SEARCH_HINT_AFTER && self.wifi.connected.is_some() {
+            sooner(SEARCH_HINT_AFTER - self.searching_for);
+        }
         // Timed lyrics are read four times a second while the song plays.
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Lyrics) && self.timed_lines().is_some() && self.controlled().is_some_and(|z| z.transport.is_playing) {
             sooner(0.25);
         }
-        if self.toast_left > 0.0 {
-            sooner(self.toast_left);
+        // A message's line drains smoothly.
+        if (self.toast_left > 0.0 && (self.toast_timed || self.toast_left > TOAST_SHOWN - TOAST_IN)) || self.toast_leaving.is_some() {
+            sooner(1.0 / 30.0);
         }
         if let Some((_, age)) = self.volume_local {
             sooner(VOLUME_HOLD - age);
         }
-        if matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if l.kind == Kind::AlarmsTimers && self.sleep_left.is_some()) {
+        if matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::AlarmsTimers(_)) && (self.sleep_left.is_some() || !self.sleep_all.is_empty())) {
             sooner(0.25);
         }
-        if matches!(self.top(), Screen::Now) && self.controlled().is_some_and(|z| z.transport.is_playing) {
+        if self.shows_now() && self.controlled().is_some_and(|z| z.transport.is_playing) {
             sooner(1.0 - self.position.fract());
         }
-        if self.bars_shown() {
+        if self.bars_shown() && !self.dimmed {
             sooner((1.0 - (self.beat * BEAT_RATE).fract()) / BEAT_RATE);
         }
         wake.map(|w| w.max(0.01))
@@ -5530,6 +7971,17 @@ impl App {
     fn player_picture_paths(&self, uuid: &str) -> Vec<String> {
         let render = self.player_details.get(uuid).and_then(|f| f.get("picture")).and_then(|v| v.as_str()).unwrap_or("").to_owned();
         [render, player_icon(uuid)].into_iter().filter(|p| !p.is_empty()).collect()
+    }
+
+    /// The speakers a room is made of, and each one's side of a pair
+    /// ("L", "R"; empty for a speaker alone): left, then right.
+    pub(crate) fn room_sides(&self, uuid: &str) -> Vec<(String, String)> {
+        let mut halves: Vec<(String, String)> = self.state.households.iter().flat_map(|h| h.players.iter()).filter(|p| p.zone == uuid).map(|p| (p.uuid.clone(), p.role.clone())).collect();
+        halves.sort_by(|a, b| a.1.cmp(&b.1));
+        if halves.is_empty() {
+            halves.push((uuid.to_owned(), String::new()));
+        }
+        halves
     }
 
     /// The speaker's picture for its About page, once it has arrived.
@@ -5568,14 +8020,18 @@ impl App {
     fn cover_paths(&self, zone: &Zone) -> Vec<String> {
         let t = &zone.transport;
         let mut paths = Vec::new();
+        // The service's own picture first, as CR300's stage asks: the
+        // speaker's copy is fetched from the service again on every
+        // request, and is slow to come or not there at all.
+        if !t.provider_art_uri.is_empty() {
+            paths.push(art_path(&t.provider_art_uri, 256));
+        }
         if t.album_art_uri.starts_with('/') {
             paths.push(art_path(&format!("http://{}:1400{}", zone.host, t.album_art_uri), 256));
         } else if !t.album_art_uri.is_empty() {
             paths.push(art_path(&t.album_art_uri, 256));
         }
-        if !t.provider_art_uri.is_empty() {
-            paths.push(art_path(&t.provider_art_uri, 256));
-        }
+        paths.dedup();
         paths
     }
 
@@ -5587,12 +8043,18 @@ impl App {
         match self.top() {
             Screen::Now => {
                 if let Some(zone) = self.controlled() {
-                    // Try the speaker's picture first; the service's only
+                    // Try the service's picture first; the speaker's only
                     // if that one fails.
                     let paths = self.cover_paths(zone);
                     let first = paths.into_iter().find(|p| !matches!(self.art.get(&Self::art_id(p)), Some((Art::Failed, _))));
                     wanted.extend(first.map(|p| (p, COVER_SIZE)));
+                    wanted.extend(self.service_logo(zone).map(|p| (p, LOGO_ART)));
                 }
+                wanted.extend(self.rating_buttons().iter().map(|b| (art_path(&b.icon, RATING_ART), RATING_ART)));
+            }
+            // A service's sign-in pages show its logo, large.
+            Screen::List(list) if matches!(list.kind, Kind::ServiceLink(..)) => {
+                wanted.extend(self.link_logo().map(|p| (p, PREVIEW_ART)));
             }
             Screen::List(list) if matches!(list.kind, Kind::AboutPlayer(_)) => {
                 if let Kind::AboutPlayer(uuid) = &list.kind {
@@ -5600,14 +8062,53 @@ impl App {
                     wanted.extend(first.map(|p| (p, PLAYER_PICTURE)));
                 }
             }
-            Screen::List(list) if list.thumbs => {
+            Screen::List(list) if matches!(list.kind, Kind::RoomSetup(_)) => {
+                if let Kind::RoomSetup(room) = &list.kind {
+                    for (id, _) in self.room_sides(room) {
+                        let first = self.player_picture_paths(&id).into_iter().find(|p| !matches!(self.art.get(&Self::art_id(p)), Some((Art::Failed, _))));
+                        wanted.extend(first.map(|p| (p, PLAYER_PICTURE)));
+                    }
+                }
+            }
+            // Info & Options and the lyrics show a cover at their left.
+            Screen::List(list) if matches!(list.kind, Kind::Info | Kind::Lyrics | Kind::NowMenu) => {
+                if let Some(logo) = self.controlled().filter(|_| list.kind == Kind::NowMenu).and_then(|z| self.service_logo(z)) {
+                    wanted.push((logo, LOGO_ART));
+                }
+                if list.kind == Kind::NowMenu {
+                    wanted.extend(self.rating_buttons().iter().map(|b| (art_path(&b.icon, RATING_ART), RATING_ART)));
+                }
+                let own = (list.kind == Kind::Info).then(|| self.info_own_art()).flatten();
+                match own {
+                    Some(art) => wanted.push((art_path(&art, PREVIEW_ART), PREVIEW_ART)),
+                    None => {
+                        if let Some(zone) = self.controlled() {
+                            let first = self.cover_paths(zone).into_iter().find(|p| !matches!(self.art.get(&Self::art_id(p)), Some((Art::Failed, _))));
+                            wanted.extend(first.map(|p| (p, COVER_SIZE)));
+                        }
+                    }
+                }
+            }
+            Screen::List(list) if list.thumbs || list.entries.iter().any(|e| !e.art.is_empty()) => {
+                // The row on the line, large at the left.
+                if let Some(entry) = list.focused().filter(|e| !e.art.is_empty()) {
+                    wanted.push((art_path(&entry.art, PREVIEW_ART), PREVIEW_ART));
+                }
                 for entry in &list.entries[list.drum.visible(list.entries.len())] {
                     if !entry.art.is_empty() {
                         wanted.push((art_path(&entry.art, THUMB_ART), 40));
                     }
                 }
             }
-            Screen::List(_) | Screen::Entry(_) | Screen::Clock | Screen::Slider(_) | Screen::Game => {}
+            Screen::List(_) | Screen::Entry(_) | Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => {}
+        }
+        // A page about one thing (an album's songs, an item's menu) shows
+        // its picture at the left while the row on the line has none.
+        if let Screen::List(list) = self.top() {
+            let bare = list.focused().is_none_or(|e| e.art.is_empty() && e.picture.is_none());
+            if let Some(item) = list.subject.as_ref().filter(|i| bare && !i.art.is_empty()) {
+                wanted.push((art_path(&item.art, PREVIEW_ART), PREVIEW_ART));
+            }
         }
         for (path, size) in wanted {
             let id = Self::art_id(&path);
@@ -5720,6 +8221,17 @@ fn sleep_label(seconds: u32) -> String {
 }
 
 /// A row whose number is set on a slider.
+/// A sleep timer's time left as CR300 writes it: m:ss, or h:mm:ss from an
+/// hour up.
+fn sleep_clock(left: i64) -> String {
+    let left = left.max(0);
+    if left >= 3600 {
+        format!("{}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60)
+    } else {
+        format!("{}:{:02}", left / 60, left % 60)
+    }
+}
+
 fn slide_row(title: &str, slide: Slide, value: String) -> Entry {
     Entry { mark: Mark::Opens, ..Entry::new(title, Action::Slide(slide)) }.value(value)
 }
@@ -5845,4 +8357,50 @@ mod folder_sort_tests {
         sort_folder(&mut kept, "songNumber");
         assert_eq!(kept[0].title, "B", "by number they stay as listed");
     }
+}
+
+/// The list a page is, if CR300 lets it be edited.
+fn lib_list(kind: &Kind) -> Option<LibList> {
+    match kind {
+        Kind::Favorites => Some(LibList::Favorites),
+        Kind::Playlists => Some(LibList::Playlists),
+        Kind::SavedRadio => Some(LibList::Radio),
+        Kind::Browse(id) if id == "FV:2" => Some(LibList::Favorites),
+        Kind::Browse(id) if id == "SQ:" => Some(LibList::Playlists),
+        Kind::Browse(id) if id == "R:0/0" || id == "R:0/1" => Some(LibList::Radio),
+        Kind::Browse(id) if id.strip_prefix("SQ:").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) => Some(LibList::Playlist(id.clone())),
+        _ => None,
+    }
+}
+
+/// The name of an audio format a soundbar reports on its TV input, by
+/// its code (SoCo's table, as Sonora carries it).
+fn tv_format(code: i64) -> Option<Key> {
+    Some(match code {
+        0 => Key::TvFormat0,
+        2 => Key::TvFormat2,
+        7 => Key::TvFormat7,
+        18 => Key::TvFormat18,
+        21 => Key::TvFormat21,
+        22 => Key::TvFormat22,
+        59 => Key::TvFormat59,
+        61 => Key::TvFormat61,
+        63 => Key::TvFormat63,
+        33554434 => Key::TvFormat33554434,
+        33554454 => Key::TvFormat33554454,
+        33554488 => Key::TvFormat33554488,
+        33554490 => Key::TvFormat33554490,
+        33554492 => Key::TvFormat33554492,
+        33554494 => Key::TvFormat33554494,
+        84934658 => Key::TvFormat84934658,
+        84934713 => Key::TvFormat84934713,
+        84934714 => Key::TvFormat84934714,
+        84934716 => Key::TvFormat84934716,
+        84934718 => Key::TvFormat84934718,
+        84934721 => Key::TvFormat84934721,
+        118489090 => Key::TvFormat118489090,
+        118489146 => Key::TvFormat118489146,
+        118489148 => Key::TvFormat118489148,
+        _ => return None,
+    })
 }

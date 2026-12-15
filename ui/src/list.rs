@@ -10,14 +10,43 @@ use crate::model::Item;
 use crate::style::Style;
 use crate::text::{Fonts, TextStyle};
 
+/// A list CR300 lets be edited.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LibList {
+    Favorites,
+    Playlists,
+    /// Radio stations or shows kept.
+    Radio,
+    /// The songs of one playlist, by its id.
+    Playlist(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LibDo {
+    Rename,
+    Delete,
+    Remove,
+    Up,
+    Down,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
+    /// Every room of the group in hand at its own volume.
+    Mixer,
+    /// Lock Controller: what it does, and the row that does it.
+    LockPage,
     Rooms,
     /// What can be done from Now Playing.
     NowMenu,
     Queue,
     /// What can be done with one queue track.
     QueueRow(u32),
+    /// What to do with a row of a list being edited: the list, and the
+    /// row's place in it from 1.
+    LibRow(LibList, usize),
+    /// Asked before a row of a list being edited is deleted.
+    LibDelete(LibList, usize),
     Music,
     Favorites,
     Playlists,
@@ -46,6 +75,8 @@ pub enum Kind {
     RoomSetup(String),
     RoomEq(String),
     RoomChoice(String, RoomField),
+    /// The colors a speaker's model came in, for one that does not say.
+    PlayerColor(String),
     RoomNames(String),
     RoomIcons(String),
     RoomPair(String),
@@ -100,6 +131,9 @@ pub enum Kind {
     /// before it turns off (false) or restarts (true).
     Controller,
     ControllerAdvanced,
+    /// The Sonos account: what signing in is for, who is signed in, and
+    /// signing in or out.
+    Account,
     PowerAsk(bool),
     /// What the held power key asks: turn the player off, or restart it.
     PowerMenu,
@@ -112,11 +146,6 @@ pub enum Kind {
     SysZones(String),
     SysDateFormat(String),
     SysTimeFormat(String),
-    SysHour(String),
-    SysMinute(String, u32),
-    SysYear(String),
-    SysMonth(String, i64),
-    SysDay(String, i64, u32),
     /// A system's music library: its settings, its shares, and the
     /// questions and choices they open (by household id).
     Library(String),
@@ -125,7 +154,6 @@ pub enum Kind {
     ShareAdded(String),
     ShareRemoveAsk(String, String),
     ScanAsk(String),
-    IndexTimes(String),
     Compilations(String),
     Sources(String),
     ServicesMenu(String),
@@ -137,7 +165,9 @@ pub enum Kind {
     /// account, again).
     ServiceLink(String, i64, String, bool),
     /// The clock, the sleep timer and the alarms, in one place.
-    AlarmsTimers,
+    /// Alarms & Timers: from Settings (true) it lists the sleep timer of
+    /// every room that has one; from Now Playing, the room in hand's.
+    AlarmsTimers(bool),
     Scenes,
     SceneMenu(String),
     SceneDelete(String),
@@ -152,8 +182,6 @@ pub enum Kind {
     AlarmAdvanced,
     AlarmRoom,
     AlarmFrequency,
-    AlarmHour,
-    AlarmMinute,
     AlarmLength,
     AlarmMusic,
     AlarmUseMusic,
@@ -179,9 +207,19 @@ pub enum Kind {
     SystemUpdateAsk,
     /// The Wi-Fi connection in detail.
     WifiStatus,
+    /// What can be done with a saved network: join it, change its
+    /// password, forget it.
+    NetworkMenu(String),
+    /// Asks before forgetting a saved network.
+    ForgetNetworkAsk(String),
+    /// A service being removed: how it is going.
+    ServiceRemoving,
     /// Asks before handing the player to its other app.
     OtherApp,
     About,
+    /// About Sonora: the logo, the version, the license and where the
+    /// source is.
+    AboutSonora,
 }
 
 impl Kind {
@@ -205,6 +243,7 @@ impl Kind {
 pub enum RoomField {
     AutoplayRoom,
     SpeechLevel,
+    LineInLevel,
     /// One of the speakers' own levels or choices, by the speakers' name.
     Eq(&'static str),
 }
@@ -250,6 +289,10 @@ pub enum Slide {
     Eq(String, &'static str),
     /// The alarm being edited.
     AlarmVolume,
+    /// The place in the song playing in the room in hand, in seconds.
+    Seek,
+    /// A room's volume, or with `true` its group's.
+    Volume(String, bool),
     /// A room's volume, bass or treble in the scene being edited.
     SceneLevel(usize, String, &'static str),
 }
@@ -280,8 +323,8 @@ pub enum AlarmChange {
     /// On the frequency page's copy.
     Day(u8),
     Once,
-    Hour(u32),
-    Minute(u32),
+    /// The time, "HH:MM", from the picker.
+    Time(String),
     Volume(i32),
     /// None is no limit.
     Length(Option<String>),
@@ -406,26 +449,66 @@ pub enum Action {
     Shuffle,
     Repeat,
     Crossfade,
-    Mute,
-    PauseAll,
+    /// Back to Now Playing from its list.
+    ToNow,
+    /// Open a service as one of its accounts.
+    OpenService { sid: i64, account: String, title: String },
+    /// Every room of the group at its own volume, or the room's alone.
+    Mixer,
+    /// Mute a room, or with `group` its whole group, or unmute it.
+    Mute { uuid: String, group: bool, muted: bool },
+    /// Press the service's rating button `n` for the song that plays.
+    Rate(usize),
+    /// A soundbar's Night Sound or Speech Enhancement (its EQ key).
+    TvToggle(&'static str),
+    /// The queue's Edit row: into edit mode, or out of it.
+    QueueEdit,
+    /// Edit, or Done, at the foot of a list that can be edited.
+    LibEdit,
+    /// Rename, delete, remove or move a row of a list being edited: the
+    /// list, the row's place from 1, and what to do.
+    LibDo(LibList, usize, LibDo),
+    /// Lock the controller.
+    Lock,
+    /// Ask for a postcode for local radio.
+    ChangeLocation,
     /// Minutes, or 0 for off.
     Sleep(u32),
+    /// Open the picker for a time or a date.
+    Pick(crate::picker::PickFor),
+    /// Tell a speaker its color: the speaker, and the color's key ('' is
+    /// Unknown).
+    PlayerColor(String, String),
+    /// Choose the sleep timer of this room.
+    SleepFor(String),
     Style(usize),
     Locale(usize),
     /// Join the Wi-Fi network at this place in the host's list.
     Network(usize),
+    /// Join the saved network of this name.
+    JoinNetwork(String),
+    /// Type a new password for the network of this name.
+    NetworkPassword(String),
+    /// Forget the saved network of this name.
+    ForgetNetwork(String),
+    /// On the volume page: take hold of a room's bar (or the group's,
+    /// `true`), or let it go.
+    HoldVolume(String, bool),
+    /// Remove a library folder: its system and id.
+    RemoveShare(String, String),
     /// Minutes east of UTC.
     /// A zone of the speakers' table, or with none the speakers' own.
     TimeZone(Option<usize>),
-    HomeRing(bool),
     /// Install the version offered, and watch it on the Updates page.
     UpdateNow,
     /// Install the system release offered, and watch it there too.
     SystemUpdateNow,
     SplitRings,
+    /// Sign in to the Sonos account (asks for the email, then the
+    /// password), or sign out of it.
+    AccountSignIn,
+    AccountSignOut,
     InvertWheel,
-    /// Show the frame rate.
-    Debug,
     Alarm(String, bool),
     LineIn(String),
     Host(HostAction),
@@ -451,6 +534,8 @@ pub enum HostAction {
     SwitchApp,
     /// Light the screen, as a key press would.
     Wake,
+    /// Buzz the player's vibration motor for this many milliseconds.
+    Rumble(u16),
     /// Start the Doom program, and stop it.
     DoomStart,
     DoomStop,
@@ -470,16 +555,88 @@ pub struct Entry {
     pub chip: Option<usize>,
     /// A picture drawn here, not fetched, before the title.
     pub picture: Option<ImageId>,
+    /// CR300's glyph at the head of the row (`row_glyph`), where it has no
+    /// picture.
+    pub glyph: Option<usize>,
+    /// No place for a picture, even on a page of pictures: a row CR300
+    /// draws with nothing at its head (a search, More from).
+    pub bare: bool,
+    /// The glyph is in the accent at rest too (CR300's row that adds).
+    pub glyph_lit: bool,
+    /// The value is in the accent: a switch that is on.
+    pub lit: bool,
+    /// The title is in the accent: a row that saves or finishes (CR300's
+    /// row-go).
+    pub go: bool,
+    /// A level from 0 to 1 shown as a bar in the row (a room's volume).
+    pub bar: Option<f32>,
+    pub held: bool,
+    /// A picture at the row's end in place of a value.
+    pub trail_picture: Option<ImageId>,
+    /// Letters shown in a round tile where a service has no logo.
+    pub initials: String,
+    /// A line each for the left column, in place of the detail (a scene's
+    /// groups).
+    pub parts: Vec<String>,
+    /// CR300's infinity in place of a value: a scene on until it is ended.
+    pub endless: bool,
+    /// A line in the accent under the value (a build waiting), with the
+    /// Update glyph before it when `note_glyph`.
+    pub note: String,
+    pub note_glyph: bool,
+    /// A heading among the rows, or with no title a hairline, that turns
+    /// with them and is never stopped on (CR300's lens head).
+    pub head: bool,
+    /// The place of a row not read yet, in a list gone to part way down.
+    pub hole: bool,
+    /// What the setting does, shown at the left while its row is on the
+    /// line (CR300's data-c3-say).
+    pub say: String,
 }
 
 impl Entry {
     pub fn new(title: impl Into<String>, action: Action) -> Entry {
-        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None }
+        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, glyph: None, bare: false, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, say: String::new() }
+    }
+
+    /// The place of a row not read yet.
+    pub fn hole() -> Entry {
+        Entry { hole: true, dim: true, ..Entry::new("", Action::None) }
+    }
+
+    /// A heading the wheel passes over; with no words, a hairline.
+    pub fn head(title: impl Into<String>) -> Entry {
+        Entry { head: true, ..Entry::new(title, Action::None) }
     }
 
     pub fn opens(title: impl Into<String>, kind: Kind) -> Entry {
         let title = title.into();
         Entry { mark: Mark::Opens, ..Entry::new(title.clone(), Action::Open(kind, title)) }
+    }
+
+    /// A row that opens a page but, as in CR300, shows no chevron: one
+    /// that asks or changes something rather than going on to a list.
+    pub fn opens_plain(title: impl Into<String>, kind: Kind) -> Entry {
+        Entry::opens(title, kind).plain()
+    }
+
+    /// The row with CR300's glyph of this name at its head, as its lists
+    /// draw it.
+    pub fn lead(mut self, name: &str) -> Entry {
+        self.glyph = crate::row_glyph::find(name, crate::row_glyph::LIST);
+        self
+    }
+
+    /// The row with CR300's glyph at its head, as the Music menu draws it.
+    pub fn menu_lead(mut self, name: &str) -> Entry {
+        self.glyph = crate::row_glyph::find(name, crate::row_glyph::MENU);
+        self
+    }
+
+    /// The row with no place for a picture.
+    pub fn bare(mut self) -> Entry {
+        self.bare = true;
+        self
     }
 
     /// The same row, doing something else when pressed.
@@ -503,14 +660,55 @@ impl Entry {
         self
     }
 
+    /// What the setting does, said at the left while the row is chosen.
+    pub fn say(mut self, words: &str) -> Entry {
+        self.say = words.to_owned();
+        self
+    }
+
     /// Drawn dim: a note, not a choice.
     pub fn dim(mut self) -> Entry {
         self.dim = true;
         self
     }
 
+    /// One of several choices, chosen or not: only the chosen one is
+    /// marked.
     pub fn check(self, on: bool) -> Entry {
         self.mark(if on { Mark::Checked } else { Mark::Unchecked })
+    }
+
+    /// A row of a list where several are ticked: a tick box at its head.
+    pub fn tick(self, on: bool) -> Entry {
+        self.mark(if on { Mark::Ticked } else { Mark::Unticked })
+    }
+
+    /// A switch's value, in the accent while it is on.
+    pub fn lit(mut self, on: bool) -> Entry {
+        self.lit = on;
+        self
+    }
+
+    /// A row that saves or finishes, its title in the accent.
+    pub fn go(mut self) -> Entry {
+        self.go = true;
+        self
+    }
+
+    /// A row that adds something: CR300's glyph, always in the accent.
+    pub fn adds(mut self, glyph: &str) -> Entry {
+        self = self.lead(glyph);
+        self.glyph_lit = true;
+        self
+    }
+
+    /// No chevron, though the row opens a page (CR300 marks only rows that
+    /// go on to another list).
+    pub fn plain(mut self) -> Entry {
+        if self.mark == Mark::Opens {
+            self.mark = Mark::None;
+        }
+        self
     }
 }
 
@@ -536,6 +734,11 @@ pub struct ListScreen {
     /// drawing, how many lines there are and how many fit.
     pub scroll: usize,
     pub lines: std::cell::Cell<(usize, usize)>,
+    /// How far down the page's words begin, below a picture drawn over
+    /// them (a service's logo on its sign-in pages).
+    pub prose_drop: std::cell::Cell<f32>,
+    /// Where each letter starts, as the backend gave it.
+    pub letters: Vec<(char, usize)>,
 }
 
 pub const STATUS_H: f32 = 28.0;
@@ -559,17 +762,100 @@ impl ListScreen {
             thumbs,
             scroll: 0,
             lines: std::cell::Cell::new((0, 0)),
+            prose_drop: std::cell::Cell::new(0.0),
+            letters: Vec::new(),
         }
     }
 
+    /// Where each letter starts: the backend's places, or the rows'.
+    pub fn letter_starts(&self) -> Vec<(char, usize)> {
+        let rows: Vec<(usize, &str)> = self.entries.iter().enumerate().filter(|(_, e)| !e.hole && !e.head).map(|(i, e)| (i, e.title.as_str())).collect();
+        crate::letters::starts(&self.letters, &rows)
+    }
+
+    /// The page the wheel wants read next, `page` rows long: the rows not
+    /// read nearest the focus within `ahead` rows, or past the end.
+    pub fn want_page(&self, page: usize, ahead: usize) -> Option<usize> {
+        if self.fetching {
+            return None;
+        }
+        let f = self.drum.focus();
+        let len = self.entries.len();
+        let lo = f.saturating_sub(ahead);
+        let hi = (f + ahead).min(len);
+        let near = (lo..hi).filter(|i| self.entries[*i].hole).min_by_key(|i| i.abs_diff(f));
+        if let Some(i) = near {
+            // The run of rows not read that it is in.
+            let (mut a, mut b) = (i, i + 1);
+            while a > 0 && self.entries[a - 1].hole {
+                a -= 1;
+            }
+            while b < len && self.entries[b].hole {
+                b += 1;
+            }
+            // Read from the end nearer the wheel: the run's top when the
+            // wheel comes down into it, the page ending at its foot when it
+            // comes up.
+            let from_foot = f >= b || (f >= a && b - f <= f - a);
+            return Some(if from_foot { a.max(b.saturating_sub(page)) } else { a });
+        }
+        self.next.filter(|_| f + ahead >= len)
+    }
+
     pub fn focused(&self) -> Option<&Entry> {
-        self.entries.get(self.drum.focus())
+        self.entries.get(self.drum.focus()).filter(|e| !e.head)
     }
 
     /// Replace the rows, keeping the focus on the same row number.
     pub fn set_entries(&mut self, entries: Vec<Entry>) {
         self.entries = entries;
         self.drum.clamp(self.entries.len());
+        self.off_heads(1);
+    }
+
+    /// Turn the wheel's way by `steps` rows, passing over headings.
+    /// Returns true if the focus moved.
+    pub fn turn(&mut self, steps: i32) -> bool {
+        let before = self.drum.focus();
+        let len = self.entries.len();
+        self.drum.turn(steps, len);
+        self.off_heads(if steps < 0 { -1 } else { 1 });
+        self.drum.focus() != before
+    }
+
+    /// Put the focus on a row, the turn shown, off any heading.
+    pub fn glide(&mut self, at: usize) {
+        let len = self.entries.len();
+        self.drum.glide(at, len);
+        self.off_heads(1);
+    }
+
+    /// Put the focus on a row at once, off any heading.
+    pub fn jump(&mut self, at: usize) {
+        // Before its rows arrive a list may be put where they will be.
+        self.drum.jump(at);
+        self.off_heads(1);
+    }
+
+    /// A heading is never the focus: on one, move on the way given, or
+    /// back the other way at the end of the list.
+    fn off_heads(&mut self, way: i32) {
+        let len = self.entries.len();
+        let is_head = |i: usize, e: &[Entry]| e.get(i).is_some_and(|e| e.head);
+        if !is_head(self.drum.focus(), &self.entries) {
+            return;
+        }
+        for way in [way, -way] {
+            let mut at = self.drum.focus() as i64;
+            while at >= 0 && (at as usize) < len && is_head(at as usize, &self.entries) {
+                at += way as i64;
+            }
+            if at >= 0 && (at as usize) < len {
+                let len = self.entries.len();
+                self.drum.glide(at as usize, len);
+                return;
+            }
+        }
     }
 
     /// Draw the list. With `prose`, the words are a paragraph at the left
@@ -616,7 +902,7 @@ impl ListScreen {
             // A page of words alone has the screen's width; one with
             // choices keeps the right for their arc.
             let alone = self.entries.is_empty() && !self.loading;
-            let column = if alone { w } else { (w * 0.6).round() };
+            let column = if alone { w } else if left > 0.0 { left } else { (w * 0.6).round() };
             let text = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.86) };
             // Each line with the space above it; alone, the page scrolls
             // a line at a time from `scroll`.
@@ -627,7 +913,7 @@ impl ListScreen {
                 }
             }
             let first = if alone { self.scroll.min(lines.len().saturating_sub(1)) } else { 0 };
-            let mut baseline = top + 12.0 - 17.0;
+            let mut baseline = top + 12.0 - 17.0 + self.prose_drop.get();
             let mut fit = 0;
             for (line, gap) in &lines[first.min(lines.len())..] {
                 let next = baseline + if fit == 0 { 17.0 } else { *gap };
@@ -655,14 +941,35 @@ impl ListScreen {
             .map(|e| Row {
                 title: &e.title,
                 detail: &e.detail,
-                mark: e.mark,
+                // A row with a value shows the value alone; Now Playing's
+                // rows and the Music menu's show no chevron (CR300).
+                mark: if e.mark == Mark::Opens && (!e.value.is_empty() || matches!(self.kind, Kind::NowMenu | Kind::Music)) { Mark::None } else { e.mark },
                 value: &e.value,
                 thumb: match e.picture {
+                    // A row with CR300's glyph and no picture keeps no
+                    // place for one.
+                    None if (e.glyph.is_some() || e.bare) && e.art.is_empty() => None,
                     Some(id) => Some(Some(id).filter(|id| images.contains(*id))),
-                    None => (self.thumbs).then(|| if e.art.is_empty() { None } else { Some(art_id(&e.art)).filter(|id| images.contains(*id)) }),
+                    // A row with a picture of its own (a service's logo)
+                    // shows it on any page; a page of pictures keeps a
+                    // place for one on every row.
+                    None => (self.thumbs || !e.art.is_empty()).then(|| if e.art.is_empty() { None } else { Some(art_id(&e.art)).filter(|id| images.contains(*id)) }),
                 },
+                glyph: e.glyph.filter(|_| e.picture.is_none() && e.art.is_empty()),
+                glyph_lit: e.glyph_lit,
+                lit: e.lit,
+                go: e.go,
+                bar: e.bar,
+                held: e.held,
+                trail_picture: e.trail_picture,
+                initials: if e.art.is_empty() { &e.initials } else { "" },
+                endless: e.endless,
+                note: &e.note,
+                note_glyph: e.note_glyph,
                 dim: e.dim,
                 chip: e.chip,
+                head: e.head,
+                carry: self.kind == Kind::Lyrics,
             })
             .collect();
         self.drum.draw(list, fonts, style, area, &rows);
@@ -676,10 +983,12 @@ impl ListScreen {
         };
         if !note.is_empty() {
             let text = TextStyle { size: 15.0, weight: 400, color: style.ink.alpha(0.72) };
-            let lines = fonts.wrap(note, text, w - 120.0, 4);
+            // In the list's own part of the screen, beside whatever is at
+            // its left.
+            let lines = fonts.wrap(note, text, area.w - 120.0, 4);
             let mut baseline = area.y + area.h / 2.0 - (lines.len() as f32 - 1.0) * 10.0 + 5.0;
             for line in lines {
-                fonts.draw(list, &line, 60.0, baseline, text);
+                fonts.draw(list, &line, area.x + 60.0, baseline, text);
                 baseline += 20.0;
             }
         }

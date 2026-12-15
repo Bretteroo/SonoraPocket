@@ -36,12 +36,14 @@ pub struct SliderScreen {
     pub ends: (String, String),
     /// The value as text, where it reads as more than a number.
     pub label: Option<String>,
+    /// Turned since the value was last sent: it goes once the wheel rests.
+    pub unsent: bool,
 }
 
 impl SliderScreen {
     pub fn new(title: String, slide: Slide, value: i64, min: i64, max: i64, step: i64, shown: Shown) -> SliderScreen {
         let value = value.clamp(min, max);
-        SliderScreen { title, value, kept: value, min, max, step: step.max(1), shown, slide, ends: (String::new(), String::new()), label: None }
+        SliderScreen { title, value, kept: value, min, max, step: step.max(1), shown, slide, ends: (String::new(), String::new()), label: None, unsent: false }
     }
 
     /// Move a step one way or the other. True if the value changed.

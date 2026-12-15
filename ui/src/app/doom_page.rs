@@ -281,7 +281,7 @@ impl App {
         self.dirty = true;
         if opened {
             let title = self.t(Key::DoomSaveName).to_owned();
-            let mut entry = EntryScreen::new(title.clone(), title, self.t(Key::Ok), self.t(Key::Delete), 23);
+            let mut entry = EntryScreen::new(title.clone(), title, self.t(Key::Ok), self.t(Key::Space), 23);
             entry.text = name.to_owned();
             entry.purpose = Purpose::DoomName;
             self.stack.push(Screen::Entry(entry));

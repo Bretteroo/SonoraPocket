@@ -112,6 +112,29 @@ impl Fonts {
         }
     }
 
+    /// A glyph of the bundled font at `weight`. At a few weights the
+    /// font's variations come out turned inside out (the letter clear, the
+    /// box round it filled: "Y" at 540, "V" at 410). Such a glyph has far
+    /// more or less ink than the same glyph both a step lighter and a step
+    /// heavier, and the lighter is drawn in its place. One that differs
+    /// from only one of them is right: the neighbor is the broken one.
+    fn primary_glyph(&mut self, weight: u16, id: GlyphId, size: f32) -> Cached {
+        let ink = |c: &Cached| c.bitmap.as_ref().map_or(0.0, |b| b.data.iter().map(|v| *v as f32).sum::<f32>());
+        let here = rasterize(self.primary(weight), id, size);
+        if weight <= 110 || weight >= 990 {
+            return here;
+        }
+        let lighter = rasterize(self.primary(weight - 10), id, size);
+        let heavier = ink(&rasterize(self.primary(weight + 10), id, size));
+        let own = ink(&here);
+        let apart = |other: f32| (own - other).abs() > 0.25 * own.max(other);
+        if own > 0.0 && apart(ink(&lighter)) && apart(heavier) {
+            lighter
+        } else {
+            here
+        }
+    }
+
     fn primary(&mut self, weight: u16) -> &FontRef<'static> {
         self.faces.entry(weight).or_insert_with(|| {
             let mut font = FontRef::try_from_slice(FONT_DATA).expect("the bundled font parses");
@@ -239,7 +262,7 @@ impl Fonts {
             let key = GlyphKey { font, glyph: id.0, size_steps, weight };
             if !self.cache.contains_key(&key) {
                 let cached = match font {
-                    0 => rasterize(self.primary(weight), id, size),
+                    0 => self.primary_glyph(weight, id, size),
                     n => rasterize(&self.fallbacks[n as usize - 1], id, size),
                 };
                 self.cache.insert(key, cached);

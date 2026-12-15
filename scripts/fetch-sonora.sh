@@ -40,3 +40,7 @@ echo "$taken" > "$root/sonora-src/PIN"
 echo "sonora-src/ now holds Sonora $taken"
 # The screen styles are read out of the theme, which takes Node.
 node "$root/scripts/make-styles.mjs"
+# How each locale says a day, for the clock (CR300 asks the browser).
+node "$root/scripts/make-dates.mjs"
+# The flags of the language page, from the theme's drawings.
+node "$root/scripts/make-flags.mjs"

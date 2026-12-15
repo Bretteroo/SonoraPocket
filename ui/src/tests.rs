@@ -62,15 +62,35 @@ fn titles(app: &App) -> Vec<&str> {
     list(app).entries.iter().map(|e| e.title.as_str()).collect()
 }
 
-/// Turn the wheel until the focused row has this title, then return.
+/// Turn the wheel until the focused row has this title, then return:
+/// down the list first, then back up it.
 fn focus(app: &mut App, title: &str) {
-    for _ in 0..40 {
-        if list(app).focused().is_some_and(|e| e.title == title) {
-            return;
+    for way in [Input::WheelClockwise, Input::WheelCounterclockwise] {
+        for _ in 0..40 {
+            if list(app).focused().is_some_and(|e| e.title == title) {
+                return;
+            }
+            keys(app, &[way]);
         }
-        keys(app, &[Input::WheelClockwise]);
     }
     panic!("no row titled {title} in {:?}", titles(app));
+}
+
+/// From Home on the room in hand: Now Playing, its list, then Music.
+fn open_music(app: &mut App) {
+    keys(app, &[Input::Select, Input::Select]);
+    focus(app, "Music");
+    keys(app, &[Input::Select]);
+    serve(app);
+}
+
+/// From Home on the room in hand: its queue, as Music's first row, with
+/// the queue's own read left unanswered.
+fn open_queue(app: &mut App) -> Vec<Request> {
+    open_music(app);
+    focus(app, "Queue");
+    keys(app, &[Input::Select]);
+    app.take_requests()
 }
 
 const STUDY: &str = "/api/zones/RINCON_SAMPLE05";
@@ -78,7 +98,9 @@ const STUDY: &str = "/api/zones/RINCON_SAMPLE05";
 #[test]
 fn rooms_list_groups_and_starts_on_the_remembered_room() {
     let app = app();
-    assert_eq!(titles(&app), ["Hall", "Gym + 1", "Porch", "Study", "Studio", "Garage", "Den", "Settings"]);
+    assert_eq!(titles(&app), ["Gym + Loft", "Hall", "Porch", "Study", "Studio", "Garage", "Den", "", "Settings"]);
+    assert!(list(&app).entries[7].head, "a hairline parts the rooms from the settings");
+    assert_eq!(list(&app).entries[0].value, "2", "a group says how many rooms it holds");
     let focused = list(&app).focused().unwrap();
     assert_eq!(focused.title, "Study");
     assert_eq!(focused.detail, "Window Seat \u{b7} The Low Tides");
@@ -127,7 +149,8 @@ fn select_opens_now_playing_and_only_the_volume_keys_set_the_volume() {
 #[test]
 fn volume_keys_move_a_group_as_one() {
     let mut app = app();
-    keys(&mut app, &[Input::WheelCounterclockwise, Input::WheelCounterclockwise, Input::Select, Input::VolumeUp]);
+    focus(&mut app, "Gym + Loft");
+    keys(&mut app, &[Input::Select, Input::VolumeUp]);
     assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE02/volume".to_owned(), "{\"level\":29,\"group\":true}".to_owned())]);
 }
 
@@ -149,7 +172,8 @@ fn transport_keys_work_from_any_screen() {
     assert_eq!(sent, [format!("{STUDY}/transport/pause"), format!("{STUDY}/transport/next"), format!("{STUDY}/transport/previous")]);
 
     // Hall is paused, so the same key plays.
-    keys(&mut app, &[Input::WheelCounterclockwise, Input::WheelCounterclockwise, Input::WheelCounterclockwise, Input::Select, Input::PlayPause]);
+    focus(&mut app, "Hall");
+    keys(&mut app, &[Input::Select, Input::PlayPause]);
     assert_eq!(posts(&mut app)[0].0, "/api/zones/RINCON_SAMPLE01/transport/play");
 }
 
@@ -158,12 +182,13 @@ fn the_queue_loads_marks_the_playing_track_and_jumps() {
     let mut app = app();
     keys(&mut app, &[Input::Select, Input::Select]);
     assert_eq!(list(&app).kind, Kind::NowMenu);
-    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).focused().unwrap().title, "Now Playing", "the list opens on Now Playing");
+    let asked = open_queue(&mut app);
     assert_eq!(list(&app).kind, Kind::Queue);
     assert!(list(&app).loading);
-    let asked = serve(&mut app);
     assert_eq!(asked, [Request::Get { token: asked_token(&asked), path: "/api/queue/RINCON_SAMPLE05?start=0&count=100".into() }]);
-    assert_eq!(titles(&app), ["Harbor Lights", "Paper Boats", "Window Seat", "Salt and Static"]);
+    app.event(Event::Reply { token: asked_token(&asked), result: sample::reply("/api/queue/") });
+    assert_eq!(titles(&app), ["Harbor Lights", "Paper Boats", "Window Seat", "Salt and Static", "", "Edit Queue", "Save Queue", "Clear Queue"]);
     assert_eq!(list(&app).entries[2].mark, Mark::Playing);
     assert_eq!(list(&app).drum.focus(), 2);
 
@@ -171,10 +196,16 @@ fn the_queue_loads_marks_the_playing_track_and_jumps() {
     assert_eq!(posts(&mut app), [(format!("{STUDY}/seek"), "{\"track\":2}".to_owned())]);
     assert!(matches!(app.top(), Screen::Now), "the song chosen, on to Now Playing");
 
-    // Back to the queue, where a held Select offers removal.
-    keys(&mut app, &[Input::Back, Input::Menu]);
+    // Back to the queue, where in edit mode a song's row offers removal.
+    keys(&mut app, &[Input::Back]);
+    focus(&mut app, "Edit Queue");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app)[5], "Done");
+    focus(&mut app, "Paper Boats");
+    keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::QueueRow(2));
-    focus(&mut app, "Remove");
+    assert_eq!(titles(&app), ["Remove Song", "Move Up", "Move Down", "Play", "Info & Options"]);
+    focus(&mut app, "Remove Song");
     keys(&mut app, &[Input::Select]);
     assert_eq!(app.take_requests(), [Request::Delete { path: "/api/queue/RINCON_SAMPLE05/2".into() }]);
     assert_eq!(list(&app).kind, Kind::Queue);
@@ -190,8 +221,8 @@ fn asked_token(requests: &[Request]) -> u64 {
 #[test]
 fn a_queue_notice_fetches_the_queue_again() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select, Input::Select]);
-    serve(&mut app);
+    let asked = open_queue(&mut app);
+    app.event(Event::Reply { token: asked_token(&asked), result: sample::reply("/api/queue/") });
     app.event(Event::Notice { kind: "queue".into(), zone: "RINCON_SAMPLE01".into() });
     assert!(app.take_requests().is_empty(), "another room's queue is not ours");
     app.event(Event::Notice { kind: "queue".into(), zone: "RINCON_SAMPLE05".into() });
@@ -201,14 +232,15 @@ fn a_queue_notice_fetches_the_queue_again() {
 #[test]
 fn a_favorite_offers_the_ways_to_play_and_a_whole_one_goes_on_to_now_playing() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select]);
-    focus(&mut app, "Music");
-    keys(&mut app, &[Input::Select, Input::Select]);
+    open_music(&mut app);
+    assert_eq!(titles(&app), ["Queue", "Update Now", "Sonos Playlists", "Sonos Favorites", "Search All Services", "Music Library", "Harbor Radio", "Tidewater Music", "Line-In", "Add Music Services"]);
+    focus(&mut app, "Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Favorites);
     serve(&mut app);
-    assert_eq!(titles(&app), ["Morning Coffee", "Harbor FM", "Glass Harbor"]);
+    assert_eq!(titles(&app), ["Morning Coffee", "Harbor FM", "Glass Harbor", "", "Edit"]);
     keys(&mut app, &[Input::Select]);
-    assert_eq!(titles(&app), ["Play Now", "Play Next", "Add to End of Queue", "Replace Queue", "Info & Options"]);
+    assert_eq!(titles(&app), ["Play Now", "Play Next", "Add to Queue", "Replace Queue", "Info & Options"]);
     keys(&mut app, &[Input::Select]);
     let sent = posts(&mut app);
     assert_eq!(sent[0].0, format!("{STUDY}/source"));
@@ -216,6 +248,9 @@ fn a_favorite_offers_the_ways_to_play_and_a_whole_one_goes_on_to_now_playing() {
     assert_eq!(app.toast, "Playing Morning Coffee");
     assert!(matches!(app.top(), Screen::Now), "a whole playlist is a queue already");
 
+    // Back puts the message away first, then leaves.
+    keys(&mut app, &[Input::Back]);
+    assert!(matches!(app.top(), Screen::Now) && app.toast_left <= 0.0);
     keys(&mut app, &[Input::Back, Input::Select]);
     assert_eq!(list(&app).kind, Kind::ItemMenu);
     focus(&mut app, "Play Next");
@@ -251,11 +286,20 @@ fn library_albums_open_and_their_tracks_offer_the_ways_to_play() {
 fn grouping_joins_leaves_and_hands_off_the_lead() {
     let mut app = app();
     // Gym leads a group with Loft.
-    keys(&mut app, &[Input::WheelCounterclockwise, Input::WheelCounterclockwise, Input::Menu]);
+    focus(&mut app, "Gym + Loft");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Group Rooms");
+    assert_eq!(list(&app).focused().unwrap().value, "2");
+    keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Grouping);
-    let marks: Vec<Mark> = list(&app).entries.iter().map(|e| e.mark).collect();
-    assert_eq!(marks[..4], [Mark::Unchecked, Mark::Checked, Mark::Checked, Mark::Unchecked]);
+    let ticked: Vec<&str> = list(&app).entries.iter().filter(|e| e.mark == Mark::Ticked).map(|e| e.title.as_str()).collect();
+    assert_eq!(ticked, ["Gym", "Loft"]);
+    let names: Vec<&str> = titles(&app);
+    let mut sorted = names[..names.len() - 1].to_vec();
+    sorted.sort_by_key(|n| n.to_lowercase());
+    assert_eq!(names[..names.len() - 1], sorted[..], "the rooms in the order of their names");
 
+    focus(&mut app, "Hall");
     keys(&mut app, &[Input::Select]);
     assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE01/group".to_owned(), "{\"coordinator\":\"RINCON_SAMPLE02\"}".to_owned())]);
 
@@ -263,7 +307,8 @@ fn grouping_joins_leaves_and_hands_off_the_lead() {
     keys(&mut app, &[Input::Select]);
     assert_eq!(app.take_requests(), [Request::Delete { path: "/api/zones/RINCON_SAMPLE03/group".into() }]);
 
-    keys(&mut app, &[Input::WheelCounterclockwise, Input::Select]);
+    focus(&mut app, "Gym");
+    keys(&mut app, &[Input::Select]);
     assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE02/delegate".to_owned(), "{\"heir\":\"RINCON_SAMPLE03\"}".to_owned())]);
     assert_eq!(app.settings().room, "RINCON_SAMPLE03");
 }
@@ -326,7 +371,9 @@ fn settings_change_style_and_language_and_say_so_once() {
     focus(&mut app, "Language (English (US))");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Deutsch");
-    keys(&mut app, &[Input::Select, Input::Back, Input::Back, Input::Back]);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::ControllerAdvanced, "the language chosen, its page closes");
+    keys(&mut app, &[Input::Back, Input::Back]);
     assert_eq!(list(&app).title, "Einstellungen");
     keys(&mut app, &[Input::Home]);
     assert_eq!(list(&app).kind, Kind::Rooms);
@@ -344,13 +391,13 @@ fn alarms_open_to_be_changed_and_a_new_one_is_saved_whole() {
     keys(&mut app, &[Input::Select]);
     serve(&mut app);
     let row = list(&app).focused().unwrap();
-    assert_eq!((row.title.as_str(), row.detail.as_str()), ("07:00 (On)", "Study - Weekdays"));
+    assert_eq!((row.title.as_str(), row.detail.as_str()), ("7:00 AM (On)", "Study - Weekdays"));
     assert_eq!(titles(&app).last().copied(), Some("New Alarm"));
 
     // An alarm opens to be changed: turned off, then saved whole.
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::AlarmEdit);
-    assert_eq!(list(&app).title, "Alarm: 07:00");
+    assert_eq!(list(&app).title, "Alarm: 7:00 AM");
     focus(&mut app, "Alarm");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Save Alarm");
@@ -366,19 +413,20 @@ fn alarms_open_to_be_changed_and_a_new_one_is_saved_whole() {
     assert_eq!(list(&app).kind, Kind::Alarms);
     serve(&mut app);
 
-    // A new alarm: its time from the hour and minute pages, its days from
-    // the frequency page, then Back asks before anything is lost.
+    // A new alarm: its time from the picker, its days from the frequency
+    // page, then Back asks before anything is lost.
     focus(&mut app, "New Alarm");
     keys(&mut app, &[Input::Select]);
-    focus(&mut app, "Time (07:00)");
+    focus(&mut app, "Time (7:00 AM)");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).drum.focus(), 7, "the hour opens at the alarm's");
-    keys(&mut app, &[Input::WheelCounterclockwise]);
-    assert_eq!(list(&app).focused().unwrap().title, "06");
-    keys(&mut app, &[Input::Select]);
-    focus(&mut app, "30");
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).title, "Alarm: 06:30");
+    let Some(Screen::Picker(picker)) = app.stack_top_mut() else { panic!("the picker") };
+    assert_eq!(picker.value(), "07:00", "the picker opens at the alarm's time");
+    // An hour back, on to the minutes, thirty on, on to the half of the
+    // day, on to Done, and Done.
+    keys(&mut app, &[Input::WheelCounterclockwise, Input::Select]);
+    keys(&mut app, &[Input::WheelClockwise; 30]);
+    keys(&mut app, &[Input::Select, Input::Select, Input::Select]);
+    assert_eq!(list(&app).title, "Alarm: 6:30 AM");
     focus(&mut app, "Frequency (Daily)");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Sunday");
@@ -394,7 +442,7 @@ fn alarms_open_to_be_changed_and_a_new_one_is_saved_whole() {
     keys(&mut app, &[Input::Select]);
     let sent = posts(&mut app);
     assert_eq!(sent[0].0, "/api/alarms");
-    assert!(sent[0].1.contains("\"start_time\":\"06:30:00\"") && sent[0].1.contains("\"recurrence\":\"WEEKDAYS\"") && sent[0].1.contains("\"room_uuid\":\"RINCON_SAMPLE05\""), "{}", sent[0].1);
+    assert!(sent[0].1.contains("\"start_time\":\"06:30:00\"") && sent[0].1.contains("\"recurrence\":\"WEEKDAYS\"") && sent[0].1.contains(&format!("\"room_uuid\":\"{}\"", app.settings().room)), "{}", sent[0].1);
 }
 
 #[test]
@@ -442,8 +490,20 @@ fn now_playing_wakes_once_a_second_and_lists_sleep() {
     let mut app = app();
     app.tick(0.1);
     keys(&mut app, &[Input::Select]);
+    // Its lines come in first, a frame at a time.
+    assert_eq!(app.wake_in(), Some(0.0));
+    for _ in 0..40 {
+        app.tick(1.0 / 60.0);
+    }
     let wake = app.wake_in().expect("Now Playing counts seconds");
-    // The menu has no playing row in it.
+    // The menu shows the song beside it, which moves on too.
+    keys(&mut app, &[Input::Select]);
+    for _ in 0..60 {
+        app.tick(1.0 / 60.0);
+    }
+    assert!(app.wake_in().is_some(), "the song beside the menu counts seconds");
+    // The Music menu has no playing row in it.
+    focus(&mut app, "Music");
     keys(&mut app, &[Input::Select]);
     for _ in 0..60 {
         app.tick(1.0 / 60.0);
@@ -478,24 +538,68 @@ fn every_screen_draws_and_tessellates() {
 }
 
 #[test]
-fn a_long_spin_through_a_long_list_speeds_up() {
+fn a_fast_spin_through_a_long_list_goes_by_letters() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select, Input::Select]);
-    let asked = app.take_requests();
-    let rows: Vec<String> = (1..=100).map(|n| format!(r#"{{"id":"Q:0/{n}","title":"Track {n}","kind":"track","uri":"x-sample:{n}"}}"#)).collect();
-    let body = format!(r#"{{"start":0,"returned":100,"total":100,"items":[{}]}}"#, rows.join(","));
-    app.event(Event::Reply { token: asked_token(&asked), result: Ok(body) });
-    let start = list(&app).drum.focus();
-    for _ in 0..20 {
-        app.input(Input::WheelClockwise);
-        app.tick(0.03);
-    }
-    assert_eq!(list(&app).drum.focus() - start, 12 + 8 * 2);
-    // A pause, and it is one row a detent again.
-    app.tick(0.25);
-    let before = list(&app).drum.focus();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Music Library");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Artists");
+    keys(&mut app, &[Input::Select]);
+    // Three hundred artists, a hundred to a letter, the first hundred read.
+    let page = |start: usize| {
+        let rows: Vec<String> = (start..start + 100)
+            .map(|n| format!(r#"{{"id":"A:ARTIST/{n}","title":"{} Artist {n}","kind":"artist","is_container":true}}"#, ["Able", "Brook", "Moss"][n / 100]))
+            .collect();
+        format!(r#"{{"start":{start},"returned":100,"total":300,"items":[{}]}}"#, rows.join(","))
+    };
+    let asked = take_gets(&mut app);
+    let (token, _) = asked.iter().find(|(_, p)| p.starts_with("/api/browse?object_id=A%3AALBUMARTIST")).cloned().expect("the artists");
+    app.event(Event::Reply { token, result: Ok(page(0)) });
+    let asked = take_gets(&mut app);
+    let (token, _) = asked.iter().find(|(_, p)| p.starts_with("/api/browse/letters?")).cloned().expect("where each letter starts");
+    app.event(Event::Reply { token, result: Ok(r#"{"letters":[{"letter":"A","index":0},{"letter":"B","index":100},{"letter":"M","index":200}]}"#.to_owned()) });
+
+    // One detent is one row, as CR300's wheel goes.
     app.input(Input::WheelClockwise);
-    assert_eq!(list(&app).drum.focus(), before + 1);
+    app.tick(0.6);
+    assert_eq!(list(&app).drum.focus(), 1);
+    // Seven quick detents go to the letters: the list stops, and the
+    // letter is the row's.
+    for _ in 0..7 {
+        app.input(Input::WheelClockwise);
+        app.tick(0.02);
+    }
+    assert_eq!(list(&app).drum.focus(), 7);
+    assert_eq!(app.spin.map(|s| s.0), Some('A'));
+    for _ in 0..2 {
+        app.input(Input::WheelClockwise);
+        app.tick(0.02);
+    }
+    assert_eq!(app.spin.map(|s| s.0), Some('M'));
+    assert_eq!(list(&app).drum.focus(), 7);
+    // Rested, it goes to M, past the rows read: they wait in place while
+    // M's page is read.
+    for _ in 0..40 {
+        app.tick(1.0 / 60.0);
+    }
+    assert!(app.spin.is_none());
+    assert_eq!(list(&app).drum.focus(), 200);
+    assert_eq!(list(&app).entries.len(), 300);
+    let asked = take_gets(&mut app);
+    let (token, path) = asked.iter().find(|(_, p)| p.starts_with("/api/browse?object_id=A%3AALBUMARTIST")).cloned().expect("M's page");
+    assert!(path.contains("start=200"), "{path}");
+    app.event(Event::Reply { token, result: Ok(page(200)) });
+    assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("Moss Artist 200"));
+    assert!(list(&app).entries[150].hole);
+    // Turned back up into the rows not read, they are read.
+    for _ in 0..25 {
+        app.input(Input::WheelCounterclockwise);
+        app.tick(0.3);
+    }
+    let asked = take_gets(&mut app);
+    assert!(asked.iter().any(|(_, p)| p.contains("start=100")), "{asked:?}");
 }
 
 #[test]
@@ -509,23 +613,14 @@ fn the_time_zone_comes_from_the_speakers_unless_one_is_chosen() {
     app.event(Event::Reply { token, result: Ok("{\"local\": \"2026-07-01 09:30:00\"}".to_owned()) });
     assert_eq!(app.utc_offset(), Some(-420));
 
+    // Advanced Settings is CR300's: no row of its own sets the zone.
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Controller Settings");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Advanced Settings");
     keys(&mut app, &[Input::Select]);
-    focus(&mut app, "Time Zone");
-    keys(&mut app, &[Input::Select]);
-    let rows = &list(&app).entries;
-    assert_eq!(rows[0].title, "Set Time from Internet");
-    assert_eq!(rows[0].mark, Mark::Checked, "the speakers' zone is the default");
-    assert_eq!(rows[0].detail, "(GMT-07:00)");
-    assert!(rows.iter().any(|r| r.title == "(GMT+09:00) Osaka, Sapporo, Tokyo"));
-    focus(&mut app, "(GMT+01:00) Brussels, Copenhagen, Madrid, Paris");
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(app.utc_offset(), Some(120), "a zone chosen by hand keeps its summer time");
-    assert!(app.take_settings_changed());
+    assert_eq!(titles(&app), ["Sonos Account", "Language (English (US))", "Turn Off Controller", "Restart Controller"]);
 }
 
 #[test]
@@ -551,6 +646,15 @@ fn online_updates_checks_offers_and_installs() {
 }
 
 mod wifi {
+    /// Settings, then Wi-Fi.
+    fn open_networks(app: &mut App) {
+        focus(app, "Settings");
+        keys(app, &[Input::Select]);
+        focus(app, "Wi-Fi");
+        keys(app, &[Input::Select]);
+        assert_eq!(list(app).kind, Kind::Wifi);
+    }
+
     use super::*;
     use crate::wifi::{Network, Request, Security, Wifi};
 
@@ -564,9 +668,26 @@ mod wifi {
     }
 
     #[test]
-    fn with_no_connection_the_networks_show_unasked_even_before_any_speakers() {
+    fn before_any_speakers_the_networks_wait_for_ok_and_a_choice_goes_back_to_connecting() {
         let mut app = App::new(Settings::default(), crate::device::TEST);
+        app.skip_boot();
+        app.set_wifi(Wifi { joining: None, ..Default::default() });
+        assert!(app.connecting_shown());
+        assert_eq!(app.connecting_words(), ("Connecting...", None));
+        // Nothing but OK, once offered, does anything.
+        keys(&mut app, &[Input::Select, Input::Menu, Input::WheelClockwise]);
+        assert!(app.connecting_shown());
         app.set_wifi(Wifi { needed: true, scanning: true, ..Default::default() });
+        assert!(app.connecting_shown(), "the networks are not shown unasked");
+        assert!(app.connecting_words().1.is_some(), "OK is offered");
+        // Its logo is made and drawn, with no household.
+        app.tick(0.0);
+        assert!(app.images().ids().any(|id| id >> 16 == 0x424f_4f54_0001));
+        let mut fonts = Fonts::new();
+        let mut draw = DrawList::default();
+        app.draw(&mut draw, &mut fonts);
+        assert!(draw.cmds.len() > 6);
+        keys(&mut app, &[Input::Select]);
         assert_eq!(list(&app).kind, Kind::Wifi);
         assert_eq!(app.take_wifi_requests(), [Request::Scan]);
         assert_eq!(list(&app).message, "Loading\u{2026}");
@@ -575,53 +696,78 @@ mod wifi {
         assert_eq!(titles(&app), ["Harbor House", "Cafe Open", "Old Place", "Office"]);
         assert_eq!(list(&app).entries[0].value, "\u{2022}\u{2022}\u{2022}\u{2022}");
         assert!(list(&app).entries[3].dim);
-        // It draws without any household.
-        let mut fonts = Fonts::new();
-        let mut draw = DrawList::default();
-        app.draw(&mut draw, &mut fonts);
-        assert!(draw.cmds.len() > 20);
+        // A network chosen: back to the screen that says it is connecting.
+        focus(&mut app, "Cafe Open");
+        keys(&mut app, &[Input::Select]);
+        assert_eq!(app.take_wifi_requests(), [Request::Join { name: "Cafe Open".into(), password: Some(String::new()) }]);
+        assert!(app.connecting_shown());
+        app.set_wifi(Wifi { connected: Some("Cafe Open".into()), networks: networks(), ..Default::default() });
+        assert_eq!(app.connecting_words(), ("Connected to Wi-Fi. Searching for your Sonos devices...", None));
+        // The speakers found, the logo goes.
+        app.event(Event::Snapshot(Box::new(crate::sample::state())));
+        app.tick(0.0);
+        assert!(!app.connecting_shown());
+        assert!(!app.images().ids().any(|id| id >> 16 == 0x424f_4f54_0001));
     }
 
     #[test]
-    fn a_password_is_typed_on_the_wheel_and_the_screen_leaves_once_joined() {
+    fn a_password_is_typed_on_the_wheel_and_the_network_is_joined() {
         let mut app = app();
         app.set_wifi(Wifi { needed: true, networks: networks(), ..Default::default() });
+        // Off the network, the screen stays as it was: the player may only
+        // be between access points.
+        assert_eq!(list(&app).kind, Kind::Rooms);
+        open_networks(&mut app);
         app.take_wifi_requests();
         keys(&mut app, &[Input::Select]);
         assert!(matches!(app.top(), Screen::Entry(_)));
         // Too short to be a password: Done does nothing yet.
-        keys(&mut app, &[Input::Select, Input::Select, Input::Menu]);
+        keys(&mut app, &[Input::Select, Input::Select, Input::PlayPause]);
         assert!(matches!(app.top(), Screen::Entry(_)));
         assert!(app.take_wifi_requests().is_empty());
-        // "aa" then "bbbbbb", a delete and one more, then Done from the strip.
+        // "qq" then seven of "w", one erased with the backspace key, then
+        // Done from the bar.
         keys(&mut app, &[Input::WheelClockwise]);
         keys(&mut app, &[Input::Select; 7]);
-        keys(&mut app, &[Input::Back]);
-        keys(&mut app, &[Input::WheelCounterclockwise, Input::WheelCounterclockwise, Input::WheelCounterclockwise, Input::Select]);
-        assert_eq!(app.take_wifi_requests(), [Request::Join { name: "Harbor House".into(), password: Some("aabbbbbb".into()) }]);
+        for _ in 0..26 {
+            keys(&mut app, &[Input::WheelClockwise]);
+        }
+        keys(&mut app, &[Input::Select]);
+        for _ in 0..4 {
+            keys(&mut app, &[Input::WheelClockwise]);
+        }
+        keys(&mut app, &[Input::Select]);
+        assert_eq!(app.take_wifi_requests(), [Request::Join { name: "Harbor House".into(), password: Some("qqwwwwww".into()) }]);
         assert_eq!(list(&app).kind, Kind::Wifi);
 
         app.set_wifi(Wifi { needed: true, networks: networks(), joining: Some("Harbor House".into()), ..Default::default() });
         assert_eq!(list(&app).entries[0].detail, "Connecting...");
         app.set_wifi(Wifi { connected: Some("Harbor House".into()), networks: networks(), ..Default::default() });
-        assert_eq!(list(&app).kind, Kind::Rooms);
-        assert!(!app.wants_networks());
+        assert_eq!(list(&app).entries[0].mark, Mark::Checked);
     }
 
     #[test]
-    fn open_and_saved_networks_join_at_once_and_a_failure_is_shown() {
+    fn an_open_network_joins_at_once_a_saved_one_from_its_page_and_a_failure_is_shown() {
         let mut app = app();
         app.set_wifi(Wifi { needed: true, networks: networks(), ..Default::default() });
+        open_networks(&mut app);
         app.take_wifi_requests();
-        keys(&mut app, &[Input::WheelClockwise, Input::Select, Input::WheelClockwise, Input::Select, Input::WheelClockwise, Input::Select]);
+        keys(&mut app, &[Input::WheelClockwise, Input::Select, Input::WheelClockwise, Input::Select]);
+        assert!(matches!(&list(&app).kind, Kind::NetworkMenu(n) if n == "Old Place"));
+        focus(&mut app, "Join This Network");
+        keys(&mut app, &[Input::Select]);
         assert_eq!(
             app.take_wifi_requests(),
             [Request::Join { name: "Cafe Open".into(), password: Some(String::new()) }, Request::Join { name: "Old Place".into(), password: None }]
         );
         app.set_wifi(Wifi { needed: true, networks: networks(), failed: Some("Old Place".into()), ..Default::default() });
         assert_eq!(list(&app).entries[2].detail, "Not connected");
-        // Held Select on a saved network asks for its password again.
-        keys(&mut app, &[Input::WheelCounterclockwise, Input::Menu]);
+        // Its page also offers a new password.
+        focus(&mut app, "Old Place");
+        keys(&mut app, &[Input::Select]);
+        assert!(matches!(&list(&app).kind, Kind::NetworkMenu(n) if n == "Old Place"));
+        focus(&mut app, "Change Password");
+        keys(&mut app, &[Input::Select]);
         assert!(matches!(app.top(), Screen::Entry(_)));
     }
 
@@ -652,11 +798,12 @@ fn another_app_gets_a_settings_row_that_asks_first() {
     app.set_other_app(Some("Stock Player".into()));
     focus(&mut app, "Stock Player");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(titles(&app), ["Cancel", "OK"]);
+    assert_eq!(titles(&app), ["OK", "Cancel"], "the action first, as CR300 asks");
+    focus(&mut app, "Cancel");
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Settings);
     assert!(app.take_host_actions().is_empty());
-    keys(&mut app, &[Input::Select, Input::WheelClockwise, Input::Select]);
+    keys(&mut app, &[Input::Select, Input::Select]);
     assert_eq!(app.take_host_actions(), [HostAction::SwitchApp]);
 }
 
@@ -664,22 +811,28 @@ fn another_app_gets_a_settings_row_that_asks_first() {
 fn the_playing_bars_move_while_shown_and_rest_otherwise() {
     use crate::drum::playing_bars;
     let mut app = app();
-    // Rooms: the sample household has a room that plays.
+    // A list with a room that plays: the queue, in edit mode's absence.
     assert!(list(&app).entries.iter().any(|e| e.mark == Mark::Playing));
+    let asked = open_queue(&mut app);
+    app.event(Event::Reply { token: asked_token(&asked), result: sample::reply("/api/queue/") });
+    for _ in 0..30 {
+        app.tick(0.1);
+    }
     let _ = app.tick(0.0);
     let wake = app.wake_in().expect("the bars ask for another frame");
-    assert!(wake <= 1.0 / 12.0 + 0.001);
+    assert!(wake <= 1.0 / 30.0 + 0.001);
     let before = playing_bars(app.beat);
     let mut drawn = 0;
     for _ in 0..30 {
         drawn += app.tick(1.0 / 60.0) as u32;
     }
-    // Half a second at twelve a second, not at sixty.
-    assert!((5..=7).contains(&drawn), "{drawn}");
+    // Half a second at thirty a second, not at sixty.
+    assert!((14..=16).contains(&drawn), "{drawn}");
     assert_ne!(playing_bars(app.beat), before);
     assert!(playing_bars(app.beat).iter().all(|h| (0.3..=1.0).contains(h)));
 
     // A list with nothing playing in it leaves the player idle.
+    keys(&mut app, &[Input::Home]);
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
     for _ in 0..60 {
@@ -699,6 +852,10 @@ fn the_network_the_player_is_on_opens_its_status() {
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Wi-Fi");
     keys(&mut app, &[Input::Select, Input::Select]);
+    // Its page first: Details opens the connection.
+    assert!(matches!(&list(&app).kind, Kind::NetworkMenu(n) if n == "Harbor House"));
+    focus(&mut app, "Details");
+    keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::WifiStatus);
     assert!(app.take_wifi_requests().iter().all(|r| !matches!(r, crate::wifi::Request::Join { .. })));
     let rows: Vec<(&str, &str)> = list(&app).entries.iter().map(|e| (e.title.as_str(), e.detail.as_str())).collect();
@@ -752,8 +909,8 @@ fn lyrics_ask_first_then_follow_the_song_and_a_line_seeks() {
     keys(&mut app, &[Input::Select]);
     // Nothing goes to LRCLIB before the notice is agreed to.
     assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Lyrics { .. })));
-    assert_eq!(titles(&app), ["Yes", "No"], "the notice is the paragraph beside them");
-    focus(&mut app, "Yes");
+    assert_eq!(titles(&app), ["I understand. Proceed.", "Cancel"], "the notice is the paragraph beside them");
+    focus(&mut app, "I understand. Proceed.");
     keys(&mut app, &[Input::Select]);
     assert!(app.take_settings_changed());
     let (token, song) = app
@@ -815,9 +972,8 @@ fn a_station_offers_only_play_now_and_dead_or_unavailable_rows_do_nothing() {
 #[test]
 fn clearing_the_queue_and_stopping_the_last_room_ask_first() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select, Input::Select]);
-    serve(&mut app);
-    keys(&mut app, &[Input::Menu]);
+    let asked = open_queue(&mut app);
+    app.event(Event::Reply { token: asked_token(&asked), result: sample::reply("/api/queue/") });
     focus(&mut app, "Clear Queue");
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::ConfirmClear);
@@ -828,7 +984,7 @@ fn clearing_the_queue_and_stopping_the_last_room_ask_first() {
     assert_eq!(list(&app).kind, Kind::Queue);
 
     // The room in hand plays alone: unticking it asks to stop the music.
-    keys(&mut app, &[Input::Back]);
+    keys(&mut app, &[Input::Back, Input::Back]);
     focus(&mut app, "Group Rooms");
     keys(&mut app, &[Input::Select]);
     assert_eq!(titles(&app).last().copied(), Some("All Rooms - Party Mode"));
@@ -844,9 +1000,9 @@ fn clearing_the_queue_and_stopping_the_last_room_ask_first() {
 #[test]
 fn the_same_press_again_while_starting_is_not_sent_twice() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select]);
-    focus(&mut app, "Music");
-    keys(&mut app, &[Input::Select, Input::Select]);
+    open_music(&mut app);
+    focus(&mut app, "Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
     serve(&mut app);
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Play Next");
@@ -864,25 +1020,30 @@ fn the_same_press_again_while_starting_is_not_sent_twice() {
 #[test]
 fn a_queue_row_moves_and_the_queue_is_saved_by_name() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select, Input::Select]);
-    serve(&mut app);
-    keys(&mut app, &[Input::Menu]);
+    let asked = open_queue(&mut app);
+    app.event(Event::Reply { token: asked_token(&asked), result: sample::reply("/api/queue/") });
+    focus(&mut app, "Edit Queue");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Window Seat");
+    keys(&mut app, &[Input::Select]);
     focus(&mut app, "Move Up");
     keys(&mut app, &[Input::Select]);
     assert_eq!(posts(&mut app), [("/api/queue/RINCON_SAMPLE05/reorder".to_owned(), "{\"start\":3,\"count\":1,\"insert_before\":2}".to_owned())]);
-    keys(&mut app, &[Input::Menu]);
+    serve(&mut app);
+    focus(&mut app, "Done");
+    keys(&mut app, &[Input::Select]);
     focus(&mut app, "Save Queue");
     keys(&mut app, &[Input::Select]);
     assert_eq!(titles(&app), ["Enter a new name", "Save over an existing playlist"]);
     keys(&mut app, &[Input::Select]);
     assert!(matches!(app.top(), Screen::Entry(_)));
-    keys(&mut app, &[Input::Select, Input::Menu]);
+    keys(&mut app, &[Input::Select, Input::PlayPause]);
     let sent = posts(&mut app);
     assert_eq!(sent[0].0, "/api/queue/RINCON_SAMPLE05/save");
-    assert_eq!(sent[0].1, "{\"title\":\"a\"}");
+    assert_eq!(sent[0].1, "{\"title\":\"q\"}");
 
     // Over a playlist already kept, once asked.
-    keys(&mut app, &[Input::Menu]);
+    serve(&mut app);
     focus(&mut app, "Save Queue");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Save over an existing playlist");
@@ -904,13 +1065,8 @@ fn a_queue_row_moves_and_the_queue_is_saved_by_name() {
 #[test]
 fn a_service_and_the_library_are_searched_by_category_from_the_wheel_keyboard() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select]);
-    focus(&mut app, "Music");
-    keys(&mut app, &[Input::Select]);
-    focus(&mut app, "Music Sources");
-    keys(&mut app, &[Input::Select]);
-    serve(&mut app);
-    focus(&mut app, "Example Radio");
+    open_music(&mut app);
+    focus(&mut app, "Harbor Radio");
     keys(&mut app, &[Input::Select]);
     serve(&mut app);
     assert_eq!(titles(&app)[0], "Search", "a source's list begins with Search");
@@ -919,9 +1075,9 @@ fn a_service_and_the_library_are_searched_by_category_from_the_wheel_keyboard() 
     assert_eq!(titles(&app), ["Stations", "Podcasts & Shows"], "Sonora's own words for the categories");
     keys(&mut app, &[Input::Select]);
     assert!(matches!(app.top(), Screen::Entry(_)));
-    keys(&mut app, &[Input::Select, Input::Menu]);
+    keys(&mut app, &[Input::Select, Input::PlayPause]);
     let asked = serve(&mut app);
-    assert!(matches!(&asked[0], Request::Get { path, .. } if path.contains("/search?") && path.contains("term=a&category=stations")));
+    assert!(matches!(&asked[0], Request::Get { path, .. } if path.contains("/search?") && path.contains("term=q&category=stations")));
     assert_eq!(titles(&app), ["Harbor FM", "Lighthouse Talk"]);
     keys(&mut app, &[Input::Select]);
     assert_eq!(titles(&app), ["Play Now", "Info & Options"], "a station found plays and nothing else");
@@ -934,9 +1090,9 @@ fn a_service_and_the_library_are_searched_by_category_from_the_wheel_keyboard() 
 #[test]
 fn info_and_options_says_what_it_is_and_offers_the_favorite() {
     let mut app = app();
-    keys(&mut app, &[Input::Select, Input::Select]);
-    focus(&mut app, "Music");
-    keys(&mut app, &[Input::Select, Input::Select]);
+    open_music(&mut app);
+    focus(&mut app, "Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
     serve(&mut app);
     focus(&mut app, "Harbor FM");
     keys(&mut app, &[Input::Select]);
@@ -1005,7 +1161,7 @@ fn alarms_and_timers_show_the_clock_and_the_sleep_timer_left() {
     focus(&mut app, "View Clock (9:42 PM)");
     keys(&mut app, &[Input::Select]);
     assert!(matches!(app.top(), Screen::Clock));
-    assert_eq!(app.clock_face(), ("9:42".to_owned(), "PM".to_owned(), "Sunday, 12/13".to_owned()));
+    assert_eq!(app.clock_face(), ("9:42".to_owned(), "PM".to_owned(), "Sunday, December 13".to_owned()));
     keys(&mut app, &[Input::Select]);
     assert!(matches!(app.top(), Screen::List(_)), "a press leaves the clock when no alarm sounds");
 }
@@ -1023,10 +1179,13 @@ fn room_settings_show_what_the_room_reports_and_change_it() {
     serve(&mut app);
     assert_eq!(
         titles(&app),
-        ["About", "Room Name (Study)", "Room Icon", "White Status Light", "Music Equalization", "Line-In Source Name (Turntable)", "Line-In Source Level", "Create Stereo Pair"]
+        ["Room Name (Study)", "Room Icon", "White Status Light", "Music Equalization", "Line-In Source Name (Turntable)", "Line-In Source Level", "Create Stereo Pair"]
     );
-    assert_eq!(list(&app).entries[0].value, "Five", "the speaker's page is first, with its model");
-    assert_eq!(list(&app).entries[2].value, "Office");
+    assert_eq!(app.player_model("RINCON_SAMPLE05"), "Five", "its model, for the column at the left");
+    // The room's picture at the row's end, or its name until the picture
+    // is made.
+    let icon = &list(&app).entries[1];
+    assert!(icon.trail_picture.is_some() || icon.value == "Office");
     focus(&mut app, "White Status Light");
     keys(&mut app, &[Input::Select]);
     let sent: Vec<_> = app.take_requests().into_iter().filter_map(|r| match r { Request::PostFor { path, body, .. } => Some((path, body)), _ => None }).collect();
@@ -1038,13 +1197,20 @@ fn room_settings_show_what_the_room_reports_and_change_it() {
     keys(&mut app, &[Input::Select]);
     let Some(Screen::Slider(slider)) = app.stack_top_mut() else { panic!("a slider") };
     assert_eq!((slider.value, slider.text().as_str()), (2, "+2"), "the slider opens at the value set");
-    keys(&mut app, &[Input::WheelClockwise, Input::WheelClockwise]);
+    app.input(Input::WheelClockwise);
+    app.tick(0.1);
+    app.input(Input::WheelClockwise);
+    app.tick(0.1);
     assert!(posts(&mut app).is_empty(), "nothing is sent while the wheel turns");
+    app.tick(0.2);
+    assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE05/tone".to_owned(), r#"{"bass":4}"#.to_owned())], "the wheel at rest sends it");
     keys(&mut app, &[Input::Back]);
-    assert!(posts(&mut app).is_empty(), "Back keeps the bass as it was");
-    keys(&mut app, &[Input::Select, Input::WheelClockwise, Input::Select]);
-    assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE05/tone".to_owned(), r#"{"bass":3}"#.to_owned())]);
-    assert!(matches!(list(&app).kind, Kind::RoomEq(_)), "OK keeps it and goes back to the page");
+    assert!(posts(&mut app).is_empty(), "Back lets go, with nothing more to send");
+    assert!(matches!(list(&app).kind, Kind::RoomEq(_)));
+    keys(&mut app, &[Input::Select, Input::WheelClockwise]);
+    app.input(Input::Select);
+    assert_eq!(posts(&mut app).len(), 1, "OK lets go too, sending what was turned to");
+    assert!(matches!(list(&app).kind, Kind::RoomEq(_)), "and goes back to the page");
 }
 
 #[test]
@@ -1056,15 +1222,18 @@ fn online_updates_list_the_speakers_and_ask_before_updating_one() {
     keys(&mut app, &[Input::Select]);
     serve(&mut app);
     let rows = titles(&app);
-    assert!(rows.contains(&"Updates are available."), "{rows:?}");
+    assert_eq!(app.updates_lines(), [("Sonora Pocket".to_owned(), true), ("Sonos Devices".to_owned(), false)], "the speakers have an update, said at the left");
+    let news = app.updates_news().join("\n");
+    assert!(news.starts_with("An update for your Sonos device is ready:") && news.contains("16.5 (86.2-62030)"), "{news}");
     assert!(rows.contains(&"Update All"), "{rows:?}");
     assert!(rows.ends_with(&["Studio (L)", "Studio (R)", "Study"]), "{rows:?}");
     let study = list(&app).entries.iter().find(|e| e.title == "Study").unwrap();
     assert_eq!(study.value, "16.4 (86.1-61010)");
-    assert_eq!(study.detail, "Update Available: 16.5 (86.2-62030)");
+    assert_eq!((study.detail.as_str(), study.note.as_str()), ("Five", "16.5 (86.2-62030)"), "its model under it, the build waiting under its version");
+    assert!(study.go, "a speaker with an update waiting is in the accent");
     focus(&mut app, "Study");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(titles(&app), ["Not Now", "Update"]);
+    assert_eq!(titles(&app), ["Update", "Not Now"]);
     focus(&mut app, "Update");
     keys(&mut app, &[Input::Select]);
     assert_eq!(posts(&mut app), [("/api/households/Sonos_SAMPLE/software-update".to_owned(), r#"{"player":"RINCON_SAMPLE05"}"#.to_owned())]);
@@ -1191,10 +1360,10 @@ fn a_systems_date_and_time_are_shown_and_set_by_hand() {
     );
     focus(&mut app, "Time (9:41 PM)");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("9 PM"));
-    keys(&mut app, &[Input::WheelClockwise, Input::Select]);
-    assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("10:41 PM"));
-    keys(&mut app, &[Input::Select]);
+    let Some(Screen::Picker(picker)) = app.stack_top_mut() else { panic!("the picker") };
+    assert_eq!(picker.value(), "21:41");
+    // An hour on, then Done straight away with PlayPause.
+    keys(&mut app, &[Input::WheelClockwise, Input::PlayPause]);
     let sent = app.take_requests().into_iter().find_map(|r| match r { Request::PostFor { path, body, .. } if path == "/api/time" => Some(body), _ => None });
     assert_eq!(sent.as_deref(), Some(r#"{"zone":"RINCON_SAMPLE01","desired_time":"2026-12-13 22:41:00"}"#));
     assert!(matches!(&list(&app).kind, Kind::SysTime(_)), "back on the settings once the time is chosen");
@@ -1222,7 +1391,7 @@ fn search_all_services_asks_each_and_lists_what_each_found() {
 }
 
 #[test]
-fn the_controllers_sounds_are_chosen_and_their_volume_set() {
+fn the_controllers_sounds_are_chosen() {
     let mut app = app();
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
@@ -1230,28 +1399,10 @@ fn the_controllers_sounds_are_chosen_and_their_volume_set() {
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Controller Sounds");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(titles(&app), ["On", "Keyboard Only", "Off", "Volume"]);
+    assert_eq!(titles(&app), ["On", "Keyboard Only", "Off"], "CR300's three choices, with no level of their own");
     assert_eq!(app.sound_gain(), 1.0);
-    focus(&mut app, "Volume");
+    focus(&mut app, "Off");
     keys(&mut app, &[Input::Select]);
-    assert!(matches!(app.stack_top_mut(), Some(Screen::Slider(_))), "OK on the number opens a slider");
-    app.take_sounds();
-    keys(&mut app, &[Input::WheelCounterclockwise, Input::WheelCounterclockwise]);
-    assert_eq!(app.settings().sounds_volume, 8, "the level is tried as the wheel turns");
-    assert!(!app.take_sounds().is_empty(), "and heard at it");
-    assert!(!app.take_settings_changed(), "nothing is saved yet");
-    keys(&mut app, &[Input::Back]);
-    assert_eq!(app.settings().sounds_volume, 10, "Back puts the level back");
-    keys(&mut app, &[Input::Select]);
-    for _ in 0..7 {
-        keys(&mut app, &[Input::WheelCounterclockwise]);
-    }
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(app.settings().sounds_volume, 3);
-    assert!(app.take_settings_changed(), "OK saves it");
-    assert!((app.sound_gain() - 0.09).abs() < 1e-6);
-    assert_eq!(list(&app).focused().map(|e| e.value.as_str()), Some("3"));
-    keys(&mut app, &[Input::WheelCounterclockwise, Input::Select]);
     assert_eq!(app.settings().sounds, "off");
     app.take_sounds();
     keys(&mut app, &[Input::WheelClockwise]);
@@ -1322,7 +1473,7 @@ fn a_saved_scene_is_edited_with_sliders_and_put_back() {
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Edit");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).title, "Edit Scene");
+    assert_eq!(list(&app).title, "Morning", "the editor is named for the scene");
     focus(&mut app, "Don\u{2019}t change volume or tone");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Kitchen");
@@ -1498,7 +1649,9 @@ fn the_screen_comes_on_with_the_name_and_then_leaves_the_app() {
         age += 1.0 / 30.0;
     }
     assert!(app.boot.is_none());
-    let left: Vec<_> = app.images().ids().filter(|id| id >> 32 == 0x424f_4f54).collect();
+    // The boot's own pictures; the logo the screen that finds the
+    // speakers keeps is another set.
+    let left: Vec<_> = app.images().ids().filter(|id| id >> 16 == 0x424f_4f54_0000).collect();
     assert!(left.is_empty(), "pictures left behind: {left:x?}");
 }
 
@@ -1509,7 +1662,7 @@ fn ring_app(split: bool) -> App {
     let s1 = ["RINCON_SAMPLE04", "RINCON_SAMPLE07"];
     state.households[0].zone_uuids.retain(|u| !s1.contains(&u.as_str()));
     state.households.push(crate::model::Household { id: "Sonos_OLDER".into(), generation: "S1".into(), zone_uuids: s1.iter().map(|s| s.to_string()).collect(), players: Vec::new() });
-    let settings = Settings { room_name: "Study".into(), home_ring: true, split_rings: split, ..Default::default() };
+    let settings = Settings { room_name: "Study".into(), split_rings: split, ..Default::default() };
     let mut app = App::new(settings, crate::device::TEST);
     app.skip_boot();
     app.event(Event::Online(true));
@@ -1527,7 +1680,7 @@ fn the_ring_holds_every_room_and_the_settings_and_follows_the_wheel() {
     let marks: Vec<&str> = view.rings[0].marks.iter().map(|m| m.key.as_str()).collect();
     assert_eq!(marks.len(), 8, "seven groups and the settings: {marks:?}");
     assert_eq!(marks.last(), Some(&"settings"));
-    assert_eq!(view.rings[0].marks[1].rooms, 2);
+    assert_eq!(view.rings[0].marks[0].rooms, 2, "groups come first");
     assert_eq!(view.shown, "RINCON_SAMPLE05");
     focus(&mut app, "Settings");
     assert_eq!(app.ring_view().shown, "settings");
@@ -1541,11 +1694,11 @@ fn two_rings_put_the_s1_rooms_inside_and_list_them_first() {
     let inner: Vec<&str> = view.rings[0].marks.iter().map(|m| m.key.as_str()).collect();
     assert_eq!(inner, ["RINCON_SAMPLE04", "RINCON_SAMPLE07", "settings"]);
     assert_eq!(view.rings[1].marks.len(), 5);
-    assert_eq!(&titles(&app)[..2], ["Porch", "Garage"]);
+    assert_eq!(&titles(&app)[..3], ["S1", "Porch", "Garage"], "a word over each system's first room");
     // Off again, the rooms go back to the house's order.
     app.settings.split_rings = false;
     app.rooms_reordered();
-    assert_eq!(titles(&app)[0], "Hall");
+    assert_eq!(titles(&app)[0], "Gym + Loft");
     assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("Study"));
 }
 
@@ -1633,7 +1786,7 @@ fn a_speakers_about_page_asks_for_its_details_and_lists_them() {
     let mut app = app();
     let uuid = app.state.households[0].players[0].uuid.clone();
     app.take_requests();
-    app.act(Action::Open(Kind::AboutPlayer(uuid.clone()), "x".into()), Kind::Rooms, false);
+    app.act(Action::Open(Kind::AboutPlayer(uuid.clone()), "x".into()), Kind::Rooms);
     let token = app
         .take_requests()
         .into_iter()
@@ -1651,7 +1804,7 @@ fn a_speakers_about_page_asks_for_its_details_and_lists_them() {
 fn about_is_one_page_of_words_naming_every_speaker_and_it_scrolls() {
     let mut app = app();
     let title = app.t(Key::AboutSystem).to_owned();
-    app.act(Action::Open(Kind::About, title), Kind::Rooms, false);
+    app.act(Action::Open(Kind::About, title), Kind::Rooms);
     assert!(list(&app).entries.is_empty(), "no rows to choose");
     let words = app.prose(list(&app));
     assert!(words.contains("Studio (L): Era 100") && words.contains("Studio (R): Era 100") && words.contains("-----"), "{words}");
@@ -1667,29 +1820,23 @@ fn about_is_one_page_of_words_naming_every_speaker_and_it_scrolls() {
 }
 
 #[test]
-fn a_pairs_room_page_opens_each_half_of_it() {
+fn a_pairs_room_page_shows_each_half_of_it_at_the_left() {
     let mut app = app();
     app.take_requests();
-    app.act(Action::Open(Kind::RoomSetup("RINCON_SAMPLE06".into()), "Studio".into()), Kind::Rooms, false);
-    let token = app
-        .take_requests()
-        .into_iter()
-        .find_map(|r| match r {
-            Request::Get { token, path } if path.ends_with("/settings") => Some(token),
-            _ => None,
-        })
-        .expect("the room's settings are asked for");
-    app.event(Event::Reply { token, result: Ok(r#"{"status_light": true, "eq": {}}"#.into()) });
-    let shown = titles(&app);
-    let about = app.t(Key::About);
-    assert_eq!(&shown[..2], &[format!("{about} (L)"), format!("{about} (R)")]);
+    app.act(Action::Open(Kind::RoomSetup("RINCON_SAMPLE06".into()), "Studio".into()), Kind::Rooms);
+    let asked: Vec<String> = app.take_requests().into_iter().filter_map(|r| match r { Request::Get { path, .. } => Some(path), _ => None }).collect();
+    let halves = app.room_sides("RINCON_SAMPLE06");
+    assert_eq!(halves.iter().map(|(_, role)| role.as_str()).collect::<Vec<_>>(), ["L", "R"]);
+    for (id, _) in &halves {
+        assert!(asked.iter().any(|p| *p == format!("/api/players/{id}/details")), "{id} is asked what it is: {asked:?}");
+    }
 }
 
 #[test]
 fn a_bundled_system_release_says_what_it_does_and_installs_only_when_chosen() {
     let mut app = app();
     let title = app.t(Key::OnlineUpdates).to_owned();
-    app.act(Action::Open(Kind::Updates, title), Kind::Rooms, false);
+    app.act(Action::Open(Kind::Updates, title), Kind::Rooms);
     assert!(!titles(&app).contains(&"System Update"), "nothing to offer, no row");
     app.set_system_update(SystemUpdate::Offered("1.0.0-test.2".into()));
     keys(&mut app, &[]);
@@ -1697,8 +1844,10 @@ fn a_bundled_system_release_says_what_it_does_and_installs_only_when_chosen() {
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::SystemUpdateAsk);
     assert!(app.prose(list(&app)).contains("1.0.0-test.2"));
-    // Not Now is first, and does nothing.
-    assert_eq!(titles(&app)[0], app.t(Key::UpdateNotNow));
+    // The action is first; Not Now does nothing.
+    assert_eq!(titles(&app)[0], app.t(Key::UpdateStart));
+    let not_now = app.t(Key::UpdateNotNow).to_owned();
+    focus(&mut app, &not_now);
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Updates);
     assert!(!app.take_host_actions().contains(&HostAction::InstallSystem));
@@ -1714,4 +1863,515 @@ fn a_bundled_system_release_says_what_it_does_and_installs_only_when_chosen() {
     app.set_system_update(SystemUpdate::Working("1.0.0-test.2".into(), 40));
     keys(&mut app, &[]);
     assert!(list(&app).entries.iter().any(|e| e.title == "System Update" && e.value == "40%"));
+}
+
+#[test]
+fn favorites_are_renamed_and_deleted_from_edit_at_their_foot() {
+    let mut app = app();
+    serve(&mut app);
+    open_music(&mut app);
+    focus(&mut app, "Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    let rows = titles(&app);
+    assert_eq!(rows.last().copied(), Some("Edit"));
+    let first = rows[0].to_owned();
+    focus(&mut app, "Edit");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app).last().copied(), Some("Done"));
+    focus(&mut app, &first);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Rename Favorite", "Delete Favorite"]);
+    keys(&mut app, &[Input::WheelClockwise, Input::Select]);
+    assert_eq!(titles(&app), ["Delete", "Cancel"]);
+    keys(&mut app, &[Input::Select]);
+    let sent: Vec<_> = app.take_requests().into_iter().filter_map(|r| match r { Request::PostFor { path, body, .. } => Some((path, body)), _ => None }).collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "/api/favorites/remove");
+    // Back leaves editing before it leaves the list.
+    keys(&mut app, &[Input::Back]);
+    assert_eq!(list(&app).kind, Kind::Favorites);
+    assert_eq!(titles(&app).last().copied(), Some("Edit"));
+}
+
+#[test]
+fn a_message_drains_over_four_and_a_half_seconds_and_goes() {
+    let mut app = app();
+    serve(&mut app);
+    open_music(&mut app);
+    focus(&mut app, "Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    keys(&mut app, &[Input::Select]);
+    app.input(Input::Select);
+    assert!(app.toast_left > 4.4);
+    for _ in 0..150 {
+        app.tick(1.0 / 60.0);
+    }
+    assert!((app.toast_left - 2.0).abs() < 0.05, "{}", app.toast_left);
+    for _ in 0..125 {
+        app.tick(1.0 / 60.0);
+    }
+    assert!(app.toast_left <= 0.0 && app.toast_leaving.is_some());
+    for _ in 0..15 {
+        app.tick(1.0 / 60.0);
+    }
+    assert!(app.toast_leaving.is_none());
+}
+
+#[test]
+fn alarms_from_settings_list_every_rooms_sleep_timer() {
+    let mut app = app();
+    serve(&mut app);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Alarms & Timers");
+    keys(&mut app, &[Input::Select]);
+    let asked = take_gets(&mut app);
+    let (token, _) = asked.iter().find(|(_, p)| p == "/api/sleep").cloned().expect("every room's timers");
+    app.event(Event::Reply { token, result: Ok(r#"{"items":[{"zone":"RINCON_SAMPLE01","remaining":"0:20:00"}]}"#.to_owned()) });
+    let rows: Vec<String> = titles(&app).iter().map(|s| s.to_string()).collect();
+    assert!(rows[1].starts_with("Sleep Timer (20:00)") || rows[1].starts_with("Sleep Timer (19:"), "{rows:?}");
+    assert_ne!(list(&app).entries[1].detail, "", "the room is named under it");
+    // A press sets that room's timer, not the one in hand's.
+    focus(&mut app, &rows[1]);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Sleep);
+    keys(&mut app, &[Input::Select]);
+    let sent = posts(&mut app);
+    assert_eq!(sent[0].0, "/api/zones/RINCON_SAMPLE01/sleep");
+    assert_eq!(sent[0].1, r#"{"duration":null}"#);
+}
+
+#[test]
+fn a_speaker_that_does_not_say_its_color_is_told_it() {
+    let mut app = app();
+    serve(&mut app);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Room Settings");
+    keys(&mut app, &[Input::Select]);
+    keys(&mut app, &[Input::Select]);
+    let asked = take_gets(&mut app);
+    for (token, path) in &asked {
+        let result = if path.contains("/details") {
+            Ok(r#"{"model":"Sample One","color_reported":false,"colors":[{"key":"black","name":"Black"},{"key":"white","name":"White"}],"color_choice":""}"#.to_owned())
+        } else {
+            sample::reply(path)
+        };
+        app.event(Event::Reply { token: *token, result });
+    }
+    assert!(titles(&app).contains(&"Color"), "{:?}", titles(&app));
+    focus(&mut app, "Color");
+    assert_eq!(list(&app).focused().unwrap().value, "Unknown");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Unknown", "Black", "White"]);
+    focus(&mut app, "White");
+    keys(&mut app, &[Input::Select]);
+    let sent = app.take_requests().into_iter().find_map(|r| match r { Request::PostFor { path, body, .. } if path.ends_with("/color") => Some(body), _ => None });
+    assert_eq!(sent.as_deref(), Some(r#"{"color":"white"}"#));
+}
+
+#[test]
+fn a_speakers_playback_error_stays_under_its_title_until_put_away() {
+    let mut app = app();
+    serve(&mut app);
+    app.event(Event::PlaybackError(crate::model::PlaybackError { room: "Study".into(), title: "Harbor FM".into(), status: "ERROR_UNSUPPORTED_FORMAT".into(), ..Default::default() }));
+    assert_eq!(app.toast_title, "That would not play");
+    assert_eq!(app.toast, "Study could not play Harbor FM. The speaker does not support that format.");
+    for _ in 0..60 {
+        app.tick(0.1);
+    }
+    assert!(app.toast_left > 0.0, "a notice is not timed");
+    app.input(Input::Back);
+    assert!(app.toast_left <= 0.0 && app.toast_leaving.is_some(), "Back puts it away");
+}
+
+#[test]
+fn nothing_moves_while_the_screen_is_dimmed() {
+    let mut app = app();
+    serve(&mut app);
+    app.tick(0.5);
+    assert!(app.wake_in().is_some_and(|w| w < 0.1), "the playing bars ask for frames");
+    app.set_dimmed(true);
+    app.tick(0.1);
+    let beat = app.beat;
+    app.tick(0.5);
+    assert_eq!(app.beat, beat, "the bars hold still");
+    assert!(app.wake_in().is_none_or(|w| w > 0.5), "{:?}", app.wake_in());
+}
+
+#[test]
+fn a_letter_the_font_turns_inside_out_is_drawn_the_right_way_round() {
+    // The bundled font's "Y" at 540, the weight of Now Playing's title,
+    // comes out inverted: far more ink than the same letter at 500.
+    let ink = |weight: u16| {
+        let mut fonts = Fonts::new();
+        let mut list = crate::draw::DrawList::default();
+        let style = crate::text::TextStyle { size: 40.0, weight, color: crate::color::Color::rgb(0xffffff) };
+        fonts.draw(&mut list, "Y", 4.0, 44.0, style);
+        let mut c = crate::raster::Canvas::new(60, 60);
+        c.draw(&list, &fonts, &crate::image::Images::default());
+        (0..60).flat_map(|y| (0..60).map(move |x| (x, y))).map(|(x, y)| (c.rgb(x, y) & 0xff) as f32).sum::<f32>()
+    };
+    let (at_540, at_500) = (ink(540), ink(500));
+    assert!(at_540 < at_500 * 1.3, "{at_540} against {at_500}");
+    // Beside a weight that is broken, a sound glyph is kept: "V" is
+    // broken at 410, and at 400 must look as it does at 390.
+    let v = |weight: u16| {
+        let mut fonts = Fonts::new();
+        let mut list = crate::draw::DrawList::default();
+        fonts.draw(&mut list, "V", 4.0, 44.0, crate::text::TextStyle { size: 40.0, weight, color: crate::color::Color::rgb(0xffffff) });
+        let mut c = crate::raster::Canvas::new(60, 60);
+        c.draw(&list, &fonts, &crate::image::Images::default());
+        (0..60).flat_map(|y| (0..60).map(move |x| (x, y))).map(|(x, y)| (c.rgb(x, y) & 0xff) as f32).sum::<f32>()
+    };
+    assert!(v(400) < v(390) * 1.3, "{} against {}", v(400), v(390));
+    assert!(v(410) < v(390) * 1.3, "{} against {}", v(410), v(390));
+}
+
+#[test]
+fn the_sonos_account_signs_in_with_an_email_and_a_password_kept_nowhere() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Controller Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Advanced Settings");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    let row = list(&app).entries.iter().find(|e| e.title == "Sonos Account").expect("the account's row");
+    assert_eq!(row.detail, "not signed in");
+    focus(&mut app, "Sonos Account");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(titles(&app), ["Sign in"]);
+    keys(&mut app, &[Input::Select]);
+    let Some(Screen::Entry(entry)) = app.stack_top_mut() else { panic!("the email's keyboard") };
+    entry.text = "someone@example.com".into();
+    keys(&mut app, &[Input::PlayPause]);
+    let Some(Screen::Entry(entry)) = app.stack_top_mut() else { panic!("the password's keyboard") };
+    entry.text = "not-a-real-password".into();
+    keys(&mut app, &[Input::PlayPause]);
+    assert_eq!(list(&app).kind, Kind::Account, "back on the account's page");
+    assert_eq!(titles(&app), ["Signing in…"]);
+    let requests = app.take_requests();
+    let token = requests
+        .iter()
+        .find_map(|r| match r {
+            Request::PostFor { token, path, body } if path == "/api/cloud/login" => {
+                assert!(body.contains("someone@example.com") && body.contains("not-a-real-password"));
+                Some(*token)
+            }
+            _ => None,
+        })
+        .expect("a sign-in");
+    app.event(Event::Reply { token, result: Ok(r#"{"signed_in": true, "email": "someone@example.com"}"#.into()) });
+    assert_eq!(titles(&app), ["Sign out"]);
+    assert!(app.prose(list(&app)).contains("Signed in as: someone@example.com"));
+    assert!(posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"), "the household is read again");
+}
+
+#[test]
+fn a_soundbar_on_tv_says_its_input_and_format_and_never_its_own_id() {
+    let app = app();
+    let tv = crate::model::Transport {
+        source: "tv".into(),
+        container_title: "RINCON_000000000000001400".into(),
+        tv_input: "HDMI".into(),
+        tv_format_code: Some(84934718),
+        tv_signal: Some(true),
+        tv_signal_text: "Silence".into(),
+        ..Default::default()
+    };
+    assert_eq!(app.summary(&tv), "TV \u{b7} HDMI \u{b7} Dolby Multichannel PCM 5.1");
+    assert_eq!(app.now_lines(&tv), ["TV".to_owned(), "HDMI".into(), "Dolby Multichannel PCM 5.1".into()]);
+    let silent = crate::model::Transport { tv_signal: Some(false), ..tv.clone() };
+    assert_eq!(app.now_lines(&silent)[2], "No Signal");
+    let unknown = crate::model::Transport { tv_format_code: Some(1), ..tv };
+    assert_eq!(app.now_lines(&unknown)[2], "Silence", "a code not in the table: the speaker's own words");
+}
+
+#[test]
+fn the_player_buzzes_as_the_screen_comes_on_with_its_chime() {
+    let mut app = App::new(Settings::default(), crate::device::TEST);
+    assert!(app.boot.is_some());
+    assert_eq!(app.take_host_actions(), [HostAction::Rumble(400)]);
+}
+
+#[test]
+fn a_player_that_installs_by_itself_is_offered_nothing_and_an_offer_follows_the_install() {
+    // Following a computer: what it finds it installs, unasked and unshown.
+    let mut app = app();
+    app.set_installs_itself(true);
+    app.set_update(Update::Available("9.9.9".into()));
+    app.tick(0.0);
+    assert_eq!(list(&app).kind, Kind::Rooms);
+    app.set_update(Update::Working(40));
+    assert_eq!(list(&app).kind, Kind::Rooms);
+
+    // An owner's offer, left open while the update starts: it says how far
+    // it has come, and it goes once there is nothing to offer.
+    let mut app = self::app();
+    app.set_update(Update::Available("9.9.9".into()));
+    app.tick(0.0);
+    assert_eq!(list(&app).kind, Kind::UpdateOffer);
+    app.set_update(Update::Working(40));
+    let rows = &list(&app).entries;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].value, "40%");
+    app.set_update(Update::UpToDate);
+    assert_eq!(list(&app).kind, Kind::Rooms);
+}
+
+#[test]
+fn a_next_song_that_failed_to_come_is_asked_for_again() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Now));
+    app.tick(0.0);
+    // Asked for while the network is still coming back: it fails.
+    let asked = app.take_requests();
+    let token = asked.iter().find_map(|r| match r { Request::Get { token, path } if path.contains("count=1") => Some(*token), _ => None }).expect("the next song is asked for");
+    app.event(Event::Reply { token, result: Err("offline".into()) });
+    assert_eq!(app.next_up(), None);
+    // Not asked again at once; asked again a little later, and shown.
+    app.tick(1.0);
+    assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Get { path, .. } if path.contains("count=1"))));
+    app.tick(5.0);
+    app.tick(0.0);
+    serve(&mut app);
+    assert!(app.next_up().is_some_and(|w| !w.is_empty()));
+}
+
+#[test]
+fn a_room_ticked_in_group_rooms_shows_at_once_and_follows_the_speakers_later() {
+    let mut app = app();
+    focus(&mut app, "Gym + Loft");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Group Rooms");
+    keys(&mut app, &[Input::Select]);
+    let ticked = |app: &App| -> Vec<String> { list(app).entries.iter().filter(|e| e.mark == Mark::Ticked).map(|e| e.title.clone()).collect() };
+    // Hall is ticked before the speakers say anything.
+    focus(&mut app, "Hall");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(ticked(&app), ["Gym", "Hall", "Loft"]);
+    app.take_requests();
+    // A second press takes it back out at once.
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.take_requests(), [Request::Delete { path: "/api/zones/RINCON_SAMPLE01/group".into() }]);
+    assert_eq!(ticked(&app), ["Gym", "Loft"]);
+    // Ticked again, and the speakers never join it: after a while the tick
+    // shows what they say.
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(ticked(&app), ["Gym", "Hall", "Loft"]);
+    app.tick(16.0);
+    assert_eq!(ticked(&app), ["Gym", "Loft"]);
+}
+
+#[test]
+fn a_room_is_muted_and_unmuted_from_the_now_playing_menu() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Mute");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app), [(format!("{STUDY}/mute"), "{\"muted\":true,\"group\":false}".to_owned())]);
+    // A group mutes as one, from the menu or its volume page.
+    let mut app = self::app();
+    focus(&mut app, "Gym + Loft");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Mute");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE02/mute".to_owned(), "{\"muted\":true,\"group\":true}".to_owned())]);
+}
+
+#[test]
+fn a_services_rating_buttons_are_rows_of_now_playings_menu_and_rate_the_song() {
+    let mut app = app();
+    let mut state = sample::state();
+    let study = state.zones.iter_mut().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap();
+    study.transport.service_id = Some(9);
+    app.event(Event::Snapshot(Box::new(state)));
+    app.take_requests();
+    keys(&mut app, &[Input::Select]);
+    app.tick(0.0);
+    let asked = app.take_requests();
+    let token = asked.iter().find_map(|r| match r { Request::Get { token, path } if path == "/api/zones/RINCON_SAMPLE05/item-metadata" => Some(*token), _ => None }).expect("the song's rating buttons are read");
+    let reply = r#"{"item_id": "track:1001", "ratings": [
+        {"id": "1", "icon": "https://example.com/love.png", "toggled_icon": "https://example.com/loved.png", "label": "Love track", "message": "We'll play this more", "inert": false},
+        {"id": "0", "icon": "https://example.com/ban.png", "label": "Ban track", "message": "", "inert": false}]}"#;
+    app.event(Event::Reply { token, result: Ok(reply.into()) });
+    keys(&mut app, &[Input::Select]);
+    assert!(titles(&app).contains(&"Love track"));
+    assert!(titles(&app).contains(&"Ban track"));
+    focus(&mut app, "Love track");
+    keys(&mut app, &[Input::Select]);
+    let sent = posts(&mut app);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "/api/services/9/rate");
+    let body: serde_json::Value = serde_json::from_str(&sent[0].1).unwrap();
+    assert_eq!(body, serde_json::json!({"zone": "RINCON_SAMPLE05", "item_id": "track:1001", "rating": "1"}));
+    // Its icon turns at once.
+    assert_eq!(app.rating_buttons()[0].icon, "https://example.com/loved.png");
+}
+
+#[test]
+fn the_speakers_last_known_stay_while_the_player_is_between_access_points() {
+    let mut app = app();
+    let mut empty = sample::state();
+    empty.zones.clear();
+    app.event(Event::Snapshot(Box::new(empty.clone())));
+    app.tick(30.0);
+    assert!(!app.connecting(), "a moment without speakers keeps the screen");
+    assert_eq!(list(&app).kind, Kind::Rooms);
+    // They come back: nothing changed.
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    app.tick(100.0);
+    assert!(!app.connecting());
+    // Gone for long: the screen that looks for them.
+    app.event(Event::Snapshot(Box::new(empty)));
+    app.tick(60.0);
+    app.tick(31.0);
+    assert!(app.connecting());
+}
+
+#[test]
+fn a_saved_network_offers_to_join_it_change_its_password_or_forget_it() {
+    use crate::wifi::{Network, Request, Security, Wifi};
+    let mut app = app();
+    let networks = vec![
+        Network { name: "Harbor House".into(), bars: 4, security: Security::Password, saved: true },
+        Network { name: "Old Place".into(), bars: 2, security: Security::Password, saved: true },
+    ];
+    app.set_wifi(Wifi { connected: Some("Harbor House".into()), networks, ..Default::default() });
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Wi-Fi");
+    keys(&mut app, &[Input::Select]);
+    app.take_wifi_requests();
+    // The network the player is on: its details, not Join.
+    focus(&mut app, "Harbor House");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(&list(&app).kind, Kind::NetworkMenu(n) if n == "Harbor House"));
+    assert_eq!(titles(&app), ["Details", "Change Password", "Forget This Network"]);
+    keys(&mut app, &[Input::Back]);
+    // Another: Join, then a new password typed.
+    focus(&mut app, "Old Place");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Join This Network", "Change Password", "Forget This Network"]);
+    focus(&mut app, "Change Password");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Entry(_)));
+    keys(&mut app, &[Input::Back]);
+    // Forgotten, after asking.
+    focus(&mut app, "Old Place");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Forget This Network");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(&list(&app).kind, Kind::ForgetNetworkAsk(_)));
+    assert!(app.prose(list(&app)).starts_with("Forget Old Place?"));
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.take_wifi_requests(), [Request::Forget { name: "Old Place".into() }]);
+    assert_eq!(list(&app).kind, Kind::Wifi);
+}
+
+/// CR300 heads every row of these pages with a glyph or a picture; a row
+/// added here without one is caught.
+#[test]
+fn every_row_of_now_playings_menu_the_music_menu_and_info_has_a_lead_as_in_cr300() {
+    let lead = |e: &crate::list::Entry| e.head || e.glyph.is_some() || e.picture.is_some() || !e.art.is_empty();
+    for room in ["Study", "Gym + Loft"] {
+        let mut app = app();
+        focus(&mut app, room);
+        keys(&mut app, &[Input::Select, Input::Select]);
+        assert_eq!(list(&app).kind, Kind::NowMenu);
+        for e in &list(&app).entries {
+            assert!(lead(e), "{room}: Now Playing's row {:?} has no glyph", e.title);
+        }
+        focus(&mut app, "Music");
+        keys(&mut app, &[Input::Select]);
+        assert_eq!(list(&app).kind, Kind::Music);
+        for e in &list(&app).entries {
+            assert!(lead(e), "{room}: the Music row {:?} has no glyph", e.title);
+        }
+    }
+    let mut app = app();
+    focus(&mut app, "Settings");
+    assert!(lead(list(&app).focused().unwrap()), "Settings on the rooms list has no glyph");
+}
+
+#[test]
+fn forgetting_the_network_the_player_is_on_goes_back_to_where_a_new_player_starts() {
+    use crate::wifi::{Network, Request, Security, Wifi};
+    let mut app = app();
+    let networks = vec![Network { name: "Harbor House".into(), bars: 4, security: Security::Password, saved: true }];
+    let on = Wifi { connected: Some("Harbor House".into()), networks: networks.clone(), ..Default::default() };
+    app.set_wifi(on.clone());
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Wi-Fi");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Harbor House");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Forget This Network");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    assert_eq!(app.take_wifi_requests().last(), Some(&Request::Forget { name: "Harbor House".into() }));
+    assert!(app.connecting_shown(), "the screen a new player starts on");
+    assert_eq!(app.connecting_words(), ("No known Wi-Fi network was found.", Some("Press OK to choose a network.")));
+    // The radio still says it is on it for a moment, and the backend still
+    // has the speakers: neither brings the rooms back.
+    app.set_wifi(on);
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    app.tick(0.1);
+    assert!(app.connecting_shown());
+    // On another network, the household is back.
+    app.set_wifi(Wifi { connected: Some("Lighthouse".into()), networks, ..Default::default() });
+    assert!(!app.connecting());
+}
+
+#[test]
+fn the_volume_page_has_a_bar_a_room_held_with_ok_and_turned_by_the_wheel_as_in_cr300() {
+    let mut app = app();
+    focus(&mut app, "Gym + Loft");
+    keys(&mut app, &[Input::Select]);
+    // The group's volume shows after a key; OK then opens every room's.
+    keys(&mut app, &[Input::VolumeUp]);
+    posts(&mut app);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Mixer);
+    assert_eq!(titles(&app), ["Group", "Gym", "Loft"]);
+    for e in &list(&app).entries {
+        assert!(e.bar.is_some() && e.glyph.is_some(), "{} has its bar and its glyph", e.title);
+    }
+    assert_eq!(app.prose(list(&app)), "Gym + Loft");
+    // OK takes hold of Loft's bar; the wheel turns it two at a step and
+    // stays on the row.
+    focus(&mut app, "Loft");
+    keys(&mut app, &[Input::Select]);
+    assert!(list(&app).entries[2].held);
+    keys(&mut app, &[Input::WheelClockwise]);
+    assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE03/volume".to_owned(), "{\"level\":26}".to_owned())]);
+    assert_eq!(list(&app).entries[list(&app).drum.focus()].title, "Loft");
+    // Back lets go and stays on the page.
+    keys(&mut app, &[Input::Back]);
+    assert!(!list(&app).entries[2].held);
+    assert_eq!(list(&app).kind, Kind::Mixer);
+    // Play/Pause mutes the room the wheel is on, alone.
+    keys(&mut app, &[Input::PlayPause]);
+    assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE03/mute".to_owned(), "{\"muted\":true,\"group\":false}".to_owned())]);
+    assert_eq!(list(&app).entries[2].glyph, crate::row_glyph::find("Muted", crate::row_glyph::LIST));
+}
+
+#[test]
+fn turn_off_says_the_player_shuts_down_and_how_to_start_it() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Controller Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Advanced Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Turn Off Controller");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.prose(list(&app)), "The player will shut down. To turn it on again, hold its power button.");
 }

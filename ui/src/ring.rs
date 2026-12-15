@@ -52,7 +52,7 @@ const LEAD_GAP: f32 = 16.0 * S;
 const TURN_TIME: f32 = 0.46;
 /// The marks' gray, the cover's empty ground and its picture's color
 /// (CR300's `--c3-node`, `--c3-cover`, `--c3-glyph`).
-const NODE: Color = Color::rgb(0x6a6b72);
+pub(crate) const NODE: Color = Color::rgb(0x6a6b72);
 
 const GAUGE_ID: ImageId = 0x484f_4d45_0000_0000;
 const GLYPH_ID: ImageId = 0x484f_4d45_0001_0000;
@@ -67,6 +67,15 @@ pub struct Glyph {
 include!(concat!(env!("OUT_DIR"), "/glyphs.rs"));
 
 /// The glyph of this name drawn nearest `size` pixels.
+/// One of the glyphs, at the size built nearest `size`, centered on
+/// (`cx`, `cy`).
+pub(crate) fn draw_glyph(list: &mut DrawList, name: &str, size: f32, cx: f32, cy: f32) {
+    if let Some((index, g)) = glyph(name, size).and_then(|g| GLYPHS.iter().position(|o| std::ptr::eq(o, g)).map(|i| (i, g))) {
+        let s = g.size as f32;
+        list.image(Rect::new((cx - s / 2.0).round(), (cy - s / 2.0).round(), s, s), GLYPH_ID + index as ImageId, 1.0);
+    }
+}
+
 fn glyph(name: &str, size: f32) -> Option<&'static Glyph> {
     GLYPHS.iter().filter(|g| g.name == name).min_by(|a, b| (a.size as f32 - size).abs().total_cmp(&(b.size as f32 - size).abs()))
 }

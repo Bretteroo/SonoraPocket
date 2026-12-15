@@ -15,7 +15,8 @@
 //!   --device ID       draw for this player, by its folder under devices/
 //!   --backend URL     talk to a backend, such as http://localhost:50205
 //!   --read-only       with --backend: look, but send no commands
-//!   --no-wifi         start with no Wi-Fi connection and made-up networks
+//!   --no-wifi         start with no Wi-Fi connection and made-up networks;
+//!                     the made-up household is found once one is joined
 //!   --settings FILE   keep settings in this file
 //!   --style ID        start in this style (basic-black, city-lights, ...)
 //!   --locale TAG      start in this language
@@ -26,6 +27,8 @@
 //!                     p n r (play/pause, next, previous) + - (volume)
 //!                     O (power, held)
 //!                     =Title (turn to the first row of that title)
+//!   --at SECONDS     with --snapshot: the frame this long after the last
+//!                    key, drawn a frame at a time at sixty a second
 //!   --settle SECONDS  with --snapshot: how long to wait for the backend
 //!                     after each key (default 1.5)
 //!   --boot-at SECONDS with --snapshot: show the screen coming on, this
@@ -105,9 +108,22 @@ impl Host {
                         Network { name: "Dockside Office".into(), bars: 1, security: Security::Unsupported, saved: false },
                     ];
                 }
+                wifi::Request::Forget { name } => {
+                    for network in wifi.networks.iter_mut().filter(|n| n.name == name) {
+                        network.saved = false;
+                    }
+                    if wifi.connected.as_deref() == Some(name.as_str()) {
+                        wifi.connected = None;
+                    }
+                }
                 wifi::Request::Join { name, .. } => {
                     wifi.connected = Some(name);
                     wifi.needed = false;
+                    // The made-up household is found once there is a network.
+                    if self.client.is_none() && !self.app.has_state() {
+                        self.app.event(Event::Online(true));
+                        self.app.event(Event::Snapshot(Box::new(sample::state())));
+                    }
                 }
             }
             self.app.set_wifi(wifi.clone());
@@ -206,13 +222,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         match &backend {
             Some(url) => host.client = Some(Client::start(url, || {})),
+            None if host.wifi.is_some() => {}
             None => {
                 host.app.event(Event::Online(true));
                 host.app.event(Event::Snapshot(Box::new(sample::state())));
             }
         }
         wait(&mut host, settle * 2.0);
-        for letter in value("--keys").map(|k| k.split(',').collect::<Vec<_>>()).unwrap_or_default() {
+        let at: Option<f32> = value("--at").map(|v| v.parse()).transpose()?;
+        let letters = value("--keys").map(|k| k.split(',').collect::<Vec<_>>()).unwrap_or_default();
+        let count = letters.len();
+        for (n, letter) in letters.into_iter().enumerate() {
             if let Some(title) = letter.trim().strip_prefix('=') {
                 if !host.app.focus_named(title) {
                     return Err(format!("no row titled {title:?} (rows: {:?})", host.app.row_titles()).into());
@@ -221,6 +241,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             let input = key_for(letter.trim()).ok_or_else(|| format!("unknown key {letter:?}"))?;
+            // The last press, with --at: drawn a frame at a time from just
+            // before it, as the screen would be, and stopped that long after.
+            if let (Some(at), true) = (at, n + 1 == count) {
+                let mut fonts = Fonts::new();
+                host::add_fallback_fonts(&mut fonts);
+                let mut list = DrawList::default();
+                host.app.draw(&mut list, &mut fonts);
+                host.app.input(input);
+                let mut time = 0.0;
+                loop {
+                    host.app.draw(&mut list, &mut fonts);
+                    if time + 1e-4 >= at {
+                        break;
+                    }
+                    host.app.tick(1.0 / 60.0);
+                    time += 1.0 / 60.0;
+                }
+                return snapshot_with(&host.app, path, fonts);
+            }
             host.app.input(input);
             wait(&mut host, settle);
         }
@@ -245,6 +284,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = proxy.send_event(());
             }));
         }
+        // Without Wi-Fi the made-up household waits for a network.
+        None if host.wifi.is_some() => {}
         None => {
             host.app.event(Event::Online(true));
             host.app.event(Event::Snapshot(Box::new(sample::state())));
@@ -269,6 +310,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn snapshot(app: &App, path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut fonts = Fonts::new();
     host::add_fallback_fonts(&mut fonts);
+    snapshot_with(app, path, fonts)
+}
+
+/// One frame, drawn with fonts that have drawn the frames before it.
+fn snapshot_with(app: &App, path: &str, mut fonts: Fonts) -> Result<(), Box<dyn std::error::Error>> {
     let mut list = DrawList::default();
     app.draw(&mut list, &mut fonts);
     let mut canvas = Canvas::new(sonora_ui::screen().0, sonora_ui::screen().1);

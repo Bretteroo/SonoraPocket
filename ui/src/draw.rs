@@ -46,6 +46,50 @@ pub struct DrawList {
 }
 
 impl DrawList {
+    /// Move the commands from `from` to `to` across by `dx`, and fade
+    /// them by `k`.
+    pub fn shift_fade(&mut self, from: usize, to: usize, dx: f32, k: f32) {
+        let to = to.min(self.cmds.len());
+        for cmd in &mut self.cmds[from.min(to)..to] {
+            match cmd {
+                Cmd::Fill { rect, color, .. } | Cmd::Stroke { rect, color, .. } => {
+                    rect.x += dx;
+                    *color = color.fade(k);
+                }
+                Cmd::Gradient { rect, top, bottom } => {
+                    rect.x += dx;
+                    *top = top.fade(k);
+                    *bottom = bottom.fade(k);
+                }
+                Cmd::Disc { cx, color, .. } => {
+                    *cx += dx;
+                    *color = color.fade(k);
+                }
+                Cmd::Image { rect, alpha, .. } => {
+                    rect.x += dx;
+                    *alpha *= k;
+                }
+                Cmd::Glyph { x, color, .. } => {
+                    *x += dx.round() as i32;
+                    *color = color.fade(k);
+                }
+            }
+        }
+    }
+
+    /// Moves the commands from `from` to `to` down by `dy` (up when it is
+    /// less than nothing).
+    pub fn shift_y(&mut self, from: usize, to: usize, dy: f32) {
+        let to = to.min(self.cmds.len());
+        for cmd in &mut self.cmds[from.min(to)..to] {
+            match cmd {
+                Cmd::Fill { rect, .. } | Cmd::Stroke { rect, .. } | Cmd::Gradient { rect, .. } | Cmd::Image { rect, .. } => rect.y += dy,
+                Cmd::Disc { cy, .. } => *cy += dy,
+                Cmd::Glyph { y, .. } => *y += dy.round() as i32,
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         self.cmds.clear();
     }

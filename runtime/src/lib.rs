@@ -9,8 +9,10 @@
 //!
 //! Started with no arguments it is the player's foreground app: it starts
 //! the Sonora backend installed beside it, answers the system's sleep and
-//! health questions where it asks them, and turns the screen off and asks
-//! for sleep when left alone.
+//! health questions where it asks them, and turns the screen off when left
+//! alone. It never asks the player to sleep: sleeping takes the Wi-Fi down,
+//! and the player stays on the network, ready to control the speakers and
+//! to take updates, for as long as it is on.
 //!
 //!   --backend URL     use this backend and start none
 //!   --port N          the port for the backend this app starts (default 50205)
@@ -23,6 +25,10 @@
 //!   --update-now      look for a newer version at once and install it
 //!   --style ID        start in this style (basic-black, city-lights, ...)
 //!   --seconds S       stop after this long and print frame timings
+//!   --frame-times     with --seconds or --keys: report the spread of each
+//!                     frame's work and of the gaps between moving frames
+//!   --sleep-rules     with --seconds or --keys: dim and darken the screen
+//!                     as the settings say, which such runs otherwise skip
 //!   --snapshot FILE   write the last frame drawn, as the GPU drew it, to a
 //!                     PNG when stopping
 //!   --keys LIST       press these keys, one each `--settle` seconds, then
@@ -42,6 +48,7 @@ pub mod backend;
 pub mod doom;
 pub mod local;
 pub mod gfx;
+pub mod haptics;
 pub mod keys;
 pub mod wifi;
 
@@ -81,14 +88,6 @@ const LOOK_EVERY: Duration = Duration::from_secs(20);
 /// The longest the loop sleeps, so an announced shutdown is seen in time.
 const IDLE_WAKE: Duration = Duration::from_secs(2);
 
-/// Dark this long with nothing pressed, and the player is asked to sleep.
-const SLEEP_AFTER_DARK: Duration = Duration::from_secs(60);
-/// After the Power key, sleep is asked for almost at once.
-const SLEEP_AFTER_POWER: Duration = Duration::from_secs(2);
-/// A refused sleep is asked for again after this long, then twice as long
-/// each time up to the limit.
-const SLEEP_RETRY_FIRST: Duration = Duration::from_secs(60);
-const SLEEP_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 /// A sleep that was prepared and then never restored is given up on once
 /// the platform's helper is gone and this long has passed.
 const PREPARED_LIMIT: Duration = Duration::from_secs(15);
@@ -176,15 +175,12 @@ struct Screen {
     /// The platform has been told the app is ready to sleep.
     prepared: Option<Instant>,
     last_input: Instant,
-    /// When to ask the platform for sleep next, while dark.
-    sleep_at: Option<Instant>,
-    sleep_retry: Duration,
     /// On, at the lowest brightness (Now Playing, left alone).
     dimmed: bool,
 }
 
 impl Screen {
-    fn off(&mut self, display: &mut gfx::Display, panel: &dyn Panel, platform: Option<&dyn Platform>, sleep_in: Duration) {
+    fn off(&mut self, display: &mut gfx::Display, panel: &dyn Panel, platform: Option<&dyn Platform>) {
         if self.lit {
             panel.set_backlight(false);
             display.sleep();
@@ -193,14 +189,11 @@ impl Screen {
                 platform.awake("recent_activity");
             }
         }
-        self.sleep_at = Some(Instant::now() + sleep_in);
-        self.sleep_retry = SLEEP_RETRY_FIRST;
     }
 
     /// Mark the screen as wanted. The frame that follows turns it on.
     fn on(&mut self, app: &mut App, platform: Option<&dyn Platform>) {
         self.last_input = Instant::now();
-        self.sleep_at = None;
         if !self.lit {
             self.lit = true;
             app.redraw();
@@ -246,6 +239,14 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     };
     script.reverse();
     let scripted = !script.is_empty();
+    // A scripted or timed run keeps the screen lit, unless it is there to
+    // watch the screen dim and go dark.
+    let sleep_rules = flag("--sleep-rules");
+    // Each frame's work, and the gap since the frame before, for a report
+    // at the end.
+    let frame_times = flag("--frame-times");
+    let mut times: Vec<(f32, f32)> = Vec::new();
+    let mut last_frame: Option<Instant> = None;
     let room_wanted = value("--room").cloned();
     if scripted && flag("--send") && room_wanted.is_none() {
         return Err("a scripted --send needs --room NAME".into());
@@ -376,6 +377,8 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     // nudge only says "look now": where to look stays what update-url
     // says, and what is found is still checked against the release key.
     let nudged = std::sync::Arc::new(AtomicBool::new(false));
+    // It installs what it finds at once, so nothing is offered on the screen.
+    app.set_installs_itself(follow.is_some());
     if follow.is_some() {
         match std::net::UdpSocket::bind(("0.0.0.0", NUDGE_PORT)) {
             Ok(socket) => {
@@ -440,7 +443,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_look = started - LOOK_EVERY;
     let mut next_key = started + Duration::from_secs_f32(settle * 2.0);
     let mut precise = false;
-    let mut screen = Screen { lit: true, prepared: None, last_input: started, sleep_at: None, sleep_retry: SLEEP_RETRY_FIRST, dimmed: false };
+    let mut screen = Screen { lit: true, prepared: None, last_input: started, dimmed: false };
     let mut ready_written = false;
     let mut shutdown: Option<String> = None;
     let (mut frames, mut build_time, mut draw_time, mut present_time) = (0u32, Duration::ZERO, Duration::ZERO, Duration::ZERO);
@@ -458,6 +461,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             let (hour, minute) = host::local_time(app.utc_offset());
             app.set_time(hour, minute);
             app.set_battery(panel.battery());
+            app.set_charging(panel.charging());
             if let Some(backend) = &mut backend {
                 backend.look();
             }
@@ -511,7 +515,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             match input {
-                Input::Power if screen.lit => screen.off(&mut display, panel.as_ref(), platform_ref(), SLEEP_AFTER_POWER),
+                Input::Power if screen.lit => screen.off(&mut display, panel.as_ref(), platform_ref()),
                 // In the dark only the power key lights the screen; every
                 // other key is ignored.
                 Input::Power => screen.on(&mut app, platform_ref()),
@@ -553,7 +557,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                         if screen.lit && now - screen.last_input < WAKE_GUARD {
                             Err("wake_event_in_progress".to_owned())
                         } else {
-                            screen.off(&mut display, panel.as_ref(), platform_ref(), SLEEP_RETRY_FIRST);
+                            screen.off(&mut display, panel.as_ref(), platform_ref());
                             screen.prepared = Some(now);
                             Ok(json!({"sleep_ready": true, "screen_off": true}))
                         }
@@ -570,11 +574,6 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                                 let _ = commands.send(wifi::Command::Woke);
                             }
                             last_look = now - LOOK_EVERY;
-                            if dark {
-                                // Refused: try again later, less often.
-                                screen.sleep_at = Some(now + screen.sleep_retry);
-                                screen.sleep_retry = (screen.sleep_retry * 2).min(SLEEP_RETRY_MAX);
-                            }
                         }
                         if !dark {
                             screen.on(&mut app, platform_ref());
@@ -602,6 +601,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = commands.send(match request {
                     sonora_ui::wifi::Request::Scan => wifi::Command::Scan,
                     sonora_ui::wifi::Request::Join { name, password } => wifi::Command::Join { name, password },
+                    sonora_ui::wifi::Request::Forget { name } => wifi::Command::Forget(name),
                 });
             }
             let resting = !screen.lit;
@@ -698,6 +698,11 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                     None => {}
                 },
                 HostAction::Wake => screen.on(&mut app, platform_ref()),
+                HostAction::Rumble(ms) => {
+                    if let Some(motor) = device.haptics() {
+                        haptics::rumble(motor, ms);
+                    }
+                }
                 HostAction::DoomStart => match doom::Doom::start(&root.join("data"), &scratch, app.doom_gain()) {
                     Ok(started) => {
                         game_lit = true;
@@ -799,8 +804,8 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         // Left alone, the screen dims or goes dark, as the app says for
-        // what is on it; dark for a while, the player is asked to sleep.
-        let shade = if scripted || seconds.is_some() { Shade::Lit } else { app.shade((now - screen.last_input).as_secs_f32()) };
+        // what is on it.
+        let shade = if (scripted || seconds.is_some()) && !sleep_rules { Shade::Lit } else { app.shade((now - screen.last_input).as_secs_f32()) };
         if screen.lit {
             match shade {
                 Shade::Dim if !screen.dimmed => {
@@ -812,7 +817,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                     screen.dimmed = false;
                 }
                 Shade::Dark => {
-                    screen.off(&mut display, panel.as_ref(), platform_ref(), SLEEP_AFTER_DARK);
+                    screen.off(&mut display, panel.as_ref(), platform_ref());
                     // Dark, the level goes back to the owner's, for the next wake.
                     if screen.dimmed {
                         panel.set_brightness(app.settings().brightness);
@@ -822,14 +827,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 _ => {}
             }
         }
-        if let Some(platform) = platform.as_ref().filter(|_| !playing_here && !screen.lit && screen.prepared.is_none() && screen.sleep_at.is_some_and(|at| now >= at)) {
-            screen.sleep_at = Some(now + screen.sleep_retry);
-            if !platform.on_cable() && !platform.sleep_in_progress() {
-                screen.sleep_retry = (screen.sleep_retry * 2).min(SLEEP_RETRY_MAX);
-                platform.awake("requested");
-                platform.request_sleep();
-            }
-        }
+        app.set_dimmed(screen.dimmed);
 
         // Frames drawn in each second, for the Debug setting's counter.
         if now - fps_since >= Duration::from_secs(1) {
@@ -862,6 +860,11 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 if let Err(error) = platform.ready() {
                     eprintln!("ready record: {error}");
                 }
+            }
+            if frame_times {
+                let gap = last_frame.map_or(0.0, |l| (t0 - l).as_secs_f32() * 1000.0);
+                times.push(((t3 - t0).as_secs_f32() * 1000.0, gap));
+                last_frame = Some(t0);
             }
             frames += 1;
             fps_count += 1;
@@ -916,6 +919,20 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             ms(draw_time),
             ms(present_time),
         );
+    }
+
+    if frame_times && !times.is_empty() {
+        let spread = |mut v: Vec<f32>| -> String {
+            if v.is_empty() {
+                return "none".to_owned();
+            }
+            v.sort_by(|a, b| a.total_cmp(b));
+            let at = |q: f32| v[((v.len() - 1) as f32 * q).round() as usize];
+            format!("{} frames, median {:.1} ms, 95% {:.1} ms, worst {:.1} ms", v.len(), at(0.5), at(0.95), at(1.0))
+        };
+        eprintln!("frame work: {}", spread(times.iter().map(|t| t.0).collect()));
+        // Gaps under a tenth of a second are frames of something moving.
+        eprintln!("gaps while moving: {}", spread(times.iter().map(|t| t.1).filter(|g| *g > 0.0 && *g < 100.0).collect()));
     }
 
     // Leave the panel dark and the socket gone. The backend keeps running

@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sonora_ui::image::Image;
-use sonora_ui::model::{Event, Request, State, Zone};
+use sonora_ui::model::{Event, PlaybackError, Request, State, Zone};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::Message;
 
@@ -253,7 +253,7 @@ fn art(base: &str, path: &str, size: u32, kept: &Mutex<Vec<(String, Arc<Image>)>
     }
     // A speaker's own picture stands on the page as it is; a cover is
     // drawn opaque.
-    let opaque = !(path.starts_with("/api/players/") || path.starts_with("/api/products/"));
+    let opaque = !(path.starts_with("/api/players/") || path.starts_with("/api/products/") || path.starts_with("/api/services/logo/"));
     let image = match provider_url(path) {
         Some(url) => fetch_art(&url, size, opaque).or_else(|| fetch_art(&format!("{base}{path}"), size, opaque)),
         None => fetch_art(&format!("{base}{path}"), size, opaque),
@@ -331,6 +331,10 @@ fn log(message: &str) {
 /// Decode a picture and shrink it to fit a square of `size` pixels; with
 /// `opaque`, any transparency is laid over black.
 pub fn decode_art(bytes: &[u8], size: u32, opaque: bool) -> Option<Image> {
+    // A service's logo may be a drawing rather than a picture.
+    if is_svg(bytes) {
+        return draw_svg(bytes, size);
+    }
     let decoded = image::load_from_memory(bytes).ok()?;
     let small = if decoded.width() > size || decoded.height() > size { decoded.thumbnail(size, size) } else { decoded };
     let mut rgba = small.to_rgba8();
@@ -344,6 +348,36 @@ pub fn decode_art(bytes: &[u8], size: u32, opaque: bool) -> Option<Image> {
         }
     }
     Some(Image { w: rgba.width(), h: rgba.height(), rgba: rgba.into_raw() })
+}
+
+fn is_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(512)];
+    let text = String::from_utf8_lossy(head);
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg"))
+}
+
+/// An SVG drawn to fit `size` pixels a side, its shape kept, with its
+/// transparency (a logo sits on the ground).
+fn draw_svg(bytes: &[u8], size: u32) -> Option<Image> {
+    let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let scale = size as f32 / w.max(h);
+    let (pw, ph) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(pw, ph)?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    // tiny-skia keeps its colors multiplied by their alpha; the screen wants
+    // them plain.
+    let mut rgba = pixmap.take();
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            for c in 0..3 {
+                px[c] = ((px[c] as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    Some(Image { w: pw, h: ph, rgba })
 }
 
 /// One message from the backend's event stream, as an event for the app.
@@ -369,13 +403,14 @@ pub fn parse_message(text: &str) -> Option<Event> {
             Some(Event::Zone(Box::new(zone)))
         }
         "playbackError" => {
-            let service_text = text_of(&value, "service_text");
-            let message = if service_text.is_empty() {
-                [text_of(&value, "room"), text_of(&value, "title"), text_of(&value, "status")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": ")
-            } else {
-                service_text
-            };
-            Some(Event::PlaybackError(message))
+            Some(Event::PlaybackError(PlaybackError {
+                room: text_of(&value, "room"),
+                title: text_of(&value, "title"),
+                service: text_of(&value, "service"),
+                host: text_of(&value, "host"),
+                status: text_of(&value, "status"),
+                service_text: text_of(&value, "service_text"),
+            }))
         }
         "queue" | "favorites" | "playlists" | "radio" | "alarms" | "sleep" => Some(Event::Notice { kind, zone: text_of(&value, "zone") }),
         _ => None,
@@ -447,7 +482,7 @@ mod tests {
         let notice = parse_message(r#"{"type":"queue","zone":"RINCON_X"}"#);
         assert!(matches!(notice, Some(Event::Notice { kind, zone }) if kind == "queue" && zone == "RINCON_X"));
         let error = parse_message(r#"{"type":"playbackError","room":"Den","title":"Song","status":"ERROR_X"}"#);
-        assert!(matches!(error, Some(Event::PlaybackError(m)) if m == "Den: Song: ERROR_X"));
+        assert!(matches!(error, Some(Event::PlaybackError(e)) if e.room == "Den" && e.title == "Song" && e.status == "ERROR_X"));
         assert!(parse_message(r#"{"type":"scenes"}"#).is_none());
         assert!(parse_message("not json").is_none());
     }

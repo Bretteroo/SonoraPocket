@@ -19,7 +19,7 @@ Direct dependencies. Their own dependencies are recorded in `Cargo.lock`.
 | tungstenite | client | MIT OR Apache-2.0 |
 | image | client, and ui's build script | MIT OR Apache-2.0 |
 | zune-jpeg | ui | MIT OR Apache-2.0 OR Zlib |
-| resvg | ui's build script only; not in any binary | Apache-2.0 OR MIT |
+| resvg | client (music services' logos), and ui's build script | Apache-2.0 OR MIT |
 | libc | client, runtime, devices | MIT OR Apache-2.0 |
 | png | sim, runtime | MIT OR Apache-2.0 |
 | symphonia | runtime (decoding what the player plays itself) | MPL-2.0 |
@@ -29,6 +29,10 @@ Direct dependencies. Their own dependencies are recorded in `Cargo.lock`.
 Everything else in `Cargo.lock` is under MIT, Apache-2.0, BSD, ISC, Zlib, or Unicode-3.0 terms (the last for the ICU data that URL parsing pulls in), except `webpki-roots`, Mozilla's list of certificate authorities, which is under CDLA-Permissive-2.0, and Symphonia's own crates (`symphonia-*`), which are under MPL-2.0 like Symphonia. `cargo metadata` lists each one.
 
 Symphonia is used unchanged, at the version `Cargo.lock` names. Its source, under MPL-2.0, is at https://github.com/pdeljanov/Symphonia and on crates.io.
+
+## Tables
+
+The names of the audio formats a soundbar reports on its TV input are looked up by the code the speaker gives (`tv_format` in `ui/src/app.rs`, with the `tvFormat.*` strings from Sonora). The codes are those of `AUDIO_INPUT_FORMATS` in [SoCo](https://github.com/SoCo/SoCo) (master, 18effdc), as Sonora carries them; SoCo is under the MIT license, Copyright (c) Rahim Sonawalla and individual contributors.
 
 ## On the player
 

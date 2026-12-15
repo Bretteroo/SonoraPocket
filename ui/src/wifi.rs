@@ -77,6 +77,8 @@ pub enum Request {
     Scan,
     /// Join a network: with this password, or with the saved one.
     Join { name: String, password: Option<String> },
+    /// Forget a saved network and its password.
+    Forget { name: String },
 }
 
 /// A network name as wpa_supplicant prints it, with its escapes undone.
@@ -171,6 +173,20 @@ pub fn parse_scan(text: &str, saved: &[String]) -> Vec<Network> {
     found.into_iter().map(|(_, n)| n).collect()
 }
 
+/// The networks heard, with the one the player is on first if the radio's
+/// list has lost it (it keeps what it heard only a few minutes):
+/// `signal` in bars, `status` wpa_supplicant's `STATUS`.
+pub fn with_connected(mut networks: Vec<Network>, connected: Option<&str>, signal: u8, status: &str) -> Vec<Network> {
+    let Some(name) = connected else { return networks };
+    if networks.iter().any(|n| n.name == name) {
+        return networks;
+    }
+    let key = status.lines().find_map(|l| l.strip_prefix("key_mgmt=")).unwrap_or("");
+    let security = if key.contains("PSK") { Security::Password } else if key == "NONE" || key.is_empty() { Security::Open } else { Security::Unsupported };
+    networks.insert(0, Network { name: name.to_owned(), bars: signal.clamp(1, 4), security, saved: true });
+    networks
+}
+
 /// The saved networks in `LIST_NETWORKS`, as (id, name).
 pub fn parse_saved(text: &str) -> Vec<(u32, String)> {
     text.lines()
@@ -220,6 +236,16 @@ mod tests {
         02:00:00:00:00:05\t2412\t-66\t[WPA2--CCMP][SAE-H2E][ESS]\tNewer\n\
         02:00:00:00:00:06\t2412\t-50\t[WPA2-PSK-CCMP][ESS]\t\\x00\\x00\\x00\n\
         02:00:00:00:00:07\t2412\t-72\t[WPA-PSK-TKIP][WPA2-PSK-CCMP][WPS][ESS]\tOld Mill\n";
+
+    #[test]
+    fn the_network_the_player_is_on_is_listed_when_the_radio_forgot_it() {
+        let status = "ssid=Harbor House\nkey_mgmt=WPA2-PSK\nwpa_state=COMPLETED\n";
+        let listed = with_connected(Vec::new(), Some("Harbor House"), 3, status);
+        assert_eq!(listed, [Network { name: "Harbor House".into(), bars: 3, security: Security::Password, saved: true }]);
+        let heard = parse_scan(SCAN, &[]);
+        assert_eq!(with_connected(heard.clone(), Some("Harbor House"), 3, status), heard);
+        assert!(with_connected(Vec::new(), None, 0, "").is_empty());
+    }
 
     #[test]
     fn a_scan_becomes_one_row_a_name_strongest_first() {

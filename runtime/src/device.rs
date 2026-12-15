@@ -73,6 +73,12 @@ pub trait Device: Send + Sync + 'static {
         None
     }
 
+    /// The name of the input device that drives the player's vibration
+    /// motor through force feedback, if it has one.
+    fn haptics(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The control socket of a boot splash that holds the panel until the
     /// first frame, if the system has one.
     fn splash(&self) -> Option<&'static str> {
@@ -132,6 +138,10 @@ pub trait Panel: Send + Sync {
     fn set_backlight(&self, on: bool);
     /// The battery's charge, 0 to 1.
     fn battery(&self) -> Option<f32>;
+    /// Power is coming in by cable.
+    fn charging(&self) -> bool {
+        false
+    }
 }
 
 struct NoPanel;

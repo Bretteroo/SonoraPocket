@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The rooms on a ring (ring.rs), when the owner has chosen it for Home:
-//! what the ring shows, kept in step with the list beside it.
+//! Home: the rooms on a ring (ring.rs), as CR300 has them, and what the
+//! ring shows, kept in step with the list beside it.
 
 use super::*;
 use crate::ring::{self, Middle, RingOf, View};
@@ -12,11 +12,6 @@ pub(super) const SELECT_REST: f32 = 0.16;
 
 /// The mark of the player's own settings on the ring.
 pub(super) const SETTINGS_MARK: &str = "settings";
-
-/// The two ways Home can be. Sonora has no words for these yet; until it
-/// does they are English here.
-pub(super) const LIST_WORD: &str = "List";
-pub(super) const RING_WORD: &str = "Ring";
 
 impl App {
     /// The rooms have another order: the list of them is made again, with
@@ -33,10 +28,10 @@ impl App {
 
     /// Home is the ring, and it is on the screen.
     pub(crate) fn ring_shown(&self) -> bool {
-        self.settings.home_ring && matches!(self.top(), Screen::List(l) if l.kind == Kind::Rooms)
+        matches!(self.top(), Screen::List(l) if l.kind == Kind::Rooms)
     }
 
-    fn generation_of(&self, coordinator: &str) -> &str {
+    pub(super) fn generation_of(&self, coordinator: &str) -> &str {
         self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| u == coordinator)).map_or("", |h| h.generation.as_str())
     }
 
@@ -44,8 +39,10 @@ impl App {
     /// rooms both in the house, and the owner asking for it), the player's
     /// own room first, then the S1 rooms, then the S2 rooms.
     pub(super) fn home_groups(&self) -> (Vec<&model::Group>, bool) {
-        let every: Vec<&model::Group> = self.state.groups.iter().filter(|g| self.zone(&g.coordinator).is_some()).collect();
-        if !self.settings.home_ring || !self.settings.split_rings {
+        // Groups of two or more rooms come before the rooms playing alone.
+        let known: Vec<&model::Group> = self.state.groups.iter().filter(|g| self.zone(&g.coordinator).is_some()).collect();
+        let every: Vec<&model::Group> = known.iter().copied().filter(|g| g.members.len() > 1).chain(known.iter().copied().filter(|g| g.members.len() <= 1)).collect();
+        if !self.settings.split_rings {
             return (every, false);
         }
         let local = |g: &&model::Group| g.coordinator == LOCAL_UUID;
@@ -137,8 +134,9 @@ impl App {
             return false;
         }
         let view = self.ring_view();
-        let mut dirty = self.home.follow(&view, dt);
-        dirty |= ring::Home::pulsing(&view);
+        // Dimmed, the halo holds still.
+        let mut dirty = self.home.follow(&view, if self.dimmed { 0.0 } else { dt });
+        dirty |= ring::Home::pulsing(&view) && !self.dimmed;
         let style = *self.style();
         self.home.prepare(&view, &style, &mut self.images);
         // The room the wheel rests on is the room in hand: the volume keys

@@ -2,7 +2,7 @@
 
 //! Drawing: the status line, Now Playing, and what lies over every screen.
 
-use crate::app::{art_path, App, Screen, THUMB_ART};
+use crate::app::{art_path, App, Screen, PREVIEW_ART, THUMB_ART};
 use crate::color::Color;
 use crate::draw::{DrawList, Rect};
 use crate::drum::BASELINE_SHIFT;
@@ -20,10 +20,14 @@ pub(crate) fn screen_w() -> f32 {
 pub(crate) fn screen_h() -> f32 {
     crate::screen().1 as f32
 }
+/// About Sonora's logo: its size against the start-up screen's, how far
+/// down it is moved, and where the words under it begin.
+const ABOUT_LOGO: f32 = 0.45;
+const ABOUT_LOGO_DY: f32 = 10.0;
+const ABOUT_TEXT_TOP: f32 = 190.0;
 const STATUS_PAD: f32 = 14.0;
 const STATUS_TEXT: f32 = 12.0;
 const STATUS_BASELINE: f32 = 18.0;
-const COVER: f32 = 232.0;
 /// The column a speaker's picture takes on its About page.
 const PLAYER_PICTURE_W: f32 = 180.0;
 const SHEET_H: f32 = 46.0;
@@ -31,13 +35,10 @@ const SHEET_H: f32 = 46.0;
 /// at four fifths), and where the list beside it begins.
 const RING_AT: f32 = 152.0 * 0.8;
 const RING_LIST_AT: f32 = 244.0;
-/// Where Now Playing puts its cover: its top left corner.
-const NOW_COVER_AT: (f32, f32) = (16.0, STATUS_H + 10.0);
-
-/// The cover on Now Playing: its middle and half its side.
-pub(crate) fn now_cover() -> (f32, f32, f32) {
-    (NOW_COVER_AT.0 + COVER / 2.0, NOW_COVER_AT.1 + COVER / 2.0, COVER / 2.0)
-}
+/// Where the list begins on a page with a column at its left: a
+/// setting's words, or what a room is made of.
+const SIDE_LIST_AT: f32 = 184.0;
+mod now;
 
 impl App {
     pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts) {
@@ -50,10 +51,14 @@ impl App {
         let backdrop = |index: usize| if behind_list { style::wall_id(index) } else { style::calm_id(index) };
         let index = self.worn_index();
         if let Some((frame, fade, was)) = self.motion_frame() {
-            if let Some(was) = was {
-                list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), was, 1.0);
+            let veil = self.motion_veil();
+            if veil < 1.0 && self.images.contains(backdrop(index)) {
+                list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), backdrop(index), 1.0);
             }
-            list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), frame, fade);
+            if let Some(was) = was {
+                list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), was, veil);
+            }
+            list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), frame, fade * veil);
         } else if self.images.contains(backdrop(index)) {
             list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), backdrop(index), 1.0);
         }
@@ -67,12 +72,16 @@ impl App {
         }
 
         match self.top() {
-            Screen::Now => self.draw_now(list, fonts, style),
+            _ if self.connecting_shown() => self.draw_connecting(list, fonts, style),
+            Screen::Now => self.draw_now_page(list, fonts, style),
+            Screen::List(l) if l.kind == Kind::AboutSonora => self.draw_about_sonora(list, fonts, style),
             Screen::Clock => self.draw_clock(list, fonts, style),
             Screen::Game => self.draw_game(list, fonts, style),
             Screen::Slider(slider) => slider.draw(list, fonts, style, STATUS_H, crate::list::HEADING_H, screen_w(), screen_h()),
+            Screen::Picker(picker) => picker.draw(list, fonts, style, STATUS_H, crate::list::HEADING_H, screen_w(), screen_h()),
             Screen::Entry(entry) => entry.draw(list, fonts, style, screen_w(), screen_h()),
             Screen::List(screen) => {
+                let list_from = list.cmds.len();
                 let id = |art: &str| App::art_id(&art_path(art, THUMB_ART));
                 if self.ring_shown() {
                     // The ring at the left, the rooms beside it.
@@ -81,11 +90,63 @@ impl App {
                     let cy = area_top + (screen_h() - area_top) / 2.0;
                     self.home.draw(list, &view, style, &self.images, RING_AT, cy, RING_LIST_AT + 12.0);
                     screen.draw_from(list, fonts, style, &self.images, id, RING_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
+                } else if screen.entries.iter().any(|e| !e.say.is_empty()) {
+                    // A page whose settings say what they do: the words of
+                    // the one on the line at the left, the list beside them.
+                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
+                    if let Some(say) = screen.focused().map(|e| e.say.as_str()).filter(|s| !s.is_empty()) {
+                        let k = crate::ease::ease((self.say_age / crate::app::SAY_IN).min(1.0));
+                        let text = TextStyle { size: 14.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim * k) };
+                        let mut y = 122.0 * 0.8 + text.size;
+                        for line in fonts.wrap(say, text, SIDE_LIST_AT - 21.0 - 10.0, 9) {
+                            fonts.draw(list, &line, 21.0, y, text);
+                            y += text.size * 1.36;
+                        }
+                        // Separate Rings shows Home's rings as it would
+                        // leave them, under its words.
+                        if screen.focused().is_some_and(|e| e.action == crate::list::Action::SplitRings) {
+                            let from = list.cmds.len();
+                            rings_picture(list, fonts, style, 21.0, y + 4.0, (SIDE_LIST_AT - 21.0 - 14.0).min(150.0), self.settings.split_rings);
+                            list.shift_fade(from, list.cmds.len(), 0.0, k);
+                        }
+                    }
+                } else if let Kind::RoomSetup(room) = &screen.kind {
+                    self.draw_room_column(list, fonts, style, room);
+                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
+                } else if screen.kind == Kind::NowMenu {
+                    // Now Playing's menu, with the song beside it.
+                    let from = list.cmds.len();
+                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
+                    self.place_menu_rows(list, from);
+                    self.draw_now_page(list, fonts, style);
                 } else if let Kind::AboutPlayer(uuid) = &screen.kind {
                     self.draw_player_picture(list, fonts, style, uuid);
                     screen.draw_from(list, fonts, style, &self.images, id, PLAYER_PICTURE_W, screen_w(), screen_h(), self.t(Key::Loading), "");
                 } else {
-                    screen.draw(list, fonts, style, &self.images, id, screen_w(), screen_h(), self.t(Key::Loading), &self.prose(screen));
+                    // Info & Options says what it is about in its own panel.
+                    let prose = if screen.kind == Kind::Info { String::new() } else { self.prose(screen) };
+                    // A page of words alone, or a table of facts, has the
+                    // screen's width; every list has a column at its left,
+                    // as CR300's lists do.
+                    let alone = screen.kind.plain() || (screen.entries.is_empty() && !screen.loading && !prose.is_empty());
+                    // A sign-in page: the service's logo over its words.
+                    screen.prose_drop.set(0.0);
+                    if matches!(screen.kind, Kind::ServiceLink(..)) {
+                        if let Some(id) = self.link_logo().map(|p| Self::art_id(&p)).filter(|id| self.images.contains(*id)) {
+                            let side = (124.0 * 0.8_f32).round();
+                            let top = crate::list::STATUS_H + crate::list::HEADING_H + 8.0;
+                            list.image(Rect::new(18.0, top, side, side), id, 1.0);
+                            screen.prose_drop.set(side + 12.0);
+                        }
+                    }
+                    if alone {
+                        screen.draw(list, fonts, style, &self.images, id, screen_w(), screen_h(), self.t(Key::Loading), &prose);
+                    } else {
+                        screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), &prose);
+                        if prose.is_empty() {
+                            self.draw_side(list, fonts, style, screen);
+                        }
+                    }
                 }
                 // With no rooms to list, say why above the row that is
                 // always there.
@@ -94,24 +155,98 @@ impl App {
                     let text = TextStyle { size: 18.0, weight: 400, color: style.ink.alpha(style.dim) };
                     fonts.draw_centered(list, self.t(key), screen_w() / 2.0, STATUS_H + 70.0, text);
                 }
-                // Under a style whose highlight comes from the cover, say so.
-                if matches!(screen.kind, Kind::StyleGroup(_)) && style::ALL[self.worn_index()].accent_from_cover {
-                    let text = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(style.dim) };
-                    let line = fonts.fit(self.t(Key::StyleCover), text, screen_w() - 32.0);
-                    fonts.draw_centered(list, &line, screen_w() / 2.0, screen_h() - 10.0, text);
+                // Spun fast, the rows dim under the letter the wheel is on.
+                if self.spin_dim > 0.0 {
+                    let k = 1.0 - 0.7 * crate::ease::ease(self.spin_dim);
+                    list.shift_fade(list_from, list.cmds.len(), 0.0, k);
+                }
+                if let Some((letter, age, _)) = self.spin {
+                    self.draw_spin(list, fonts, style, screen, letter, age);
                 }
             }
         }
+        self.turn_page(list);
         self.draw_status(list, fonts, style);
 
-        if self.toast_left > 0.0 {
-            self.draw_toast(list, fonts, style);
-        } else if self.volume_shown > 0.0 {
-            sheet(list, style);
+        if !self.connecting_shown() {
+            self.draw_ticker(list, fonts, style);
+        }
+        if self.volume_rise > 0.0 {
+            // It rises from below the screen and sinks back the same way.
+            let at = list.cmds.len();
+            // A group's: a line over the bar says OK opens each room's.
+            let tall = self.volume_sheet_h();
+            sheet_of(list, style, tall);
+            if self.volume_of_group() {
+                let hint = TextStyle { size: 12.0, weight: 400, color: style.accent };
+                fonts.draw_centered(list, self.t(Key::VolumeEach), screen_w() / 2.0, screen_h() - tall + 17.0, hint);
+            }
             self.draw_volume(list, fonts, style, screen_h() - SHEET_H / 2.0, true);
+            let sunk = (tall * (1.0 - crate::ease::ease(self.volume_rise))).round();
+            list.shift_y(at, list.cmds.len(), sunk);
+        }
+        if self.locked {
+            self.draw_locked(list, fonts, style);
         }
         if let Some(boot) = &self.boot {
             boot.draw(list, fonts, &self.images, style);
+        }
+    }
+
+    /// Until speakers are found: the logo as the screen came on with it,
+    /// and under it what is happening, with the line that offers OK.
+    fn draw_connecting(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
+        crate::boot::draw_logo(list, fonts, &self.images, style);
+        let (line, offer) = self.connecting_words();
+        let text = TextStyle { size: 14.0, weight: 400, color: style.ink.alpha(style.dim) };
+        let cx = screen_w() / 2.0;
+        // Under the rings, the last line near the foot.
+        let lines = fonts.wrap(line, text, screen_w() - 40.0, 2);
+        let count = lines.len() + offer.is_some() as usize;
+        let mut y = screen_h() - 14.0 - 18.0 * count.saturating_sub(1) as f32;
+        for line in &lines {
+            fonts.draw_centered(list, line, cx, y, text);
+            y += 18.0;
+        }
+        if let Some(offer) = offer {
+            let ask = TextStyle { color: style.accent, ..text };
+            fonts.draw_centered(list, offer, cx, y, ask);
+        }
+    }
+
+    /// About Sonora: the logo with its version, and under it the app, its
+    /// license, where its source is, and the trademark note.
+    fn draw_about_sonora(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
+        crate::boot::draw_logo_at(list, fonts, &self.images, style, ABOUT_LOGO, ABOUT_LOGO_DY);
+        let cx = screen_w() / 2.0;
+        let lines = self.about_sonora_lines();
+        let mut y = ABOUT_TEXT_TOP;
+        for (n, line) in lines.iter().enumerate() {
+            let text = TextStyle { size: if n == 0 { 19.0 } else { 16.0 }, weight: if n == 0 { 500 } else { 400 }, color: style.ink.alpha(if n == 0 { 1.0 } else { style.dim }) };
+            for line in fonts.wrap(line, text, screen_w() - 32.0, 2) {
+                fonts.draw_centered(list, &line, cx, y, text);
+                y += if n == 0 { 24.0 } else { 21.0 };
+            }
+            if n == 0 || n == 2 {
+                y += 8.0;
+            }
+        }
+    }
+
+    /// Locked: the ground over everything, a padlock, and how to unlock.
+    fn draw_locked(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
+        let (w, h) = (screen_w(), screen_h());
+        list.fill(Rect::new(0.0, 0.0, w, h), 0.0, style.ground_bottom.alpha(0.94));
+        let (cx, cy) = (w / 2.0, h / 2.0 - 40.0);
+        // A padlock: its shackle, then its body.
+        list.stroke(Rect::new(cx - 9.0, cy - 22.0, 18.0, 24.0), 9.0, 2.6, style.accent);
+        list.fill(Rect::new(cx - 14.0, cy - 8.0, 28.0, 22.0), 4.0, style.accent);
+        let head = TextStyle { size: 26.0, weight: 300, color: style.ink };
+        let line = fonts.fit(self.t(Key::Locked), head, w - 40.0);
+        fonts.draw_centered(list, &line, cx, cy + 52.0, head);
+        let hint = TextStyle { size: 15.0, weight: 400, color: style.ink.alpha(style.dim) };
+        for (n, line) in fonts.wrap(self.t(Key::UnlockHint), hint, w - 80.0, 2).iter().enumerate() {
+            fonts.draw_centered(list, line, cx, cy + 82.0 + n as f32 * 20.0, hint);
         }
     }
 
@@ -165,6 +300,34 @@ impl App {
                 let color = if level < 0.15 { Color::rgb(0xff5a4e) } else { style.ink };
                 list.fill(Rect::new(x + 2.5, y + 2.5, charge, 6.0), 1.0, color);
             }
+            // A bolt across it while power comes in by cable.
+            if self.charging {
+                bolt(list, x + 10.0, y + 5.5, style.ground_top, style.accent);
+            }
+        }
+        // CR300's marks, before the battery: a moon while the sleep timer
+        // runs, a bell while an alarm is set, a padlock while locked, and a
+        // warning while the speakers cannot be reached.
+        let mark_y = 13.5;
+        if self.sleep_running() {
+            right -= 14.0;
+            crescent(list, right + 6.0, mark_y, 5.5, ink, style.ground_top);
+            right -= 6.0;
+        }
+        if self.clock_marks().0 {
+            right -= 14.0;
+            bell(list, right + 6.0, mark_y, ink);
+            right -= 6.0;
+        }
+        if self.locked {
+            right -= 14.0;
+            padlock(list, right + 6.0, mark_y, ink);
+            right -= 6.0;
+        }
+        if !self.online && self.have_state {
+            right -= 16.0;
+            warning(list, fonts, right + 7.0, mark_y, Color::rgb(0xffb347));
+            right -= 6.0;
         }
         // Wi-Fi: four bars, as many lit as the signal is strong.
         if self.wifi.connected.is_some() {
@@ -191,10 +354,23 @@ impl App {
             let a = ((i as f32) * 6.0 - 90.0).to_radians();
             let r = if i % 5 == 0 { 2.2 } else { 1.3 };
             let (x, y) = (cx + rx * a.cos(), cy + ry * a.sin());
+            // A dot changes over 400 ms: the one just lit, and at the turn
+            // of the minute the rest going out. The newest glows.
+            let off = style.ink.alpha(0.14);
+            let k = (self.ring_age / 0.4).clamp(0.0, 1.0);
+            let color = if i == second {
+                off.lerp(style.accent, k)
+            } else if second == 0 {
+                style.accent.lerp(off, k)
+            } else if i < second {
+                style.accent
+            } else {
+                off
+            };
             if i == second {
-                list.disc(x, y, r + 3.0, style.accent.alpha(0.25));
+                list.disc(x, y, r + 3.0, style.accent.alpha(0.3 * k));
             }
-            list.disc(x, y, r, if i <= second { style.accent } else { style.ink.alpha(0.14) });
+            list.disc(x, y, r, color);
         }
         let big = TextStyle { size: 96.0, weight: 140, color: style.ink };
         let small = TextStyle { size: 19.0, weight: 300, color: style.ink.alpha(style.dim) };
@@ -207,175 +383,95 @@ impl App {
             fonts.draw(list, &half, after, baseline, small);
         }
         let line = TextStyle { size: 15.0, weight: 350, color: style.ink.alpha(style.dim) };
-        // A bell when an alarm is set, "Zz" while one is put off, before
-        // the day.
-        let zz = TextStyle { size: 13.0, weight: 600, color: style.accent };
-        let mut lead = 0.0;
-        if armed {
-            lead += 16.0;
-        }
-        if snoozed {
-            lead += fonts.width("Zz", zz) + 6.0;
-        }
+        // CR300's bell when an alarm is set, its moon while one is put off,
+        // before the day, in the accent.
+        let marks: Vec<usize> = [("Alarm", armed), ("Moon", snoozed)]
+            .into_iter()
+            .filter(|(_, on)| *on)
+            .filter_map(|(name, _)| crate::row_glyph::find(name, crate::row_glyph::LIST))
+            .collect();
+        // The glyph is 22 of its picture's 40; drawn 15 across.
+        let (mark, gap): (f32, f32) = (15.0, 8.0);
+        let side = (mark * 40.0 / 22.0).round();
         let date_w = fonts.width(&date, line);
-        let mut x = cx - (lead + date_w) / 2.0;
+        let mut x = cx - (marks.len() as f32 * (mark + gap) + date_w) / 2.0;
         let date_base = baseline + 34.0;
-        if armed {
-            list.fill(Rect::new(x + 1.0, date_base - 12.0, 10.0, 10.0), 5.0, style.accent);
-            list.fill(Rect::new(x - 1.0, date_base - 5.0, 14.0, 3.0), 1.5, style.accent);
-            list.disc(x + 6.0, date_base - 0.5, 1.8, style.accent);
-            x += 16.0;
-        }
-        if snoozed {
-            x += fonts.draw(list, "Zz", x, date_base, zz) + 6.0;
+        for index in marks {
+            let mid = date_base - line.size * 0.35;
+            list.image(Rect::new((x + mark / 2.0 - side / 2.0).round(), (mid - side / 2.0).round(), side, side), crate::row_glyph::id(index, true), 1.0);
+            x += mark + gap;
         }
         fonts.draw(list, &date, x, date_base, line);
-        if self.controlled().is_some_and(|z| z.transport.alarm_running) {
-            let label = self.t(Key::Snooze);
-            let chip = TextStyle { size: 15.0, weight: 500, color: style.ink };
-            let w = fonts.width(label, chip) + 40.0;
-            list.fill(Rect::new(cx - w / 2.0, baseline + 50.0, w, 32.0), 16.0, style.accent.alpha(0.3));
-            fonts.draw_centered(list, label, cx, baseline + 71.0, chip);
+        // While an alarm sounds: Snooze under the day, and CR300's Stop
+        // chip centered at the foot. A chip has the ground's face and a
+        // faint ink border; the one the wheel is on is ringed in the accent.
+        let (snooze, stop) = self.clock_chips();
+        let chip = |list: &mut DrawList, fonts: &mut Fonts, label: &str, top: f32, h: f32, size: f32, on: bool| {
+            let text = TextStyle { size, weight: 500, color: style.ink };
+            let w = fonts.width(label, text) + h * 0.9;
+            let rect = Rect::new((cx - w / 2.0).round(), top.round(), w.round(), h);
+            list.fill(rect, h / 2.0, style.ground_top);
+            if on {
+                list.stroke(rect, h / 2.0, 1.6, style.accent);
+            } else {
+                list.stroke(rect, h / 2.0, 1.0, style.ink.alpha(0.3));
+            }
+            fonts.draw_centered(list, label, cx, top + h / 2.0 + size * 0.36, text);
+        };
+        if snooze {
+            chip(list, fonts, self.t(Key::Snooze), baseline + 48.0, 34.0, 15.0, self.clock_chip == 0 || !stop);
+        }
+        if stop {
+            chip(list, fonts, self.t(Key::StopAlarm), screen_h() - 14.0 - 28.0, 28.0, 13.5, self.clock_chip == 1 || !snooze);
         }
     }
 
-    fn draw_now(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
-        let Some(zone) = self.controlled() else { return };
-        let t = &zone.transport;
-        let (left, top) = NOW_COVER_AT;
-
-        // The cover, or its empty place.
-        let cover = Rect::new(left, top, COVER, COVER);
-        match self.cover() {
-            Some((id, true)) => {
-                // Keep the picture's shape inside the square.
-                let (iw, ih) = self.images.get(id).map_or((1.0, 1.0), |i| (i.w as f32, i.h as f32));
-                let scale = (COVER / iw).min(COVER / ih);
-                let (w, h) = ((iw * scale).round(), (ih * scale).round());
-                list.image(Rect::new(left + ((COVER - w) / 2.0).round(), top + ((COVER - h) / 2.0).round(), w, h), id, 1.0);
+    /// When the page has turned since the last frame, the last frame's
+    /// page is laid over the new one and fades from it (CR300's copy of
+    /// the screen): over 140 ms going in, 80 ms coming back.
+    fn turn_page(&self, list: &mut DrawList) {
+        let key = match self.top() {
+            Screen::List(l) => format!("{:?}|{}", l.kind, l.title),
+            Screen::Now => "now".to_owned(),
+            Screen::Clock => "clock".to_owned(),
+            Screen::Game => "game".to_owned(),
+            Screen::Slider(s) => format!("slider|{}", s.title),
+            Screen::Picker(p) => format!("picker|{}", p.title),
+            Screen::Entry(e) => format!("entry|{}", e.title),
+        };
+        let depth = self.stack.len();
+        let mut last = self.last_frame.borrow_mut();
+        if last.0 != key || last.1 != depth {
+            let was = std::mem::take(&mut last.2);
+            let game = matches!(self.top(), Screen::Game) || last.0 == "game";
+            // Between Now Playing and its menu, Now Playing moves instead.
+            if !was.is_empty() && !last.0.is_empty() && !game && self.stage_move.is_none() {
+                let time = if depth < last.1 { crate::app::PAGE_CLOSE } else { crate::app::PAGE_OPEN };
+                *self.ghost.borrow_mut() = Some((was, time, time));
+                self.ghost_wait.set(crate::app::GHOST_WAIT);
             }
-            _ => {
-                let c = COVER / 2.0;
-                list.fill(cover, 8.0, style.ink.alpha(0.07));
-                list.stroke(Rect::new(left + c - 28.0, top + c - 28.0, 56.0, 56.0), 28.0, 2.0, style.ink.alpha(0.2));
-                list.fill(Rect::new(left + c - 5.0, top + c - 5.0, 10.0, 10.0), 5.0, style.ink.alpha(0.2));
-            }
+            last.0 = key;
+            last.1 = depth;
         }
-
-        // Beside it: title, artist, album, what the audio is, and where it
-        // comes from.
-        let x = left + COVER + 18.0;
-        let max = screen_w() - x - 14.0;
-        let title = TextStyle { size: 21.0, weight: 540, color: style.ink };
-        let artist = TextStyle { size: 15.0, weight: 400, color: style.ink.alpha(0.86) };
-        let album = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.6) };
-        let small = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(style.dim) };
-        let foot = top + COVER - 3.0;
-        let heading = if t.title.is_empty() { self.summary(t) } else { t.title.clone() };
-        let mut baseline = top + 20.0;
-        for line in fonts.wrap(&heading, title, max, 3) {
-            fonts.draw(list, &line, x, baseline, title);
-            baseline += 26.0;
-        }
-        baseline += 2.0;
-        let second = if !t.artist.is_empty() { t.artist.clone() } else { t.stream_content.clone() };
-        for line in fonts.wrap(&second, artist, max, 2) {
-            fonts.draw(list, &line, x, baseline, artist);
-            baseline += 20.0;
-        }
-        let third = if !t.album.is_empty() { t.album.as_str() } else { t.container_title.as_str() };
-        if !third.is_empty() {
-            for line in fonts.wrap(third, album, max, 2) {
-                fonts.draw(list, &line, x, baseline, album);
-                baseline += 17.0;
-            }
-        }
-        // The audio's tags, while a track plays or is paused.
-        let paused = t.state == "PAUSED_PLAYBACK";
-        if t.is_playing || paused {
-            if let Some(format) = crate::audio_format::of(t) {
-                baseline = self.draw_format(list, fonts, style, &format, x, baseline - 6.0, max) + 22.0;
-            }
-        }
-        // Where the music comes from: the service, or the station.
-        let from = if !t.service_name.is_empty() && t.service_name != third { t.service_name.as_str() } else { "" };
-        if !from.is_empty() && baseline < foot - 20.0 {
-            let line = fonts.fit(from, small, max);
-            fonts.draw(list, &line, x, baseline, small);
-        }
-
-        // At the foot of the cover: where in the queue, and the play modes.
-        let mut modes: Vec<String> = Vec::new();
-        if t.shuffle() {
-            modes.push(self.t(Key::Shuffle).to_owned());
-        }
-        match t.repeat() {
-            1 => modes.push(self.t(Key::Repeat).to_owned()),
-            2 => modes.push(format!("{} 1", self.t(Key::Repeat))),
-            _ => {}
-        }
-        if t.crossfade {
-            modes.push(self.t(Key::Crossfade).to_owned());
-        }
-        let mut place_w = 0.0;
-        if t.on_queue() && t.queue_length > 0 {
-            let place = format!("{} / {}", t.track_number, t.queue_length);
-            place_w = fonts.draw(list, &place, x, foot, small) + 12.0;
-        }
-        if !modes.is_empty() {
-            let accent = TextStyle { color: style.accent, ..small };
-            let joined = modes.join(" \u{b7} ");
-            let text = fonts.fit(&joined, accent, max - place_w);
-            fonts.draw(list, &text, x + place_w, foot, accent);
-        }
-
-        // Progress, across the screen under the cover.
-        let bar_y = top + COVER + 18.0;
-        let duration = parse_time(&t.track_duration).filter(|d| *d > 0.0);
-        let track = Rect::new(left, bar_y, screen_w() - left * 2.0, 4.0);
-        let times = TextStyle { size: 13.0, ..small };
-        match duration {
-            Some(duration) => {
-                let position = self.position.clamp(0.0, duration);
-                list.fill(track, 2.0, style.ink.alpha(0.16));
-                let done = (track.w * position / duration).round();
-                if done >= 1.0 {
-                    list.fill(Rect::new(track.x, track.y, done, 4.0), 2.0, style.accent);
-                }
-                fonts.draw(list, &format_time(position), left, bar_y + 21.0, times);
-                fonts.draw_right(list, &format!("-{}", format_time(duration - position)), screen_w() - left, bar_y + 21.0, times);
-            }
-            None => {
-                list.fill(track, 2.0, style.ink.alpha(0.1));
-                let label = match t.source.as_str() {
-                    "tv" => t.tv_signal_text.clone(),
-                    _ => String::new(),
-                };
-                fonts.draw(list, &label, left, bar_y + 21.0, times);
-            }
-        }
-
-        // Playing or paused, then the room's volume.
-        let row = screen_h() - 22.0;
-        let (mx, my) = (left, row - 7.0);
-        if t.is_playing {
-            for (n, share) in crate::drum::playing_bars(self.beat).iter().enumerate() {
-                let bar = (14.0 * share).round();
-                list.fill(Rect::new(mx + n as f32 * 5.0, my + 14.0 - bar, 3.0, bar), 1.0, style.accent);
-            }
-        } else {
-            list.fill(Rect::new(mx + 1.0, my, 4.0, 14.0), 1.0, style.ink.alpha(style.dim));
-            list.fill(Rect::new(mx + 9.0, my, 4.0, 14.0), 1.0, style.ink.alpha(style.dim));
-        }
-        if self.volume_shown <= 0.0 && self.toast_left <= 0.0 {
-            self.draw_volume(list, fonts, style, row, false);
+        // Kept as drawn, ground and all, without a page fading over it and
+        // without the status line, which is drawn over both.
+        last.2.clear();
+        last.2.extend_from_slice(&list.cmds);
+        drop(last);
+        if let Some((cmds, left, time)) = self.ghost.borrow().as_ref() {
+            let k = 1.0 - crate::ease::ease(1.0 - left / time);
+            // The old frame has its own ground and backdrop, so it covers
+            // the new one until it fades.
+            let from = list.cmds.len();
+            list.cmds.extend_from_slice(cmds);
+            list.shift_fade(from, list.cmds.len(), 0.0, k);
         }
     }
 
     /// The audio's tags in a row from (x, top), wrapping within `max`: the
     /// encoding filled, then the bitrate and sample format outlined, as
     /// CR300 has them. Returns the baseline of the last row.
-    fn draw_format(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, format: &crate::audio_format::Format, x: f32, top: f32, max: f32) -> f32 {
+    fn draw_format(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, format: &crate::audio_format::Format, x: f32, top: f32, max: f32, scale: f32) -> f32 {
         let locale = self.locale();
         let number = |v: f32| strings::decimal(v, locale);
         let mut tags: Vec<(String, bool)> = Vec::new();
@@ -391,18 +487,16 @@ impl App {
         } else if format.khz > 0.0 {
             tags.push((strings::fill(self.t(Key::AudioRate), &[("rate", &number(format.khz))]), false));
         }
-        const H: f32 = 18.0;
-        const PAD: f32 = 6.0;
-        const GAP: f32 = 5.0;
-        let text = TextStyle { size: 11.0, weight: 500, color: style.ink.alpha(0.86) };
+        let (h, pad, gap) = ((18.0 * scale).round(), 6.0 * scale, 5.0 * scale);
+        let text = TextStyle { size: 11.0 * scale, weight: 500, color: style.ink.alpha(0.86) };
         let (mut cx, mut cy) = (x, top);
         for (words, codec) in tags {
-            let w = fonts.width(&words, text) + PAD * 2.0;
+            let w = fonts.width(&words, text) + pad * 2.0;
             if cx > x && cx + w > x + max {
                 cx = x;
-                cy += H + GAP;
+                cy += h + gap;
             }
-            let rect = Rect::new(cx.round(), cy.round(), w.round(), H);
+            let rect = Rect::new(cx.round(), cy.round(), w.round(), h);
             let color = if codec {
                 list.fill(rect, 4.0, style.ink.alpha(0.84));
                 style.ground_top
@@ -410,10 +504,10 @@ impl App {
                 list.stroke(rect, 4.0, 1.0, style.ink.alpha(0.34));
                 text.color
             };
-            fonts.draw(list, &words, rect.x + PAD, cy + H / 2.0 + text.size * BASELINE_SHIFT, TextStyle { color, ..text });
-            cx += w + GAP;
+            fonts.draw(list, &words, rect.x + pad, cy + h / 2.0 + text.size * BASELINE_SHIFT, TextStyle { color, ..text });
+            cx += w + gap;
         }
-        cy + H
+        cy + h
     }
 
     /// A speaker's picture at the left of its About page, its model under
@@ -438,6 +532,347 @@ impl App {
         }
     }
 
+    /// The column at a list's left: the page's own panel, or the row on
+    /// the line, its picture large with its name and what is under it in
+    /// full (CR300's preview). A row with no picture leaves it clear.
+    fn draw_side(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, screen: &crate::list::ListScreen) {
+        let (left, width) = (21.0, SIDE_LIST_AT - 21.0 - 12.0);
+        let dim = TextStyle { size: 14.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        match &screen.kind {
+            // The flag of the language on the line, hung from its pole
+            // (CR300's, its cloth turned a little from the screen).
+            Kind::Languages => {
+                let Some(at) = screen.focused().and_then(|e| match &e.action {
+                    crate::list::Action::Locale(i) => Some(*i),
+                    _ => None,
+                }) else {
+                    return;
+                };
+                let Some(id) = crate::flag::id(crate::strings::LOCALES[at]) else { return };
+                let (x, top) = (40.0 * 0.8 + 6.0, 92.0 * 0.8 + 24.0 * 0.8);
+                let pole = (6.0 * 0.8_f32).round();
+                // The pole, lit from the left, and its ball.
+                list.fill(Rect::new(x, top, pole, 190.0 * 0.8), pole / 2.0, Color::rgb(0x9a9ba0));
+                list.fill(Rect::new(x + 1.0, top, pole * 0.4, 190.0 * 0.8), pole / 4.0, Color::rgb(0xe9eaee).alpha(0.8));
+                list.disc(x + pole / 2.0, top - 3.0, 5.0, Color::rgb(0xc9cacf));
+                // The cloth, narrowed by its turn from the screen: CR300's
+                // sways between 32 and 25 degrees and back over 4.6 s.
+                let t = self.flag_time;
+                let sway = 0.5 - 0.5 * (t / 4.6 * std::f32::consts::TAU).cos();
+                let turn = (32.0 - 7.0 * sway).to_radians().cos();
+                let (w, h) = ((crate::flag::W as f32 * turn).round(), crate::flag::H as f32);
+                let cloth = Rect::new(x + pole, top + 8.0 * 0.8, w, h);
+                list.fill(Rect::new(cloth.x + 11.0, cloth.y + 13.0, w, h), 4.0, Color::BLACK.alpha(0.45));
+                list.image(cloth, id, 1.0);
+                // The light across its folds: CR300's bands, dark and light
+                // a fold every 60 of its pixels, running a fold each 2.6 s.
+                let fold = 60.0 * 0.8;
+                let shift = (t / 2.6).fract() * fold;
+                let stops: [(f32, f32, bool); 5] = [(0.0, 0.3, false), (22.0, 0.28, true), (38.0, 0.08, false), (50.0, 0.18, true), (60.0, 0.3, false)];
+                let shade = |u: f32| -> (f32, bool) {
+                    let u = (u / 0.8).rem_euclid(60.0);
+                    let k = stops.windows(2).position(|p| u >= p[0].0 && u <= p[1].0).unwrap_or(0);
+                    let (a, b) = (stops[k], stops[k + 1]);
+                    let f = (u - a.0) / (b.0 - a.0);
+                    // Signed: light above nought, dark below.
+                    let sa = if a.2 { a.1 } else { -a.1 };
+                    let sb = if b.2 { b.1 } else { -b.1 };
+                    let v = sa + (sb - sa) * f;
+                    (v.abs() * 0.85, v > 0.0)
+                };
+                let step: f32 = 2.0;
+                let mut sx = 0.0;
+                while sx < w {
+                    let (a, light) = shade(sx / turn - shift);
+                    let band = Rect::new(cloth.x + sx, cloth.y, step.min(w - sx), h);
+                    list.fill(band, 0.0, if light { Color::WHITE } else { Color::BLACK }.alpha(a * 0.6));
+                    sx += step;
+                }
+                list.stroke(cloth, 2.0, 1.0, style.ink.alpha(0.14));
+                return;
+            }
+            // A style: its name, its ground, ink and highlight, and a line
+            // for one whose highlight comes from the cover.
+            Kind::StyleGroup(_) => {
+                let Some(index) = screen.focused().and_then(|e| e.chip) else { return };
+                let s = &style::ALL[index % style::ALL.len()];
+                let mut y = 92.0 * 0.8 + 22.0 * 0.8;
+                let name = TextStyle { size: 22.0 * 0.8, weight: 400, color: style.ink };
+                for line in fonts.wrap(s.name, name, width, 2) {
+                    fonts.draw(list, &line, left, y, name);
+                    y += 22.0 * 0.8 * 1.2;
+                }
+                y += 16.0 * 0.8 - 6.0;
+                let d = 30.0 * 0.8;
+                for (n, color) in [s.ground_bottom, s.ink, s.accent].into_iter().enumerate() {
+                    let x = left + n as f32 * (d + 9.0 * 0.8);
+                    list.fill(Rect::new(x - 1.0, y - 1.0, d + 2.0, d + 2.0), d / 2.0 + 1.0, style.ink.alpha(0.3));
+                    list.fill(Rect::new(x, y, d, d), d / 2.0, color);
+                }
+                if s.accent_from_cover {
+                    let mut y = y + d + 16.0 * 0.8 + 10.0;
+                    let note = TextStyle { size: 12.5 * 0.8, ..dim };
+                    for line in fonts.wrap(self.t(Key::StyleCover), note, width, 4) {
+                        fonts.draw(list, &line, left, y, note);
+                        y += 12.5 * 0.8 * 1.32;
+                    }
+                }
+                return;
+            }
+            // What to do, and what the rooms chosen will play.
+            Kind::Grouping => {
+                let mut y = 122.0 * 0.8;
+                for line in fonts.wrap(self.t(Key::ChooseRooms), dim, width, 2) {
+                    fonts.draw(list, &line, left, y, dim);
+                    y += 14.5 * 0.8 * 1.36;
+                }
+                y += 6.0;
+                let playing = self.controlled().map(|z| [crate::model::words(&z.transport.title), crate::model::words(&z.transport.artist)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")).filter(|s| !s.is_empty());
+                let track = TextStyle { color: style.accent, ..dim };
+                for line in fonts.wrap(&playing.unwrap_or_else(|| self.t(Key::NoMusic).to_owned()), track, width, 3) {
+                    fonts.draw(list, &line, left, y, track);
+                    y += 14.5 * 0.8 * 1.36;
+                }
+                return;
+            }
+            // A mark for this app and one for the speakers, each ticked
+            // when it is up to date, and what that comes to.
+            Kind::Updates => {
+                let lines = self.updates_lines();
+                let all_ok = lines.iter().all(|(_, ok)| *ok);
+                let mut y = 122.0 * 0.8;
+                let line = TextStyle { size: 16.0 * 0.8, weight: 400, color: style.ink };
+                for (label, ok) in lines.iter().map(|(l, ok)| (l.as_str(), *ok)) {
+                    let box_ = 18.0 * 0.8;
+                    let mid = y - line.size * 0.35;
+                    if ok {
+                        let r = Rect::new(left, mid - box_ / 2.0, box_, box_);
+                        list.stroke(r, 4.0, 1.2, style.ink.alpha(0.45));
+                        let green = Color::rgb(0x2f9e4f);
+                        // A tick: its short arm, then its long one.
+                        for i in 0..5 {
+                            let f = i as f32;
+                            list.disc(r.x + 3.5 + f * 0.8, r.y + 7.0 + f * 0.8, 1.2, green);
+                        }
+                        for i in 0..8 {
+                            let f = i as f32;
+                            list.disc(r.x + 7.5 + f * 0.8, r.y + 10.2 - f * 1.0, 1.2, green);
+                        }
+                    } else {
+                        let amber = Color::rgb(0xe0a01c);
+                        list.disc(left + box_ / 2.0, mid, box_ / 2.0, amber);
+                        let mark = TextStyle { size: 12.0, weight: 700, color: style.ground_top };
+                        fonts.draw_centered(list, "!", left + box_ / 2.0, mid + 12.0 * BASELINE_SHIFT, mark);
+                    }
+                    let label = fonts.fit(label, line, width - box_ - 10.0).into_owned();
+                    fonts.draw(list, &label, left + box_ + 10.0, y, line);
+                    y += 10.0 * 0.8 + line.size * 1.2;
+                }
+                y += 16.0 * 0.8 - 4.0;
+                let sum = TextStyle { color: style.ink, ..dim };
+                for line in fonts.wrap(self.t(if all_ok { Key::SystemUpToDate } else { Key::UpdatesDue }), sum, width, 3) {
+                    fonts.draw(list, &line, left, y, sum);
+                    y += 14.5 * 0.8 * 1.36;
+                }
+                // What there is to say, its first line in the accent, as far
+                // as the screen goes.
+                let news = self.updates_news().join("\n\n");
+                if !news.is_empty() {
+                    y += 14.0 * 0.8;
+                    let mut first = true;
+                    for para in news.split('\n') {
+                        if para.is_empty() {
+                            y += 6.0;
+                            continue;
+                        }
+                        let text = if first { TextStyle { color: style.accent, ..dim } } else { dim };
+                        first = false;
+                        for line in fonts.wrap(para, text, width, 4) {
+                            if y > screen_h() - 6.0 {
+                                return;
+                            }
+                            fonts.draw(list, &line, left, y, text);
+                            y += 14.5 * 0.8 * 1.36;
+                        }
+                    }
+                }
+                return;
+            }
+            // The cover, and the lines that say what it is.
+            Kind::Info | Kind::Lyrics => {
+                let side = 112.0 * 0.8;
+                let top = 128.0 * 0.8 - 26.0;
+                let art = if screen.kind == Kind::Info { self.info_art() } else { self.cover().filter(|c| c.1).map(|c| c.0) };
+                match art {
+                    Some(id) => list.image(Rect::new(left, top, side, side), id, 1.0),
+                    None => list.fill(Rect::new(left, top, side, side), 8.0 * 0.8, style.ink.alpha(0.07)),
+                }
+                let mut y = top + side + 10.0 + 13.5 * 0.8;
+                let lines: Vec<(String, String)> = if screen.kind == Kind::Info {
+                    self.info_leaders()
+                } else {
+                    let t = self.controlled().map(|z| z.transport.clone()).unwrap_or_default();
+                    let mut l = vec![(self.t(Key::InfoSong).to_owned(), crate::model::words(&t.title).to_owned()), (self.t(Key::InfoArtist).to_owned(), crate::model::words(&t.artist).to_owned())];
+                    if let Some(next) = self.next_up() {
+                        l.push((self.t(Key::NextUp).to_owned(), next));
+                    }
+                    l
+                };
+                let dt = TextStyle { size: 11.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim * 0.7) };
+                let dd = TextStyle { size: 13.5 * 0.8, weight: 400, color: style.ink };
+                for (name, value) in lines.iter().filter(|(_, v)| !v.is_empty()) {
+                    if y > screen_h() - 8.0 {
+                        break;
+                    }
+                    let name = fonts.fit(name, dt, 62.0 * 0.8).into_owned();
+                    fonts.draw(list, &name, left, y, dt);
+                    let value = fonts.fit(value, dd, width - 62.0 * 0.8 - 8.0).into_owned();
+                    fonts.draw(list, &value, left + 62.0 * 0.8 + 8.0, y, dd);
+                    y += 13.5 * 0.8 * 1.25 + 4.0;
+                }
+                return;
+            }
+            _ => {}
+        }
+        let Some(focused) = screen.focused().filter(|e| !e.head && !e.hole) else { return };
+        // A row with no picture of its own on a page about one thing (an
+        // album's songs, an item's menu): that thing's picture and name.
+        let about;
+        let entry = match screen.subject.as_deref().filter(|_| focused.art.is_empty() && focused.picture.is_none()) {
+            Some(item) => {
+                about = crate::list::Entry { art: item.art.clone(), detail: item.artist.clone(), ..crate::list::Entry::new(item.title.clone(), crate::list::Action::Cancel) };
+                &about
+            }
+            None => focused,
+        };
+        let side = 124.0 * 0.8;
+        let top = 152.0 * 0.8 - 20.0;
+        // The picture: its own, large, or the row's small one while that
+        // comes; a drawn mark (a room's, a service's) at its own size.
+        let big = (!entry.art.is_empty()).then(|| App::art_id(&art_path(&entry.art, PREVIEW_ART))).filter(|id| self.images.contains(*id));
+        let small = (!entry.art.is_empty()).then(|| App::art_id(&art_path(&entry.art, THUMB_ART))).filter(|id| self.images.contains(*id));
+        // How far down the picture reaches, from `top`.
+        let mark_top = 16.0 * 0.8;
+        let reach = if let Some(id) = big.or(small) {
+            list.image(Rect::new(left, top, side, side), id, 1.0);
+            Some(side)
+        } else if let Some(index) = entry.glyph.and_then(crate::row_glyph::preview) {
+            // The row's glyph, large and in the accent, with no tile
+            // (CR300's data-mark), 16 below where a picture's top is.
+            let mark = 76.0 * 0.8;
+            list.image(Rect::new(left, top + mark_top, mark, mark), crate::row_glyph::id(index, true), 1.0);
+            Some(mark_top + mark)
+        } else if let Some(id) = entry.picture.filter(|id| self.images.contains(*id)) {
+            let (iw, ih) = self.images.get(id).map_or((side, side), |i| (i.w as f32, i.h as f32));
+            let scale = (76.0 * 0.8 / iw.max(ih)).max(1.0).min(2.0);
+            let h = (ih * scale).round();
+            list.image(Rect::new(left, top + mark_top, (iw * scale).round(), h), id, 1.0);
+            Some(mark_top + h)
+        } else if (screen.thumbs || screen.subject.is_some()) && !entry.bare && entry.glyph.is_none() && !matches!(entry.action, crate::list::Action::LibEdit | crate::list::Action::None) {
+            // No picture yet, or none: the row's stand-in, as its tile.
+            list.fill(Rect::new(left, top, side, side), 9.0 * 0.8, style.ink.alpha(0.07));
+            Some(side)
+        } else {
+            None
+        };
+        let Some(reach) = reach else { return };
+        // The picture's 8 below it and the column's gap of 4, then the
+        // name's first line.
+        let mut y = top + reach + (8.0 + 4.0) * 0.8 + 16.0 * 0.8;
+        let title = TextStyle { size: 16.0 * 0.8, weight: 520, color: style.ink };
+        for line in fonts.wrap(&entry.title, title, width, 2) {
+            fonts.draw(list, &line, left, y, title);
+            y += 16.0 * 0.8 * 1.22;
+        }
+        let sub = TextStyle { size: 13.0 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        y += 2.0;
+        // A scene of several groups says them a group a line.
+        if !entry.parts.is_empty() {
+            for part in &entry.parts {
+                for line in fonts.wrap(part, sub, width, 2) {
+                    fonts.draw(list, &line, left, y, sub);
+                    y += 13.0 * 0.8 * 1.25;
+                }
+                y += 3.0;
+            }
+            return;
+        }
+        for line in fonts.wrap(&entry.detail, sub, width, 2) {
+            fonts.draw(list, &line, left, y, sub);
+            y += 13.0 * 0.8 * 1.25;
+        }
+    }
+
+    /// What a room is made of, at the left of its page as CR300 has it:
+    /// the speaker's picture (a pair's two, left then right), its model
+    /// and color, and what each speaker says of itself under them.
+    fn draw_room_column(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, room: &str) {
+        let sides = self.room_sides(room);
+        let pair = sides.len() > 1;
+        let (left, width) = (16.0, SIDE_LIST_AT - 16.0 - 8.0);
+        let top = STATUS_H + crate::list::HEADING_H + 4.0;
+        let art_h = 96.0;
+        let each = if pair { width / 2.0 } else { width };
+        for (n, (id, _)) in sides.iter().enumerate() {
+            let x = left + n as f32 * each;
+            match self.player_picture(id) {
+                Some(image) => {
+                    let (iw, ih) = self.images.get(image).map_or((1.0, 1.0), |i| (i.w as f32, i.h as f32));
+                    let scale = (each / iw).min(art_h / ih);
+                    let (w, h) = ((iw * scale).round(), (ih * scale).round());
+                    list.image(Rect::new(x.round(), (top + (art_h - h) / 2.0).round(), w, h), image, 1.0);
+                }
+                None => list.fill(Rect::new(x, top + 8.0, each - 8.0, art_h - 16.0), 8.0, style.ink.alpha(0.07)),
+            }
+        }
+        let fact = |id: &str, k: &str| self.player_details.get(id).and_then(|f| f.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let mut y = top + art_h + 14.0;
+        // Its model, and its color but for a pair's, whose halves may differ.
+        let name = TextStyle { size: 13.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        let (first, _) = &sides[0];
+        let color = if pair { String::new() } else { fact(first, "color") };
+        let line = [self.player_model(first), color].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let line = fonts.fit(&line, name, width).into_owned();
+        fonts.draw(list, &line, left, y, name);
+        y += 18.0;
+        // The facts, a name and its value a line, each side told by its L or R.
+        let tag = |name: &str, role: &str| if role.is_empty() { name.to_owned() } else { format!("{name} ({role})") };
+        let mut facts: Vec<(String, String)> = Vec::new();
+        for (id, role) in &sides {
+            let player = self.state.households.iter().flat_map(|h| h.players.iter()).find(|p| p.uuid == *id);
+            let serial = player.map(|p| p.serial.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| fact(id, "serial"));
+            let known = self.player_details.contains_key(id);
+            let color = if known { Some(fact(id, "color")).filter(|c| !c.is_empty()).unwrap_or_else(|| self.t(Key::ColorUnknown).to_owned()) } else { String::new() };
+            let max = self.player_details.get(id).and_then(|f| f.get("max_volume")).and_then(|v| v.as_i64()).map(|v| format!("{v}%")).unwrap_or_default();
+            // The product's generation before its version, as CR300 has it.
+            let version = [fact(id, "generation"), player.map(|p| p.version()).unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+            for (k, value) in [(Key::Serial, serial), (Key::RoomColor, color), (Key::MaxVolume, max), (Key::Version, version)] {
+                if !value.is_empty() {
+                    facts.push((tag(self.t(k), role), value));
+                }
+            }
+        }
+        let dt = TextStyle { size: 12.0 * 0.8, weight: 400, color: style.ink.alpha(style.dim * 0.7) };
+        let dd = TextStyle { size: 12.0 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        let names_w = facts.iter().map(|(n, _)| fonts.width(n, dt)).fold(0.0f32, f32::max).min(width * 0.5);
+        for (n, value) in &facts {
+            if y > screen_h() - 6.0 {
+                break;
+            }
+            let n = fonts.fit(n, dt, names_w).into_owned();
+            fonts.draw(list, &n, left, y, dt);
+            let value = fonts.fit(value, dd, width - names_w - 10.0).into_owned();
+            fonts.draw(list, &value, left + names_w + 10.0, y, dd);
+            y += 12.0 * 0.8 * 1.3 + 2.0;
+        }
+    }
+
+    /// How tall the volume bar's sheet is: taller for a group's, which
+    /// has a line over the bar.
+    fn volume_sheet_h(&self) -> f32 {
+        if self.volume_of_group() { SHEET_H + 18.0 } else { SHEET_H }
+    }
+
     /// The volume bar with its label and number, centered on `cy`.
     fn draw_volume(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, cy: f32, lit: bool) {
         let Some((level, muted)) = self.volume() else { return };
@@ -458,16 +893,197 @@ impl App {
         }
     }
 
-    fn draw_toast(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
-        sheet(list, style);
-        let text = TextStyle { size: 14.0, weight: 400, color: style.ink };
-        let line = fonts.fit(&self.toast, text, screen_w() - 40.0);
-        fonts.draw_centered(list, &line, screen_w() / 2.0, screen_h() - SHEET_H / 2.0 + 14.0 * BASELINE_SHIFT, text);
+    /// The letter a fast spin is on, large at the left with the letters the
+    /// list holds either side of it above and below (CR300's spin letters).
+    fn draw_spin(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, screen: &crate::list::ListScreen, letter: char, age: f32) {
+        let starts = screen.letter_starts();
+        let at = starts.iter().position(|(l, _)| *l == letter).unwrap_or(0);
+        let near = |i: Option<usize>| i.and_then(|i| starts.get(i)).map(|(l, _)| l.to_string()).unwrap_or_default();
+        let (top, w) = (138.0 * 0.8, 330.0 * 0.8);
+        let h = screen_h() - top;
+        // The ground, as it is at this height on the screen.
+        let mix = |a: Color, b: Color, t: f32| Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t };
+        list.gradient(Rect::new(0.0, top, w, h), mix(style.ground_top, style.ground_bottom, top / screen_h()), style.ground_bottom);
+        let cx = w / 2.0;
+        let (big, small) = (124.0 * 0.8, 30.0 * 0.8);
+        let gap = 6.0 * 0.8;
+        let block = big + 2.0 * (small + gap);
+        let y0 = top + (h - block) / 2.0;
+        let faint = TextStyle { size: small, weight: 300, color: style.ink.alpha(style.dim * 0.7) };
+        fonts.draw_centered(list, &near(at.checked_sub(1)), cx, y0 + small * 0.8, faint);
+        let shown = crate::ease::ease((age / 0.09).min(1.0));
+        let now = TextStyle { size: big, weight: 200, color: style.accent.fade(shown) };
+        fonts.draw_centered(list, &letter.to_string(), cx, y0 + small + gap + big * 0.84, now);
+        fonts.draw_centered(list, &near(Some(at + 1)), cx, y0 + block - small * 0.2, faint);
+    }
+
+    /// CR300's ticker, at the top right under the status line: while the
+    /// speakers cannot be reached, a line saying so; under it the one
+    /// message shown, with a line of light that drains as its time runs
+    /// out, and the one it replaced going.
+    fn draw_ticker(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
+        let x = (screen_w() * 330.0 / 800.0).round();
+        let mut y = STATUS_H + 1.0;
+        if !self.online && self.have_state {
+            y = self.ticker_line(list, fonts, style, "", self.t(Key::Reconnecting), x, y, Color::rgb(0xffb347), None, 1.0, 0.0);
+        }
+        if let Some((words, title, left)) = &self.toast_leaving {
+            let p = crate::ease::ease(1.0 - left / crate::app::TOAST_OUT);
+            self.ticker_line(list, fonts, style, title, words, x, y, style.accent, Some(0.0), 1.0 - p, -8.0 * p);
+        }
+        if self.toast_left > 0.0 && !self.toast.is_empty() {
+            let age = crate::app::TOAST_SHOWN - self.toast_left;
+            let p = crate::ease::bezier(age / crate::app::TOAST_IN, 0.2, 0.8, 0.2, 1.0);
+            // A notice's hairline stays whole: it does not run out.
+            let drain = self.toast_timed.then(|| (self.toast_left / crate::app::TOAST_SHOWN).clamp(0.0, 1.0));
+            self.ticker_line(list, fonts, style, &self.toast_title, &self.toast, x, y, style.accent, drain, p, -11.0 * (1.0 - p));
+        }
+    }
+
+    /// One line of the ticker at `y`, faded by `k` and moved by `dy`.
+    /// Returns where the next goes.
+    #[allow(clippy::too_many_arguments)]
+    fn ticker_line(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, title: &str, words: &str, x: f32, y: f32, light: Color, drain: Option<f32>, k: f32, dy: f32) -> f32 {
+        let (pad_l, pad_r, pad_t, pad_b) = (37.0 * 0.8, 24.0 * 0.8, 10.0 * 0.8, 22.0 * 0.8);
+        let w = screen_w() - x;
+        let text = TextStyle { size: 15.0 * 0.8, weight: 400, color: style.ink };
+        let lines = fonts.wrap(words, text, w - pad_l - pad_r, 3);
+        let line_h = text.size * 1.3;
+        // A notice's title, in small capitals of the screen's color.
+        let head = TextStyle { size: 11.0 * 0.8, weight: 600, color: light };
+        let head_h = if title.is_empty() { 0.0 } else { head.size * 1.5 };
+        let h = pad_t + head_h + line_h * lines.len().max(1) as f32 + pad_b;
+        let from = list.cmds.len();
+        let top = y + dy;
+        // The ground, solid most of the way down and fading out at the foot.
+        list.fill(Rect::new(x, top, w, (h * 0.74).round()), 0.0, style.ground_top);
+        list.gradient(Rect::new(x, top + (h * 0.74).round(), w, h - (h * 0.74).round()), style.ground_top, style.ground_top.alpha(0.0));
+        if !title.is_empty() {
+            let caps = title.to_uppercase();
+            let caps = fonts.fit(&caps, head, w - pad_l - pad_r).into_owned();
+            fonts.draw(list, &caps, x + pad_l, top + pad_t + head_h / 2.0 + head.size * BASELINE_SHIFT, head);
+        }
+        let mut base = top + pad_t + head_h + line_h / 2.0 + text.size * BASELINE_SHIFT;
+        for line in &lines {
+            fonts.draw(list, line, x + pad_l, base, text);
+            base += line_h;
+        }
+        let bar_w = w - pad_l - pad_r;
+        let share = drain.unwrap_or(1.0);
+        if share > 0.0 {
+            let bar = Rect::new(x + pad_l, top + h - 12.0 * 0.8 - 2.0, (bar_w * share).max(1.0), 2.0);
+            list.fill(Rect::new(bar.x - 2.0, bar.y - 2.0, bar.w + 4.0, bar.h + 4.0), 3.0, light.alpha(0.18));
+            list.fill(bar, 1.0, light);
+        }
+        list.shift_fade(from, list.cmds.len(), 0.0, k);
+        y + h
+    }
+}
+
+/// Home's rings as the Separate Rings setting leaves them, still, in a
+/// square of `side` from (x, y), as CR300 draws it: every room on one ring,
+/// or the S1 rooms on a ring and the S2 rooms on one outside it, with the
+/// room the wheel is on, one playing, and a group of three, and each ring
+/// saying which system it is.
+pub(crate) fn rings_picture(list: &mut DrawList, fonts: &mut Fonts, style: &Style, x: f32, y: f32, side: f32, split: bool) {
+    // CR300's drawing is 312 across, its middle at 156.
+    let k = side / 312.0;
+    let (cx, cy) = (x + 156.0 * k, y + 156.0 * k);
+    let at = |r: f32, deg: f32| {
+        let a = deg.to_radians();
+        (cx + r * k * a.cos(), cy + r * k * a.sin())
+    };
+    // An arc as a row of round dots, close enough to read as a stroke.
+    let arc = |list: &mut DrawList, r: f32, from: f32, to: f32, width: f32, color: Color| {
+        let steps = (((to - from).to_radians() * r * k) / (width * 0.4).max(0.5)).ceil().max(1.0) as usize;
+        for i in 0..=steps {
+            let (px, py) = at(r, from + (to - from) * i as f32 / steps as f32);
+            list.disc(px, py, width / 2.0, color);
+        }
+    };
+    struct Ring { r: f32, n: usize, start: f32, on: i32, playing: i32, group: i32, tag: &'static str, tag_at: f32 }
+    let rings: Vec<Ring> = if split {
+        vec![Ring { r: 116.0, n: 5, start: 0.0, on: 0, playing: 2, group: 3, tag: "S1", tag_at: 180.0 }, Ring { r: 141.0, n: 4, start: 45.0, on: -1, playing: 1, group: -1, tag: "S2", tag_at: 270.0 }]
+    } else {
+        vec![Ring { r: 128.0, n: 9, start: 0.0, on: 0, playing: 3, group: 5, tag: "S1 + S2", tag_at: 260.0 }]
+    };
+    let (gauge, width) = if split { (96.0, 11.0) } else { (104.0, 13.0) };
+    // The gauge, and the level along it.
+    arc(list, gauge, 130.0, 410.0, 3.0 * k, style.ink.alpha(0.09));
+    arc(list, gauge, 130.0, 130.0 + 280.0 * 0.38, 3.0 * k, style.accent);
+    for ring in &rings {
+        let r = ring.r * k;
+        list.stroke(Rect::new(cx - r - 0.75, cy - r - 0.75, 2.0 * r + 1.5, 2.0 * r + 1.5), r + 0.75, (1.5 * k).max(1.0), style.ink.alpha(0.13));
+        for i in 0..ring.n as i32 {
+            let mid = ring.start + i as f32 * 360.0 / ring.n as f32;
+            let on = i == ring.on;
+            let color = if i == ring.playing { style.accent } else if on { style.ink } else { crate::ring::NODE };
+            let w = (if on { width + 6.0 } else { width }) * k;
+            if i == ring.group {
+                let span = 14.0 * (128.0 / ring.r);
+                arc(list, ring.r, mid - span / 2.0, mid + span / 2.0, w, color);
+                for b in [-1.0, 0.0, 1.0] {
+                    let (px, py) = at(ring.r, mid + b * span / 2.0);
+                    list.disc(px, py, 2.2 * k, style.ground_top.alpha(0.75));
+                }
+            } else {
+                let (px, py) = at(ring.r, mid);
+                list.disc(px, py, w / 2.0, color);
+            }
+        }
+    }
+    // Which system each ring is, on the ring, between two rooms.
+    let text = TextStyle { size: (15.0 * k).max(8.0), weight: 600, color: style.ground_top };
+    for ring in &rings {
+        let (px, py) = at(ring.r, ring.tag_at);
+        let w = fonts.width(ring.tag, text) + 14.0 * k;
+        let h = 22.0 * k;
+        list.fill(Rect::new(px - w / 2.0, py - h / 2.0, w, h), h / 2.0, style.ink);
+        fonts.draw_centered(list, ring.tag, px, py + text.size * BASELINE_SHIFT, text);
+    }
+}
+
+/// A moon: a disc with the ground's own over part of it.
+pub(crate) fn crescent(list: &mut DrawList, cx: f32, cy: f32, r: f32, color: Color, ground: Color) {
+    list.disc(cx, cy, r, color);
+    list.disc(cx + r * 0.55, cy - r * 0.4, r * 0.85, ground);
+}
+
+/// A bell: its dome, its rim, and its clapper.
+pub(crate) fn bell(list: &mut DrawList, cx: f32, cy: f32, color: Color) {
+    list.fill(Rect::new(cx - 4.5, cy - 6.0, 9.0, 9.0), 4.5, color);
+    list.fill(Rect::new(cx - 6.0, cy + 1.0, 12.0, 2.5), 1.2, color);
+    list.disc(cx, cy + 5.0, 1.5, color);
+}
+
+/// A padlock: its shackle over its body.
+fn padlock(list: &mut DrawList, cx: f32, cy: f32, color: Color) {
+    list.stroke(Rect::new(cx - 3.5, cy - 7.0, 7.0, 9.0), 3.5, 1.4, color);
+    list.fill(Rect::new(cx - 5.0, cy - 2.0, 10.0, 8.0), 1.5, color);
+}
+
+/// A warning: a triangle with a mark in it.
+fn warning(list: &mut DrawList, fonts: &mut Fonts, cx: f32, cy: f32, color: Color) {
+    for n in 0..12 {
+        let wide = 14.0 * (n as f32 + 1.0) / 12.0;
+        list.fill(Rect::new((cx - wide / 2.0).round(), cy - 6.0 + n as f32, wide.round().max(1.0), 1.0), 0.0, color);
+    }
+    let mark = TextStyle { size: 10.0, weight: 700, color: Color::BLACK };
+    fonts.draw_centered(list, "!", cx, cy + 5.0, mark);
+}
+
+/// A bolt, laid across the battery: two slanted bars.
+fn bolt(list: &mut DrawList, cx: f32, cy: f32, edge: Color, color: Color) {
+    for (dx, dy, w) in [(1.0, -4.0, 3.0), (0.0, -2.0, 3.0), (-1.0, 0.0, 5.0), (1.0, 1.0, 3.0), (0.0, 3.0, 3.0)] {
+        list.fill(Rect::new(cx + dx - w / 2.0 - 0.5, cy + dy - 0.5, w + 1.0, 2.0), 0.0, edge);
+    }
+    for (dx, dy, w) in [(1.0, -4.0, 2.0), (0.0, -2.0, 2.0), (-1.0, 0.0, 4.0), (1.0, 1.0, 2.0), (0.0, 3.0, 2.0)] {
+        list.fill(Rect::new(cx + dx - w / 2.0, cy + dy, w, 1.5), 0.0, color);
     }
 }
 
 /// A band of the ground along the bottom edge for the volume or a message.
-fn sheet(list: &mut DrawList, style: &Style) {
-    list.fill(Rect::new(0.0, screen_h() - SHEET_H, screen_w(), SHEET_H), 0.0, style.ground_bottom.alpha(0.92));
-    list.fill(Rect::new(0.0, screen_h() - SHEET_H, screen_w(), 1.0), 0.0, style.accent.alpha(0.3));
+fn sheet_of(list: &mut DrawList, style: &Style, tall: f32) {
+    list.fill(Rect::new(0.0, screen_h() - tall, screen_w(), tall), 0.0, style.ground_bottom.alpha(0.92));
+    list.fill(Rect::new(0.0, screen_h() - tall, screen_w(), 1.0), 0.0, style.accent.alpha(0.3));
 }

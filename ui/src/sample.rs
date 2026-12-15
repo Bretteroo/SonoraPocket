@@ -108,6 +108,8 @@ pub fn reply(path: &str) -> Result<String, String> {
         FAVORITES
     } else if path.starts_with("/api/alarms") {
         ALARMS
+    } else if path == "/api/cloud/status" {
+        r#"{"signed_in": false, "email": ""}"#
     } else if path.ends_with("/software-update") {
         r#"{"pending": true, "version": "86.2-62030", "display": "16.5", "players": ["Study"], "targets": [{"uuid": "RINCON_SAMPLE05", "name": "Study", "version": "86.2-62030", "display": "16.5"}], "updating": []}"#
     } else if path.starts_with("/api/zones/") && path.ends_with("/settings") {

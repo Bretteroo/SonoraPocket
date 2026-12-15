@@ -76,7 +76,7 @@ impl App {
         form["groups"] = if groups.is_empty() { json!([blank_group(&first)]) } else { json!(groups) };
         self.scene_form = Some(form);
         self.scene_tried = false;
-        let title = self.t(if saved.is_some() { Key::SceneEditTitle } else { Key::SceneAddTitle }).to_owned();
+        let title = self.scene_title();
         self.push(Kind::SceneEdit, title, None);
     }
 
@@ -162,9 +162,7 @@ impl App {
                 let several = groups.len() > 1;
                 for (i, g) in groups.iter().enumerate() {
                     if several {
-                        let mut head = Entry::new(strings::fill(t(Key::SceneGroup), &[("n", &(i + 1).to_string())]), Action::None);
-                        head.dim = true;
-                        rows.push(head);
+                        rows.push(Entry::head(strings::fill(t(Key::SceneGroup), &[("n", &(i + 1).to_string())])));
                     }
                     if households.len() > 1 {
                         let generation = households.iter().find(|h| text(h, "id") == text(g, "household")).map(|h| text(h, "generation")).unwrap_or_default();
@@ -175,7 +173,7 @@ impl App {
                     rows.push(Entry::opens(format!("{} ({})", t(Key::SceneRooms), rooms.len()), Kind::SceneRooms(i)).with(Action::Open(Kind::SceneRooms(i), t(Key::SceneRooms).to_owned())).detail(names));
                     let keep = g.get("keep_levels").and_then(|v| v.as_bool()).unwrap_or(false);
                     if !rooms.is_empty() {
-                        rows.push(Entry::new(t(Key::SceneCapture), change(SceneChange::KeepLevels(i))).value(self.on_off(keep)));
+                        rows.push(Entry::new(t(Key::SceneCapture), change(SceneChange::KeepLevels(i))).value(self.on_off(keep)).lit(keep));
                         if !keep {
                             for r in &rooms {
                                 let volume = r.get("volume").and_then(|v| v.as_i64()).unwrap_or(20);
@@ -216,20 +214,25 @@ impl App {
                             rows.push(Entry::opens(if play_kind == "tv" { t(Key::Tv) } else { t(Key::LineIn) }, Kind::SceneSource(i)).value(name));
                         }
                     }
-                    rows.push(Entry::opens(t(Key::SceneMode), Kind::SceneMode(i)).value(self.scene_mode_label(&text(g, "play_mode"))));
-                    let span = |k: &str| g.get(k).and_then(|v| v.as_i64()).filter(|m| *m > 0).map_or(t(Key::Off).to_owned(), |m| self.scene_span(m));
-                    rows.push(Entry::opens(t(Key::SceneDelay), Kind::SceneDelay(i)).value(span("delay")));
-                    rows.push(Entry::opens(t(Key::SceneSleep), Kind::SceneSleep(i)).value(span("sleep")));
+                    let mode = text(g, "play_mode");
+                    rows.push(Entry::opens(t(Key::SceneMode), Kind::SceneMode(i)).value(self.scene_mode_label(&mode)).lit(!mode.is_empty() && mode != "NORMAL"));
+                    let set = |k: &str| g.get(k).and_then(|v| v.as_i64()).filter(|m| *m > 0);
+                    let span = |k: &str| set(k).map_or(t(Key::Off).to_owned(), |m| self.scene_span(m));
+                    rows.push(Entry::opens(t(Key::SceneDelay), Kind::SceneDelay(i)).value(span("delay")).lit(set("delay").is_some()));
+                    rows.push(Entry::opens(t(Key::SceneSleep), Kind::SceneSleep(i)).value(span("sleep")).lit(set("sleep").is_some()));
                     if several {
                         rows.push(Entry::new(t(Key::SceneRemoveGroup), change(SceneChange::RemoveGroup(i))));
                     }
                 }
+                if several {
+                    rows.push(Entry::head(""));
+                }
                 let all: usize = households.iter().map(|h| h.get("rooms").and_then(|r| r.as_array()).map_or(0, Vec::len)).sum();
                 let used = self.scene_used();
                 if used < all && groups.iter().all(|g| g.get("rooms").and_then(|r| r.as_array()).is_some_and(|r| !r.is_empty())) {
-                    rows.push(Entry::new(t(Key::SceneAddGroup), change(SceneChange::AddGroup)).detail(t(Key::SceneAddGroupHint)));
+                    rows.push(Entry::new(t(Key::SceneAddGroup), change(SceneChange::AddGroup)).detail(t(Key::SceneAddGroupHint)).lead("Plus"));
                 }
-                rows.push(Entry::new(t(Key::ScenePauseOthers), change(SceneChange::PauseOthers)).value(self.on_off(form.get("pause_others").and_then(|v| v.as_bool()).unwrap_or(false))));
+                rows.push(Entry::new(t(Key::ScenePauseOthers), change(SceneChange::PauseOthers)).value(self.on_off(form.get("pause_others").and_then(|v| v.as_bool()).unwrap_or(false))).lit(form.get("pause_others").and_then(|v| v.as_bool()).unwrap_or(false)));
                 if self.scene_tried {
                     rows.push(Entry::new(t(Key::SceneEndTest), Action::SceneEndTry));
                 } else {
@@ -245,7 +248,7 @@ impl App {
                     _ => "",
                 };
                 let chosen = groups.iter().all(|g| text(&g["play"], "kind") != "item" || !text(&g["play"], "uri").is_empty());
-                let mut save = Entry::new(t(Key::Save), Action::SceneSave).detail(unsaveable);
+                let mut save = Entry::new(t(Key::Save), Action::SceneSave).detail(unsaveable).go();
                 save.dim = !(named && used > 0 && chosen);
                 rows.push(save);
                 rows
@@ -270,7 +273,7 @@ impl App {
                         let elsewhere = !ticked && self.scene_group_of(&uuid).is_some();
                         let gone = !offered.iter().any(|o| text(o, "uuid") == uuid);
                         let name = text(&room, "name");
-                        let mut row = Entry::new(if name.is_empty() { uuid.clone() } else { name }, change(SceneChange::ToggleRoom(*g, uuid.clone()))).check(ticked);
+                        let mut row = Entry::new(if name.is_empty() { uuid.clone() } else { name }, change(SceneChange::ToggleRoom(*g, uuid.clone()))).tick(ticked);
                         if elsewhere {
                             row = row.value(strings::fill(t(Key::SceneInGroup), &[("n", &(self.scene_group_of(&uuid).unwrap_or(0) + 1).to_string())]));
                             row.dim = true;
@@ -301,15 +304,15 @@ impl App {
                 let mut rows = vec![
                     slide_row(t(Key::Bass), Slide::SceneLevel(*g, uuid.clone(), "bass"), signed(level("bass"))),
                     slide_row(t(Key::Treble), Slide::SceneLevel(*g, uuid.clone(), "treble"), signed(level("treble"))),
-                    Entry::new(t(Key::Loudness), change(SceneChange::Loudness(*g, uuid.clone()))).value(self.on_off(tone.get("loudness").and_then(|v| v.as_bool()).unwrap_or(true))),
+                    Entry::new(t(Key::Loudness), change(SceneChange::Loudness(*g, uuid.clone()))).value(self.on_off(tone.get("loudness").and_then(|v| v.as_bool()).unwrap_or(true))).lit(tone.get("loudness").and_then(|v| v.as_bool()).unwrap_or(true)),
                 ];
                 let household = groups.get(*g).map(|x| text(x, "household")).unwrap_or_default();
                 let soundbar = self.scene_rooms_of(&household).iter().any(|r| text(r, "uuid") == *uuid && r.get("soundbar").and_then(|v| v.as_bool()).unwrap_or(false));
                 if soundbar {
                     let bar = room.get("soundbar").filter(|v| v.is_object()).cloned().unwrap_or_default();
                     let on = |k: &str| bar.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
-                    rows.push(Entry::new(t(Key::SceneNightMode), change(SceneChange::NightMode(*g, uuid.clone()))).value(self.on_off(on("night_mode"))));
-                    rows.push(Entry::new(t(Key::SceneSpeech), change(SceneChange::Speech(*g, uuid.clone()))).value(self.on_off(on("speech"))));
+                    rows.push(Entry::new(t(Key::SceneNightMode), change(SceneChange::NightMode(*g, uuid.clone()))).value(self.on_off(on("night_mode"))).lit(on("night_mode")));
+                    rows.push(Entry::new(t(Key::SceneSpeech), change(SceneChange::Speech(*g, uuid.clone()))).value(self.on_off(on("speech"))).lit(on("speech")));
                 }
                 rows
             }
@@ -372,7 +375,7 @@ impl App {
         match change {
             SceneChange::Name => {
                 let name = self.scene_form.as_ref().map(|f| text(f, "name")).unwrap_or_default();
-                let mut entry = EntryScreen::new(self.t(Key::SceneName).to_owned(), self.t(Key::SceneName).to_owned(), self.t(Key::Ok), self.t(Key::Delete), 60);
+                let mut entry = EntryScreen::new(self.t(Key::SceneName).to_owned(), self.t(Key::SceneName).to_owned(), self.t(Key::Ok), self.t(Key::Space), 60);
                 entry.text = name;
                 entry.purpose = Purpose::SceneName;
                 self.stack.push(Screen::Entry(entry));
@@ -508,7 +511,35 @@ impl App {
         if let Some(form) = self.scene_form.as_mut() {
             form["name"] = json!(name.chars().take(60).collect::<String>());
         }
+        // The editor is named for the scene, as CR300's is.
+        let title = self.scene_title();
+        for screen in &mut self.stack {
+            if let Screen::List(l) = screen {
+                if l.kind == Kind::SceneEdit {
+                    l.title = title.clone();
+                }
+            }
+        }
         self.refresh(|_| false);
+    }
+
+    /// The editor's name: the scene's, or what it is doing until it has one.
+    fn scene_title(&self) -> String {
+        let Some(form) = &self.scene_form else { return String::new() };
+        let name = text(form, "name");
+        if !name.trim().is_empty() {
+            return name.trim().to_owned();
+        }
+        self.t(if text(form, "id").is_empty() { Key::SceneAddTitle } else { Key::SceneEditTitle }).to_owned()
+    }
+
+    /// At the editor's left, what the scene will do, then (once it has a
+    /// name) what the page is, dim in CR300.
+    pub(crate) fn scene_side(&self) -> String {
+        let Some(form) = &self.scene_form else { return String::new() };
+        let summary = if self.scene_used() > 0 { self.scene_summary(form) } else { String::new() };
+        let doing = if text(form, "name").trim().is_empty() { String::new() } else { self.t(if text(form, "id").is_empty() { Key::SceneAddTitle } else { Key::SceneEditTitle }).to_owned() };
+        [summary, doing].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
     }
 
     /// The slider's value for a room's level in the scene, and its range.

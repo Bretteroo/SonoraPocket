@@ -100,6 +100,12 @@ impl Device for Y2 {
         Some(Box::new(Reborn(foreground::Slot::under(Path::new("/")))))
     }
 
+    /// Y2Linux drives the motor with the kernel's regulator-haptic driver
+    /// on the power chip's VIBR supply.
+    fn haptics(&self) -> Option<&'static str> {
+        Some("regulator-haptic")
+    }
+
     fn splash(&self) -> Option<&'static str> {
         Some("/run/reborn-splash/control.sock")
     }

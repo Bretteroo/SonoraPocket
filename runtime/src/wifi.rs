@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::device::Network;
-use sonora_ui::wifi::{parse_link, parse_saved, parse_scan, parse_signal, parse_status, Wifi};
+use sonora_ui::wifi::{parse_link, parse_saved, parse_scan, parse_signal, parse_status, with_connected, Wifi};
 
 /// The player's view of its network, and the folder for the app's own
 /// sockets, set when watching starts.
@@ -40,6 +40,8 @@ pub enum Command {
     Scan,
     Watch(bool),
     Join { name: String, password: Option<String> },
+    /// Forget a saved network and its password.
+    Forget(String),
     /// The screen is dark: stop looking until told otherwise.
     Rest(bool),
     /// The player woke from sleep: give Wi-Fi time to come back.
@@ -119,6 +121,8 @@ struct Worker {
     resting: bool,
     offline_since: Instant,
     last_scan: Option<Instant>,
+    /// When the networks were last asked for, until they came.
+    asked: Option<Instant>,
 }
 
 impl Worker {
@@ -149,16 +153,26 @@ impl Worker {
         // With nothing saved there is nothing to wait for.
         let nothing_saved = control.is_some() && saved.is_empty();
         state.needed = state.connected.is_none() && (nothing_saved || !switched_on() || self.offline_since.elapsed() >= NEEDED_AFTER);
-        if self.watching {
-            if self.last_scan.is_none_or(|at| at.elapsed() >= SCAN_EVERY) {
+        if self.watching && self.last_scan.is_none_or(|at| at.elapsed() >= SCAN_EVERY) {
+            // A radio busy with a scan of its own answers FAIL-BUSY: ask
+            // again on the next look.
+            if ask("SCAN").is_some() {
                 self.last_scan = Some(Instant::now());
-                let _ = ask("SCAN");
             }
-            let names: Vec<String> = saved.iter().map(|(_, name)| name.clone()).collect();
-            if let Some(results) = ask("SCAN_RESULTS") {
-                state.networks = parse_scan(&results, &names);
+        }
+        // What the radio last heard is read even when nobody is looking, so
+        // the networks are there the moment their page opens.
+        let names: Vec<String> = saved.iter().map(|(_, name)| name.clone()).collect();
+        if let Some(results) = ask("SCAN_RESULTS") {
+            state.networks = with_connected(parse_scan(&results, &names), state.connected.as_deref(), state.signal, &status);
+        }
+        state.scanning = self.watching && state.networks.is_empty();
+        if let Some(asked) = self.asked.take() {
+            if state.networks.len() > 1 {
+                eprintln!("wifi: {} networks {} ms after the page opened", state.networks.len(), asked.elapsed().as_millis());
+            } else {
+                self.asked = Some(asked);
             }
-            state.scanning = state.networks.is_empty();
         }
         self.publish(state);
     }
@@ -180,6 +194,23 @@ impl Worker {
         }
         self.publish(state);
         self.look();
+    }
+
+    /// Remove every saved network of this name, and keep the list so.
+    fn forget(&mut self, name: &str) {
+        let Some(control) = Control::open() else { return };
+        let saved = control.ask("LIST_NETWORKS").map(|t| parse_saved(&t)).unwrap_or_default();
+        for (id, _) in saved.iter().filter(|(_, n)| n == name) {
+            let _ = control.ask(&format!("REMOVE_NETWORK {id}"));
+        }
+        let _ = control.ask("SAVE_CONFIG");
+        // Off the network it was on, the player looks for another it knows.
+        if self.state.connected.as_deref() == Some(name) {
+            let _ = control.ask("REASSOCIATE");
+        }
+        let mut state = self.state.clone();
+        state.failed = None;
+        self.publish(state);
     }
 
     fn try_join(&mut self, name: &str, password: Option<&str>) -> bool {
@@ -267,7 +298,7 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
     let (commands, inbox) = channel();
     let (out, states) = channel();
     thread::spawn(move || {
-        let mut worker = Worker { state: Wifi::default(), out, wake: Box::new(wake), watching: false, resting: false, offline_since: Instant::now(), last_scan: None };
+        let mut worker = Worker { state: Wifi::default(), out, wake: Box::new(wake), watching: false, resting: false, offline_since: Instant::now(), last_scan: None, asked: None };
         loop {
             worker.look();
             let command = if worker.resting {
@@ -282,9 +313,11 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
                     }
                     worker.watching = true;
                     worker.last_scan = None;
+                    worker.asked = Some(Instant::now());
                 }
                 Ok(Command::Watch(watch)) => worker.watching = watch,
                 Ok(Command::Join { name, password }) => worker.join(name, password),
+                Ok(Command::Forget(name)) => worker.forget(&name),
                 Ok(Command::Rest(rest)) => worker.resting = rest,
                 Ok(Command::Woke) => worker.offline_since = Instant::now(),
                 Err(RecvTimeoutError::Timeout) => {}

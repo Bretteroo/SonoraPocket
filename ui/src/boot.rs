@@ -53,6 +53,90 @@ const LAYOUT: (f32, f32) = (480.0, 360.0);
 
 const RING_ID: ImageId = 0x424f_4f54_0000_0000;
 const LETTER_ID: ImageId = 0x424f_4f54_0000_0100;
+/// The same, drawn in full and kept while the screen that finds the
+/// speakers shows them.
+const LOGO_RING_ID: ImageId = 0x424f_4f54_0001_0000;
+const LOGO_LETTER_ID: ImageId = 0x424f_4f54_0001_0100;
+
+/// The rings, the name and the version as they are once the screen has
+/// come on, for the screen shown until the speakers are found: made in
+/// `style`.
+pub fn make_logo(images: &mut Images, style: &Style) {
+    make_letters(images, style, LOGO_LETTER_ID);
+    images.insert(LOGO_RING_ID, Rings::new(style).draw([1.0, 1.0], style));
+}
+
+/// Puts the logo's pictures away.
+pub fn drop_logo(images: &mut Images) {
+    images.remove(LOGO_RING_ID);
+    for i in 0..LETTERS.len() {
+        images.remove(LOGO_LETTER_ID + i as ImageId);
+    }
+}
+
+/// The logo, as `make_logo` made it.
+pub fn draw_logo(list: &mut DrawList, fonts: &mut Fonts, images: &Images, style: &Style) {
+    draw_parts(list, fonts, images, style, (LOGO_RING_ID, LOGO_LETTER_ID), LENGTH * FADE_FROM, 1.0, (1.0, 0.0));
+}
+
+/// The logo, as `make_logo` made it, at `zoom` of its size about the
+/// screen's middle and moved down by `dy`.
+pub fn draw_logo_at(list: &mut DrawList, fonts: &mut Fonts, images: &Images, style: &Style, zoom: f32, dy: f32) {
+    draw_parts(list, fonts, images, style, (LOGO_RING_ID, LOGO_LETTER_ID), LENGTH * FADE_FROM, 1.0, (zoom, dy));
+}
+
+fn make_letters(images: &mut Images, style: &Style, first: ImageId) {
+    let ink = style.ink;
+    for (i, letter) in LETTERS.iter().enumerate() {
+        let mut rgba = Vec::with_capacity(letter.coverage.len() * 4);
+        for &a in letter.coverage {
+            rgba.extend_from_slice(&[byte(ink.r), byte(ink.g), byte(ink.b), a]);
+        }
+        images.insert(first + i as ImageId, Image { w: letter.w, h: letter.h, rgba });
+    }
+}
+
+/// The rings, the name and the version, as far as they have come at
+/// `age`, at `shown` of their full strength.
+fn draw_parts(list: &mut DrawList, fonts: &mut Fonts, images: &Images, style: &Style, (ring_id, letter_id): (ImageId, ImageId), age: f32, shown: f32, (zoom, dy): (f32, f32)) {
+    let (scale, left) = placing();
+    let mid = crate::screen().0 as f32 / 2.0;
+    let place = |x: f32, y: f32| (mid + ((x - left) * scale - mid) * zoom, y * scale * zoom + dy);
+    let scale = scale * zoom;
+    if let Some(rings) = images.get(ring_id) {
+        let (cx, cy) = place(MIDDLE.0, MIDDLE.1);
+        let side = rings.w as f32 * zoom;
+        list.image(Rect::new(cx - side / 2.0, cy - side / 2.0, side, side), ring_id, shown);
+    }
+    // The letters were drawn for the layout's screen; from there to
+    // Sonora's points, and on to this screen.
+    let (layout_scale, layout_left) = (LAYOUT.1 / 450.0, (800.0 - LAYOUT.0 / (LAYOUT.1 / 450.0)) / 2.0);
+    let size = scale / layout_scale;
+    for (i, letter) in LETTERS.iter().enumerate() {
+        let id = letter_id + i as ImageId;
+        let fade = ease(part(age, LETTER_FIRST + i as f32 * LETTER_STEP, LETTER_TIME));
+        if fade <= 0.0 || !images.contains(id) {
+            continue;
+        }
+        let (x, y) = place(letter.x as f32 / layout_scale + layout_left, letter.y as f32 / layout_scale);
+        list.image(Rect::new(x, y, letter.w as f32 * size, letter.h as f32 * size), id, shown * fade);
+    }
+    // The version rises into place as it comes up.
+    let rise = ease(part(age, VERSION_FROM, LETTER_TIME));
+    if rise > 0.0 {
+        let text = TextStyle { size: VERSION_SIZE * scale, weight: 400, color: style.ink.alpha(style.dim * rise * shown) };
+        let version = env!("CARGO_PKG_VERSION");
+        let spacing = VERSION_SPACING * text.size;
+        let widths: Vec<f32> = version.chars().map(|c| fonts.width(&c.to_string(), text)).collect();
+        let total = widths.iter().sum::<f32>() + spacing * (widths.len().saturating_sub(1)) as f32;
+        let (cx, baseline) = place(MIDDLE.0, VERSION_BASELINE + VERSION_RISE * (1.0 - rise));
+        let mut x = cx - total / 2.0;
+        for (c, width) in version.chars().zip(widths) {
+            fonts.draw(list, &c.to_string(), x, baseline, text);
+            x += width + spacing;
+        }
+    }
+}
 
 struct Ring {
     radius: f32,
@@ -242,14 +326,7 @@ pub struct Boot {
 impl Boot {
     /// Coming on, in `style`: the letters are made in its ink.
     pub fn start(images: &mut Images, style: &Style) -> Boot {
-        let ink = style.ink;
-        for (i, letter) in LETTERS.iter().enumerate() {
-            let mut rgba = Vec::with_capacity(letter.coverage.len() * 4);
-            for &a in letter.coverage {
-                rgba.extend_from_slice(&[byte(ink.r), byte(ink.g), byte(ink.b), a]);
-            }
-            images.insert(LETTER_ID + i as ImageId, Image { w: letter.w, h: letter.h, rgba });
-        }
+        make_letters(images, style, LETTER_ID);
         let mut boot = Boot { age: 0.0, rings: Some(Rings::new(style)) };
         boot.draw_rings(images, style);
         boot
@@ -288,43 +365,9 @@ impl Boot {
     pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, images: &Images, style: &Style) {
         let (w, h) = crate::screen();
         let (w, h) = (w as f32, h as f32);
-        let (scale, left) = placing();
-        let place = |x: f32, y: f32| ((x - left) * scale, y * scale);
         let shown = 1.0 - ease(part(self.age, LENGTH * FADE_FROM, LENGTH * (1.0 - FADE_FROM)));
         list.gradient(Rect::new(0.0, 0.0, w, h), style.ground_top.alpha(shown), style.ground_bottom.alpha(shown));
-        if let Some(rings) = images.get(RING_ID) {
-            let (cx, cy) = place(MIDDLE.0, MIDDLE.1);
-            let side = rings.w as f32;
-            list.image(Rect::new(cx - side / 2.0, cy - side / 2.0, side, side), RING_ID, shown);
-        }
-        // The letters were drawn for the layout's screen; from there to
-        // Sonora's points, and on to this screen.
-        let (layout_scale, layout_left) = (LAYOUT.1 / 450.0, (800.0 - LAYOUT.0 / (LAYOUT.1 / 450.0)) / 2.0);
-        let size = scale / layout_scale;
-        for (i, letter) in LETTERS.iter().enumerate() {
-            let id = LETTER_ID + i as ImageId;
-            let fade = ease(part(self.age, LETTER_FIRST + i as f32 * LETTER_STEP, LETTER_TIME));
-            if fade <= 0.0 || !images.contains(id) {
-                continue;
-            }
-            let (x, y) = place(letter.x as f32 / layout_scale + layout_left, letter.y as f32 / layout_scale);
-            list.image(Rect::new(x, y, letter.w as f32 * size, letter.h as f32 * size), id, shown * fade);
-        }
-        // The version rises into place as it comes up.
-        let rise = ease(part(self.age, VERSION_FROM, LETTER_TIME));
-        if rise > 0.0 {
-            let text = TextStyle { size: VERSION_SIZE * scale, weight: 400, color: style.ink.alpha(style.dim * rise * shown) };
-            let version = env!("CARGO_PKG_VERSION");
-            let spacing = VERSION_SPACING * text.size;
-            let widths: Vec<f32> = version.chars().map(|c| fonts.width(&c.to_string(), text)).collect();
-            let total = widths.iter().sum::<f32>() + spacing * (widths.len().saturating_sub(1)) as f32;
-            let (cx, baseline) = place(MIDDLE.0, VERSION_BASELINE + VERSION_RISE * (1.0 - rise));
-            let mut x = cx - total / 2.0;
-            for (c, width) in version.chars().zip(widths) {
-                fonts.draw(list, &c.to_string(), x, baseline, text);
-                x += width + spacing;
-            }
-        }
+        draw_parts(list, fonts, images, style, (RING_ID, LETTER_ID), self.age, shown, (1.0, 0.0));
     }
 }
 

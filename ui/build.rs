@@ -227,7 +227,9 @@ fn main() {
     println!("cargo:rerun-if-changed={}", source.join("PIN").display());
     styles::boot_letters(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::glyphs(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
+    styles::row_glyphs(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::room_icons(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
+    styles::flags(&manifest, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     zones(&source.join("app/frontend/src/lib/timezones.js"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
 
     let mut catalogs: BTreeMap<String, Catalog> = BTreeMap::new();
@@ -288,6 +290,20 @@ fn main() {
     writeln!(code, "pub const LOCALE_NAMES: [&str; {}] = {:?};", names_of.len(), names_of).unwrap();
     writeln!(code, "/// The locales in the order the chooser lists them.").unwrap();
     writeln!(code, "pub const LOCALE_ORDER: [usize; {}] = {:?};", order.len(), order).unwrap();
+    // How each locale says a day (scripts/make-dates.mjs, from Node's Intl
+    // as CR300 has it from the browser's).
+    let dates_file = manifest.join("styles/dates.json");
+    println!("cargo:rerun-if-changed={}", dates_file.display());
+    let dates: serde_json::Value = serde_json::from_str(&fs::read_to_string(&dates_file).unwrap_or_else(|_| panic!("{} is missing: run scripts/fetch-sonora.sh", dates_file.display()))).unwrap();
+    let pattern: Vec<String> = tags.iter().map(|t| dates[t]["pattern"].as_str().unwrap_or("{w}, {m} {d}").to_owned()).collect();
+    let months: Vec<Vec<String>> = tags
+        .iter()
+        .map(|t| (0..12).map(|m| dates[t]["months"][m].as_str().unwrap_or("").to_owned()).collect())
+        .collect();
+    writeln!(code, "/// Each locale's day as words: {{w}} the weekday, {{m}} the month, {{d}} the day.").unwrap();
+    writeln!(code, "pub const DATE_PATTERN: [&str; {}] = {:?};", pattern.len(), pattern).unwrap();
+    writeln!(code, "/// Each locale's months, January first.").unwrap();
+    writeln!(code, "pub const MONTHS: [[&str; 12]; {}] = {:?};", months.len(), months).unwrap();
     writeln!(code, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n#[repr(usize)]\npub enum Key {{").unwrap();
     for name in &names {
         writeln!(code, "    {name},").unwrap();
