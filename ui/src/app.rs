@@ -2498,10 +2498,7 @@ impl App {
                 let (level, muted) = self.volume().unwrap_or((0, false));
                 rows.push(Entry::new(t(Key::Volume), Action::Mixer).value(level.to_string()).lead(if muted || self.controlled().is_some_and(|z| z.group_muted) { "Muted" } else { "Volume" }));
                 // The player has no Mute key: muting is a row.
-                if !local {
-                    let group = members > 1;
-                    rows.push(Entry::new(t(if muted { Key::Unmute } else { Key::Mute }), Action::Mute { uuid: zone.uuid.clone(), group, muted: !muted }).lead(if muted { "Volume" } else { "Muted" }));
-                }
+                rows.push(Entry::new(t(if muted { Key::Unmute } else { Key::Mute }), Action::Mute { uuid: zone.uuid.clone(), group: members > 1, muted: !muted }).lead(if muted { "Volume" } else { "Muted" }));
                 if tr.source == "tv" {
                     // A soundbar's two switches, read from its EQ.
                     let eq = self.extras(&zone.uuid).and_then(|e| e.get("eq")).cloned();
@@ -6587,7 +6584,7 @@ impl App {
         // While the volume shows, OK mutes or unmutes the room, or the whole
         // group, and the bar stays to show it. Every room's volume is still
         // the Volume row of the room's menu.
-        if input == Input::Select && self.volume_shown > 0.0 && !self.doom_running() && !self.is_local() && !matches!(self.top(), Screen::List(l) if l.kind == Kind::Mixer) {
+        if input == Input::Select && self.volume_shown > 0.0 && !self.doom_running() && !matches!(self.top(), Screen::List(l) if l.kind == Kind::Mixer) {
             if let Some(zone) = self.controlled() {
                 let (uuid, group) = (zone.uuid.clone(), zone.group_members.len() > 1);
                 let muted = if group { zone.group_muted } else { zone.muted };
@@ -7436,6 +7433,10 @@ impl App {
             Action::HoldVolume(uuid, group) => {
                 let target = (uuid, group);
                 self.mixer_held = if self.mixer_held.as_ref() == Some(&target) { None } else { Some(target) };
+                self.refresh(|_| false);
+            }
+            Action::Mute { uuid, muted, .. } if uuid == LOCAL_UUID => {
+                self.local_command("mute", &format!("{{\"muted\":{muted}}}"));
                 self.refresh(|_| false);
             }
             Action::Mute { uuid, group, muted } => {

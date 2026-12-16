@@ -646,4 +646,22 @@ mod tests {
         assert!(app.take_requests().is_empty());
         assert_eq!(app.settings().local_volume, 50);
     }
+
+    #[test]
+    fn ok_on_the_volume_bar_mutes_and_unmutes_the_player() {
+        // With speakers known, past the screen that looks for them.
+        let mut app = app();
+        app.skip_boot();
+        app.event(crate::model::Event::Snapshot(Box::new(crate::sample::state())));
+        app.set_room(LOCAL_UUID.to_owned());
+        app.input(Input::VolumeUp);
+        app.take_local_out();
+        app.input(Input::Select);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Gain(0.0)]);
+        assert!(app.take_requests().is_empty(), "nothing goes to the backend");
+        assert!(app.volume().is_some_and(|(_, muted)| muted));
+        app.input(Input::Select);
+        assert!(app.volume().is_some_and(|(_, muted)| !muted));
+        assert!(matches!(app.take_local_out().as_slice(), [LocalOut::Gain(g)] if *g > 0.0));
+    }
 }
