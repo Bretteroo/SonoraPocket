@@ -554,7 +554,8 @@ impl App {
     /// artist, and the service with its small logo before its name. The
     /// names are dim and the values in ink; an empty row is left out, and a
     /// value too long to fit moves along as Now Playing's lines do, cut at
-    /// the edge. Returns where they end.
+    /// the edge. The track that comes next is the last row. Returns where
+    /// they end.
     fn draw_lyrics_rows(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, left: f32, top: f32, width: f32) -> f32 {
         use crate::app::{marquee_at, MARQUEE_GAP, MARQUEE_PREPARE, MARQUEE_SPEED};
         let name = TextStyle { size: 12.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
@@ -567,6 +568,8 @@ impl App {
             (Some(format!("{}:", self.t(Key::InfoSong))), song),
             (Some(format!("{}:", self.t(Key::InfoArtist))), artist),
             (None, self.source_name()),
+            // What comes after it, named and set as the rows above are.
+            (Some(format!("{}:", self.t(Key::NextUp))), self.next_up().unwrap_or_default()),
         ]
         .into_iter()
         .filter(|(_, v)| !v.is_empty())
@@ -817,13 +820,14 @@ impl App {
                 }
                 let mut y = top + side + 10.0 + 13.5 * 0.8;
                 if screen.kind == Kind::Lyrics {
-                    y = self.draw_lyrics_rows(list, fonts, style, left, top + side + 8.0, width) + 6.0 + 13.5 * 0.8;
+                    y = self.draw_lyrics_rows(list, fonts, style, left, top + side + 8.0, width) + 2.0 + 12.5 * 0.8;
                 }
                 let lines: Vec<(String, String)> = if screen.kind == Kind::Info {
                     self.info_leaders()
                 } else {
-                    // The song has rows of its own (`draw_lyrics_rows`).
-                    self.next_up().map(|next| (self.t(Key::NextUp).to_owned(), next)).into_iter().collect()
+                    // The song and what follows it have rows of their own
+                    // (`draw_lyrics_rows`).
+                    Vec::new()
                 };
                 let dt = TextStyle { size: 11.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim * 0.7) };
                 let dd = TextStyle { size: 13.5 * 0.8, weight: 400, color: style.ink };
