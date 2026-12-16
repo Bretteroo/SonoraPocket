@@ -24,7 +24,7 @@ Sonora Pocket is a native Sonos controller for pocket music players. It's a port
 
 It runs on these players:
 
-- Innioasis Y2
+- Innioasis Y2 <a href="https://link.amazon/B04i6WSdO">Buy on Amazon (affiliate link)</a>
 - Literally nothing else.  Yet!
 
 Pull requests that add support for any other players are welcome. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains how to build support for additional devices.
