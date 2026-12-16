@@ -172,13 +172,14 @@ impl EntryScreen {
         self.hover.as_ref().map(|(f, at)| (f.as_slice(), *at))
     }
 
-    /// Whether the key that finishes can be pressed: a search, or a share's
-    /// user name or password, may finish empty; a name may not.
+    /// Whether the key that finishes can be pressed: a share's user name or
+    /// password may finish empty; a name or a search may not (CR300's Done
+    /// is off while its first field is empty).
     pub fn can_finish(&self) -> bool {
         if self.text.chars().count() < self.shortest() {
             return false;
         }
-        matches!(self.purpose, Purpose::Search | Purpose::ShareUser | Purpose::SharePass) || !self.text.trim().is_empty()
+        matches!(self.purpose, Purpose::ShareUser | Purpose::SharePass) || !self.text.trim().is_empty()
     }
 
     /// The fewest characters Done takes: a WPA password has 8 or more.

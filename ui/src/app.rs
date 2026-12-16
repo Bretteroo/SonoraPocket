@@ -7050,6 +7050,14 @@ impl App {
                 self.refresh(|_| false);
             }
             Action::SeekTo(seconds) => {
+                // The line being sung is where the song already is: a
+                // press on it does nothing (CR300).
+                if from == Kind::Lyrics {
+                    let sung = self.timed_lines().and_then(|l| lyrics::line_at(&l, self.position).map(|i| l[i].0));
+                    if sung == Some(seconds) {
+                        return;
+                    }
+                }
                 let s = seconds.max(0.0) as u32;
                 self.zone_post("seek", format!("{{\"position\":\"{}:{:02}:{:02}\"}}", s / 3600, s / 60 % 60, s % 60));
                 self.lyrics_hand = f32::MAX;

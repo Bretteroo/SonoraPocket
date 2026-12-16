@@ -916,6 +916,9 @@ fn lyrics_ask_first_then_follow_the_song_and_a_line_seeks() {
     assert_eq!(app.lyrics_notes(), (None, Some("Lyrics from LRCLIB")));
     assert_eq!(list(&app).focused().unwrap().title, "The line being sung", "the line being sung is on the line");
 
+    // A press on the line being sung does nothing: the song is there.
+    keys(&mut app, &[Input::Select]);
+    assert!(posts(&mut app).is_empty());
     // A hand on the words keeps them there; a press on a line takes the song to it.
     keys(&mut app, &[Input::WheelClockwise]);
     assert_eq!(list(&app).focused().unwrap().title, "Later");
