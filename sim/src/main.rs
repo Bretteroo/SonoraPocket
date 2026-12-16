@@ -67,6 +67,7 @@ struct Host {
     settings_file: Option<PathBuf>,
     /// The made-up Wi-Fi, when the simulator starts without a connection.
     wifi: Option<Wifi>,
+    bluetooth: Option<sonora_ui::bluetooth::Bluetooth>,
 }
 
 impl Host {
@@ -129,6 +130,37 @@ impl Host {
             self.app.set_wifi(wifi.clone());
             any = true;
         }
+        // Made-up Bluetooth: what is asked happens at once.
+        for request in self.app.take_bluetooth_requests() {
+            use sonora_ui::bluetooth::{Device, Request as Bt};
+            let bt = self.bluetooth.get_or_insert_with(Default::default);
+            let at = |bt: &sonora_ui::bluetooth::Bluetooth, a: &str| bt.devices.iter().position(|d| d.address == a);
+            match request {
+                Bt::Power(on) => bt.powered = on,
+                Bt::Scan(_) => {
+                    bt.found = Some(1);
+                    if at(bt, "66:77:88:99:AA:BB").is_none() {
+                        bt.devices.push(Device { address: "66:77:88:99:AA:BB".into(), name: "Desk Speaker".into(), audio: true, ..Default::default() });
+                    }
+                }
+                Bt::Pair(a) | Bt::Connect(a) => {
+                    if let Some(n) = at(bt, &a) {
+                        bt.devices[n].paired = true;
+                        bt.devices[n].connected = true;
+                    }
+                }
+                Bt::Disconnect(a) => {
+                    if let Some(n) = at(bt, &a) {
+                        bt.devices[n].connected = false;
+                    }
+                }
+                Bt::Forget(a) => bt.devices.retain(|d| d.address != a),
+                Bt::Confirm(_) => bt.pairing = None,
+            }
+            let bt = bt.clone();
+            self.app.set_bluetooth(bt);
+            any = true;
+        }
         for action in self.app.take_host_actions() {
             eprintln!("host action: {action:?}");
             if action == sonora_ui::list::HostAction::CheckUpdate {
@@ -184,7 +216,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(id) => sonora_ui::device::by_id(id).ok_or_else(|| format!("no player {id}; known: {}", sonora_ui::device::ALL.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")))?,
         None => sonora_ui::device::ALL[0],
     };
-    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None };
+    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None, bluetooth: None };
     // A snapshot looks at the app itself, not at it coming on (--boot-at
     // brings that back just before the frame is taken).
     if flag("--snapshot") {
@@ -199,6 +231,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let networks = vec![sonora_ui::wifi::Network { name: "Harbor House".into(), bars: 3, security: sonora_ui::wifi::Security::Password, saved: true }];
         host.app.set_wifi(Wifi { connected: Some("Harbor House".into()), signal: 3, link: Some(link), networks, ..Default::default() });
     }
+    // Paired headphones, connected.
+    let bt = sonora_ui::bluetooth::Bluetooth {
+        ready: true,
+        powered: true,
+        devices: vec![sonora_ui::bluetooth::Device { address: "00:11:22:33:44:55".into(), name: "Field Cans".into(), paired: true, connected: true, audio: true, busy: false }],
+        ..Default::default()
+    };
+    host.app.set_bluetooth(bt.clone());
+    host.bluetooth = Some(bt);
     host.app.set_battery(Some(0.8));
     let backend = value("--backend").cloned();
 

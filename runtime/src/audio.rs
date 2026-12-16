@@ -149,6 +149,8 @@ enum Job {
     Sound(Sound, f32),
     /// A stream to mix in, or none.
     Stream(Option<Arc<Stream>>),
+    /// Close the output and open it again: where the sound goes changed.
+    Reopen,
 }
 
 /// Plays sounds on a thread of its own.
@@ -172,6 +174,11 @@ impl Audio {
     /// while there is one.
     pub fn stream(&self, stream: Option<Arc<Stream>>) {
         let _ = self.tx.send(Job::Stream(stream));
+    }
+
+    /// Open the output again, for a stream playing on.
+    pub fn reopen(&self) {
+        let _ = self.tx.send(Job::Reopen);
     }
 }
 
@@ -207,16 +214,24 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
         cache.push((sound, s.clone()));
         s
     };
+    // Opened again at once, for a stream that plays on.
+    let mut again = false;
     // Wait for a first sound before touching anything.
-    while let Ok(job) = rx.recv() {
-        let first = match job {
-            Job::Sound(sound, gain) => Some((sound, gain)),
-            Job::Stream(s) => {
-                stream = s;
-                if stream.is_none() {
-                    continue;
+    loop {
+        let first = if std::mem::take(&mut again) && stream.is_some() {
+            None
+        } else {
+            let Ok(job) = rx.recv() else { return };
+            match job {
+                Job::Sound(sound, gain) => Some((sound, gain)),
+                Job::Stream(s) => {
+                    stream = s;
+                    if stream.is_none() {
+                        continue;
+                    }
+                    None
                 }
-                None
+                Job::Reopen => continue,
             }
         };
         if alsa.is_none() {
@@ -254,6 +269,10 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
                         stream = s;
                         last = Instant::now();
                     }
+                    Ok(Job::Reopen) => {
+                        again = true;
+                        break;
+                    }
                     Ok(Job::Sound(sound, gain)) => {
                         let add = samples(sound, &mut cache);
                         if pending.len() < add.len() {
@@ -274,7 +293,7 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
                     }
                 }
             }
-            if pending.is_empty() && stream.is_none() && last.elapsed() > HOLD {
+            if again || (pending.is_empty() && stream.is_none() && last.elapsed() > HOLD) {
                 break;
             }
             let n = pending.len().min(CHUNK);
@@ -292,7 +311,10 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
             // Blocks until there is room: this paces the loop.
             let wrote = unsafe { (lib.writei)(pcm, frame.as_ptr().cast(), CHUNK as c_ulong) };
             if wrote < 0 && unsafe { (lib.recover)(pcm, wrote as c_int, 1) } < 0 {
+                // Headphones gone, say: the stream goes on where it can.
                 eprintln!("audio: the device stopped");
+                again = true;
+                thread::sleep(Duration::from_millis(200));
                 break;
             }
         }

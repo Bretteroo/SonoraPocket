@@ -17,8 +17,10 @@
 
 use std::ffi::CString;
 use std::process::Command;
+use std::sync::Mutex;
 
 use sonora_runtime::device::{Outlet, SoundCard};
+use sonora_ui::bluetooth::Output;
 
 use crate::radio;
 
@@ -40,16 +42,19 @@ impl Drop for Switched {
     }
 }
 
-/// The address of connected Bluetooth audio, ready to play, if any.
-fn bluetooth() -> Option<String> {
-    let state = radio::ask(serde_json::json!({"op": "state"}))?;
-    let bt = state.pointer("/state/bluetooth")?;
-    if !bt.get("bluealsa")?.as_bool()? {
-        return None;
+/// Whether the Bluetooth device of this address is connected and ready
+/// to play.
+fn bluetooth_ready(address: &str) -> bool {
+    let Some(state) = radio::ask(serde_json::json!({"op": "state"})) else { return false };
+    let Some(bt) = state.pointer("/state/bluetooth") else { return false };
+    if !bt.get("bluealsa").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return false;
     }
-    bt.get("devices")?.as_array()?.iter().find_map(|d| {
-        let yes = |k: &str| d.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
-        (yes("connected") && yes("audio") && !yes("settling")).then(|| d.get("address")?.as_str().map(str::to_owned)).flatten()
+    bt.get("devices").and_then(|d| d.as_array()).is_some_and(|devices| {
+        devices.iter().any(|d| {
+            let yes = |k: &str| d.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+            d.get("address").and_then(|a| a.as_str()) == Some(address) && yes("connected") && yes("audio") && d.get("link").and_then(|l| l.as_str()) == Some("ready")
+        })
     })
 }
 
@@ -59,17 +64,27 @@ fn bluetooth_stream(address: &str, open: bool) -> bool {
         .is_some_and(|reply| reply.pointer("/reply/ok").and_then(|v| v.as_bool()).unwrap_or(false) || reply.get("ok").and_then(|v| v.as_bool()).unwrap_or(false))
 }
 
-pub struct Y2Sound;
+/// The card, and where the owner wants the sound.
+#[derive(Default)]
+pub struct Y2Sound {
+    output: Mutex<Output>,
+}
 
 impl SoundCard for Y2Sound {
+    fn choose(&self, output: &Output) {
+        *self.output.lock().unwrap() = output.clone();
+    }
+
     fn pcm(&self) -> CString {
         CString::new(format!("plughw:CARD={CARD},DEV=0")).expect("a plain name")
     }
 
-    /// The speaker when no plug is in, else the headphones, at its level.
+    /// The speaker when no plug is in (and the owner lets it play), else
+    /// the headphones, at its level.
     fn route(&self) -> Option<Box<dyn Send>> {
+        let speaker = self.output.lock().unwrap().speaker;
         amixer(&["sset", "Master", SPEAKER_DB]);
-        if amixer(&["sset", "Speaker", "on"]) {
+        if speaker && amixer(&["sset", "Speaker", "on"]) {
             return Some(Box::new(Switched("Speaker")));
         }
         amixer(&["sset", "Master", HEADPHONE_DB]);
@@ -80,8 +95,12 @@ impl SoundCard for Y2Sound {
         None
     }
 
+    /// The Bluetooth device chosen, while it is ready and the daemon agrees.
     fn outlet(&self) -> Option<Outlet> {
-        let address = bluetooth().filter(|a| bluetooth_stream(a, true))?;
+        let address = self.output.lock().unwrap().bluetooth.clone()?;
+        if !bluetooth_ready(&address) || !bluetooth_stream(&address, true) {
+            return None;
+        }
         let pcm = CString::new(format!("bluealsa:DEV={address},PROFILE=a2dp")).ok()?;
         // Bluetooth needs more room than the card.
         Some(Outlet { pcm, latency_us: 200_000, close: Box::new(move || {

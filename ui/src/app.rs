@@ -275,6 +275,7 @@ impl SystemUpdate {
 mod doom_page;
 mod home_ring;
 mod local_room;
+mod outputs;
 pub use local_room::{LocalOut, LOCAL_UUID};
 mod scene_edit;
 
@@ -347,6 +348,11 @@ pub struct Settings {
     pub local_volume: u8,
     /// Whether the player's own tracks overlap end to start.
     pub local_crossfade: bool,
+    /// The Bluetooth device the player's sound goes to while it is
+    /// connected, by address; empty for the headphone jack.
+    pub local_output: String,
+    /// The speaker plays while nothing is plugged into the jack.
+    pub local_speaker: bool,
     /// The tick on each button press: "off", "light" or "strong".
     pub haptics: String,
 }
@@ -376,6 +382,8 @@ impl Default for Settings {
             doom_volume: 70,
             local_volume: 40,
             local_crossfade: false,
+            local_output: String::new(),
+            local_speaker: true,
             haptics: "light".to_owned(),
         }
     }
@@ -760,6 +768,9 @@ pub struct App {
     /// Wi-Fi up.
     searching_for: f32,
     wifi_requests: Vec<wifi::Request>,
+    /// What Bluetooth has, once the host has said; none on a player without it.
+    bluetooth: Option<crate::bluetooth::Bluetooth>,
+    bt_requests: Vec<crate::bluetooth::Request>,
     /// The Wi-Fi screen on the stack was put there unasked, at this depth.
     wifi_shown: Option<usize>,
     pub(crate) toast_left: f32,
@@ -1009,6 +1020,8 @@ impl App {
             search_asked: false,
             searching_for: 0.0,
             wifi_requests: Vec::new(),
+            bluetooth: None,
+            bt_requests: Vec::new(),
             wifi_shown: None,
             toast_left: 0.0,
             toast_leaving: None,
@@ -1401,6 +1414,9 @@ impl App {
             Kind::ShareAdded(_) => return self.t(Key::ShareAdded).to_owned(),
             Kind::ScanAsk(_) => return self.t(Key::ScanAsk).to_owned(),
             Kind::ForgetNetworkAsk(name) => return strings::fill(self.t(Key::ForgetAskWords), &[("name", name)]),
+            Kind::Bluetooth => return self.bluetooth_prose(),
+            Kind::BtForgetAsk(address) => return self.bt_forget_prose(address),
+            Kind::BtPairAsk => return self.bt_pair_prose(),
             Kind::ShareRemoveAsk(household, id) => {
                 let share = self.library.get(household).and_then(|l| l.get("shares")).and_then(|v| v.as_array()).and_then(|ss| ss.iter().find(|s| s.get("id").and_then(|x| x.as_str()) == Some(id.as_str()))).cloned().unwrap_or_default();
                 let path = share.get("path").and_then(|v| v.as_str()).filter(|p| !p.is_empty()).or(share.get("title").and_then(|v| v.as_str())).unwrap_or("").to_owned();
@@ -2977,12 +2993,17 @@ impl App {
                 }
                 .say(t(Key::SayTime)),
                 Entry::opens(t(Key::Wifi), Kind::Wifi).value(self.wifi.connected.clone().unwrap_or_default()),
+            ]
+            .into_iter()
+            .chain(self.has_bluetooth().then(|| [Entry::opens(t(Key::BluetoothWords), Kind::Bluetooth).value(self.bluetooth_label()), Entry::opens(t(Key::OutputWords), Kind::Output).value(self.output_label())]).into_iter().flatten())
+            .chain([
                 Entry::opens(t(Key::AboutSystem), Kind::About).say(t(Key::SayAbout)),
                 Entry::opens(t(Key::AboutPocket), Kind::AboutSonora),
                 Entry::new(crate::doom::TITLE, Action::DoomOpen).say(t(Key::SayDoom)),
                 // A developer's switch, named as developers name it.
                 Entry::new("Debug", Action::Debug).value(self.on_off(self.settings.debug)),
-            ],
+            ])
+            .collect(),
             // CR300's Controller Settings, as far as this player has them.
             Kind::Controller => vec![
                 Entry::opens_plain(t(Key::Lock), Kind::LockPage).say(t(Key::LockSay)),
@@ -3133,6 +3154,11 @@ impl App {
                 rows
             }
             Kind::ForgetNetworkAsk(name) => vec![Entry::new(t(Key::ForgetWords), Action::ForgetNetwork(name.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
+            Kind::Bluetooth => self.bluetooth_entries(),
+            Kind::Output => self.output_entries(),
+            Kind::BtDevice(address) => self.bt_device_entries(address),
+            Kind::BtForgetAsk(address) => vec![Entry::new(t(Key::ForgetWords), Action::BtForget(address.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
+            Kind::BtPairAsk => vec![Entry::new(t(Key::BluetoothPair), Action::BtConfirm(true)), Entry::new(t(Key::Cancel), Action::BtConfirm(false))],
             Kind::WifiStatus => {
                 let Some(link) = &self.wifi.link else { return Vec::new() };
                 // Each row is a value with its name under it. The names
@@ -7610,6 +7636,7 @@ impl App {
                 self.pop();
                 self.stack.push(Screen::Entry(entry));
             }
+            action @ (Action::BtPower | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtForget(_) | Action::BtConfirm(_) | Action::OutputJack | Action::OutputBluetooth(_) | Action::OutputSpeaker) => self.bluetooth_act(action),
             Action::ForgetNetwork(name) => {
                 // The network the player is on: off it, nothing here works,
                 // so back to where a new player starts.

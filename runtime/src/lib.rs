@@ -49,6 +49,7 @@
 pub mod device;
 pub mod audio;
 pub mod backend;
+pub mod bluetooth;
 pub mod doom;
 pub mod local;
 pub mod gfx;
@@ -388,6 +389,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut wifi_watching = false;
     let mut wifi_resting = false;
+    // Bluetooth, where the player has it, and where its sound goes.
+    let bluetooth = device.bluetooth().filter(|_| !flag("--demo")).map(|radio| bluetooth::start(radio, wake));
+    let mut bt_often = false;
+    let mut output: Option<sonora_ui::bluetooth::Output> = None;
 
     let (news_in, news) = std::sync::mpsc::channel();
     let (system_news_tx, system_news) = std::sync::mpsc::channel::<SystemUpdate>();
@@ -446,7 +451,8 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     if update_now {
         updater.check();
     }
-    let audio = audio::Audio::start(device.sound());
+    let card = device.sound();
+    let audio = audio::Audio::start(card.clone());
     let mut healthy = false;
     let mut start_log = StartLog::default();
 
@@ -816,6 +822,39 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             } else if player.playing() && now - last_report >= Duration::from_millis(500) {
                 last_report = now;
                 app.local_progress(player.position(), player.length(), true);
+            }
+        }
+        // Bluetooth: what the system has, and what the app asks of it.
+        if let Some((commands, states)) = &bluetooth {
+            for state in states.try_iter() {
+                app.set_bluetooth(state);
+            }
+            for request in app.take_bluetooth_requests() {
+                eprintln!("bluetooth: {}", match &request {
+                    sonora_ui::bluetooth::Request::Power(on) => format!("power {on}"),
+                    sonora_ui::bluetooth::Request::Scan(_) => "search".into(),
+                    sonora_ui::bluetooth::Request::Pair(_) => "pair".into(),
+                    sonora_ui::bluetooth::Request::Connect(_) => "connect".into(),
+                    sonora_ui::bluetooth::Request::Disconnect(_) => "disconnect".into(),
+                    sonora_ui::bluetooth::Request::Forget(_) => "forget".into(),
+                    sonora_ui::bluetooth::Request::Confirm(yes) => format!("confirm {yes}"),
+                });
+                let _ = commands.send(bluetooth::Command::Ask(request));
+            }
+            let often = app.wants_bluetooth() && screen.lit;
+            if often != bt_often {
+                bt_often = often;
+                let _ = commands.send(bluetooth::Command::Often(often));
+            }
+        }
+        // Where the sound goes: a change moves what plays at once.
+        let wanted = app.output();
+        if output.as_ref() != Some(&wanted) {
+            let first = output.is_none();
+            card.choose(&wanted);
+            output = Some(wanted);
+            if !first {
+                audio.reopen();
             }
         }
         // One stream at a time reaches the card: a game in front, else

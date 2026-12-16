@@ -214,6 +214,16 @@ pub enum Kind {
     NetworkMenu(String),
     /// Asks before forgetting a saved network.
     ForgetNetworkAsk(String),
+    /// Bluetooth: on or off, its devices, and a search for more.
+    Bluetooth,
+    /// Where the player's own sound goes.
+    Output,
+    /// A paired Bluetooth device, by address.
+    BtDevice(String),
+    /// Asks before a Bluetooth device is forgotten.
+    BtForgetAsk(String),
+    /// A pairing's code, to accept or not.
+    BtPairAsk,
     /// A service being removed: how it is going.
     ServiceRemoving,
     About,
@@ -492,6 +502,24 @@ pub enum Action {
     NetworkPassword(String),
     /// Forget the saved network of this name.
     ForgetNetwork(String),
+    /// Bluetooth on or off.
+    BtPower,
+    /// Look for new Bluetooth devices.
+    BtScan,
+    /// Pair with the device of this address, found by a search.
+    BtPair(String),
+    BtConnect(String),
+    BtDisconnect(String),
+    /// Remove the pairing with this device.
+    BtForget(String),
+    /// The answer to the pairing question.
+    BtConfirm(bool),
+    /// The player's sound to the headphone jack.
+    OutputJack,
+    /// The player's sound to this Bluetooth device.
+    OutputBluetooth(String),
+    /// The speaker on or off for while nothing is plugged in.
+    OutputSpeaker,
     /// On the volume page: take hold of a room's bar (or the group's,
     /// `true`), or let it go.
     HoldVolume(String, bool),

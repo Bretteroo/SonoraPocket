@@ -15,6 +15,7 @@
 //!                     Sonora Pocket when both volume keys are held three
 //!                     seconds
 
+mod bluetooth;
 mod foreground;
 mod gesture;
 mod panel;
@@ -28,7 +29,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use sonora_runtime::device::{Device, Key, KeyMap, Network, OtherApp, Panel, Platform, SoundCard, System, SystemUpdater};
+use sonora_runtime::device::{BluetoothRadio, Device, Key, KeyMap, Network, OtherApp, Panel, Platform, SoundCard, System, SystemUpdater};
 use sonora_ui::device::Profile;
 
 /// The click wheel, the navigation buttons, the power key and the keypad.
@@ -77,7 +78,11 @@ impl Device for Y2 {
     }
 
     fn sound(&self) -> Arc<dyn SoundCard> {
-        Arc::new(sound::Y2Sound)
+        Arc::new(sound::Y2Sound::default())
+    }
+
+    fn bluetooth(&self) -> Option<Arc<dyn BluetoothRadio>> {
+        Some(Arc::new(bluetooth::Y2Bluetooth::default()))
     }
 
     fn network(&self) -> Option<Arc<dyn Network>> {

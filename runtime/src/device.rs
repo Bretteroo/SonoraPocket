@@ -45,6 +45,11 @@ pub trait Device: Send + Sync + 'static {
     fn sound(&self) -> Arc<dyn SoundCard>;
 
     /// Wi-Fi, where the player has it.
+    /// Bluetooth, on a player that has it.
+    fn bluetooth(&self) -> Option<Arc<dyn BluetoothRadio>> {
+        None
+    }
+
     fn network(&self) -> Option<Arc<dyn Network>> {
         None
     }
@@ -188,11 +193,22 @@ pub trait SoundCard: Send + Sync {
         None
     }
 
+    /// Where the owner wants the sound to go, from the next stream on.
+    fn choose(&self, _output: &sonora_ui::bluetooth::Output) {}
+
     /// Held while a stream is open, so the player does not sleep under a
     /// sound. None when it may not play now (it is going to sleep).
     fn lease(&self) -> Option<Box<dyn Send>> {
         Some(Box::new(()))
     }
+}
+
+/// Bluetooth headphones and speakers, as the system has them.
+pub trait BluetoothRadio: Send + Sync {
+    /// What there is now; none if the system does not answer.
+    fn state(&self) -> Option<sonora_ui::bluetooth::Bluetooth>;
+    /// Ask for a change. The state says how it went.
+    fn ask(&self, request: &sonora_ui::bluetooth::Request);
 }
 
 /// Wi-Fi through wpa_supplicant, and what the system says about it.
