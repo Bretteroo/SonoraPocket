@@ -38,6 +38,14 @@ pub enum Cmd {
     Image { rect: Rect, id: ImageId, alpha: f32 },
     /// One glyph from the text cache, placed by its top left corner.
     Glyph { x: i32, y: i32, key: GlyphKey, color: Color },
+    /// What follows is drawn only inside this rectangle, in whole pixels,
+    /// until the next one; None draws on the whole screen again.
+    Clip { rect: Option<Rect> },
+}
+
+/// A clip's edges as whole pixels: left, top, right, bottom.
+pub fn clip_pixels(r: Rect) -> [f32; 4] {
+    [r.x.round(), r.y.round(), (r.x + r.w).round(), (r.y + r.h).round()]
 }
 
 #[derive(Default)]
@@ -73,6 +81,11 @@ impl DrawList {
                     *x += dx.round() as i32;
                     *color = color.fade(k);
                 }
+                Cmd::Clip { rect } => {
+                    if let Some(rect) = rect {
+                        rect.x += dx;
+                    }
+                }
             }
         }
     }
@@ -86,8 +99,19 @@ impl DrawList {
                 Cmd::Fill { rect, .. } | Cmd::Stroke { rect, .. } | Cmd::Gradient { rect, .. } | Cmd::Image { rect, .. } => rect.y += dy,
                 Cmd::Disc { cy, .. } => *cy += dy,
                 Cmd::Glyph { y, .. } => *y += dy.round() as i32,
+                Cmd::Clip { rect } => {
+                    if let Some(rect) = rect {
+                        rect.y += dy;
+                    }
+                }
             }
         }
+    }
+
+    /// Draw only inside `rect` (whole pixels) from here, or everywhere
+    /// again with None.
+    pub fn clip(&mut self, rect: Option<Rect>) {
+        self.cmds.push(Cmd::Clip { rect });
     }
 
     pub fn clear(&mut self) {

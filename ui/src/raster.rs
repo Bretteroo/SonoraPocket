@@ -14,16 +14,29 @@ pub struct Canvas {
     pub w: u32,
     pub h: u32,
     px: Vec<[f32; 3]>,
+    /// Where drawing may land: left, top, right, bottom, in pixels.
+    clip: (u32, u32, u32, u32),
 }
 
 impl Canvas {
     pub fn new(w: u32, h: u32) -> Canvas {
-        Canvas { w, h, px: vec![[0.0; 3]; (w * h) as usize] }
+        Canvas { w, h, px: vec![[0.0; 3]; (w * h) as usize], clip: (0, 0, w, h) }
     }
 
     pub fn draw(&mut self, list: &DrawList, fonts: &Fonts, images: &Images) {
+        self.clip = (0, 0, self.w, self.h);
         for cmd in &list.cmds {
             match *cmd {
+                Cmd::Clip { rect } => {
+                    self.clip = match rect {
+                        Some(r) => {
+                            let [left, top, right, bottom] = crate::draw::clip_pixels(r);
+                            let (w, h) = (self.w as f32, self.h as f32);
+                            (left.clamp(0.0, w) as u32, top.clamp(0.0, h) as u32, right.clamp(0.0, w) as u32, bottom.clamp(0.0, h) as u32)
+                        }
+                        None => (0, 0, self.w, self.h),
+                    }
+                }
                 Cmd::Fill { rect, radius, color } => self.rounded(rect, radius, None, color),
                 Cmd::Stroke { rect, radius, width, color } => self.rounded(rect, radius, Some(width), color),
                 Cmd::Gradient { rect, top, bottom } => self.gradient(rect, top, bottom),
@@ -62,10 +75,11 @@ impl Canvas {
 
     /// The pixel range a box touches, clipped to the canvas.
     fn span(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<(u32, u32, u32, u32)> {
-        let left = x0.floor().max(0.0);
-        let top = y0.floor().max(0.0);
-        let right = x1.ceil().min(self.w as f32);
-        let bottom = y1.ceil().min(self.h as f32);
+        let (cl, ct, cr, cb) = self.clip;
+        let left = x0.floor().max(cl as f32);
+        let top = y0.floor().max(ct as f32);
+        let right = x1.ceil().min(cr as f32);
+        let bottom = y1.ceil().min(cb as f32);
         if left >= right || top >= bottom {
             return None;
         }
@@ -140,13 +154,14 @@ impl Canvas {
 
     fn glyph(&mut self, x: i32, y: i32, w: u32, h: u32, data: &[u8], color: Color) {
         for gy in 0..h {
+            let (cl, ct, cr, cb) = self.clip;
             let py = y + gy as i32;
-            if py < 0 || py >= self.h as i32 {
+            if py < ct as i32 || py >= cb as i32 {
                 continue;
             }
             for gx in 0..w {
                 let px = x + gx as i32;
-                if px < 0 || px >= self.w as i32 {
+                if px < cl as i32 || px >= cr as i32 {
                     continue;
                 }
                 let coverage = data[(gy * w + gx) as usize];

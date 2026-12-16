@@ -306,16 +306,16 @@ impl Fonts {
         self.draw(list, text, x, baseline, style);
         let mut kept = from;
         for i in from..list.cmds.len() {
-            let Cmd::Glyph { x: gx, y: gy, key, color } = list.cmds[i].clone() else { continue };
-            let w = self.bitmap(key).map_or(0.0, |b| b.w as f32).max(1.0);
+            let Cmd::Glyph { x: gx, y, key, color } = list.cmds[i].clone() else { continue };
+            let w = self.bitmap(key).map_or(1.0, |b| b.w as f32).max(1.0);
             let (g0, g1) = (gx as f32, gx as f32 + w);
             // A pixel of slack for ink that starts a little before its pen.
-            let inside = (g1.min(right + 1.0) - g0.max(left - 1.0)).max(0.0) / w;
+            let inside = ((g1.min(right + 1.0) - g0.max(left - 1.0)) / w).clamp(0.0, 1.0);
             if inside <= 0.0 {
                 continue;
             }
             let k = if inside >= 1.0 { 1.0 } else { inside * inside };
-            list.cmds[kept] = Cmd::Glyph { x: gx, y: gy, key, color: color.fade(k) };
+            list.cmds[kept] = Cmd::Glyph { x: gx, y, key, color: color.fade(k) };
             kept += 1;
         }
         list.cmds.truncate(kept);

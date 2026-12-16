@@ -122,6 +122,9 @@ pub struct Tessellator {
     /// True when the atlas was started over: clear the texture, then apply
     /// the uploads.
     pub reset: bool,
+    /// Where quads may land, as `Cmd::Clip` last set it: left, top, right,
+    /// bottom.
+    clip: Option<[f32; 4]>,
 }
 
 impl Default for Tessellator {
@@ -143,6 +146,7 @@ impl Tessellator {
             batches: Vec::new(),
             uploads: Vec::new(),
             reset: false,
+            clip: None,
         };
         t.start_over();
         t
@@ -193,8 +197,10 @@ impl Tessellator {
     fn try_build(&mut self, list: &DrawList, fonts: &Fonts) -> Result<(), Full> {
         self.vertices.clear();
         self.batches.clear();
+        self.clip = None;
         for cmd in &list.cmds {
             match *cmd {
+                Cmd::Clip { rect } => self.clip = rect.map(crate::draw::clip_pixels),
                 Cmd::Gradient { rect, top, bottom } => {
                     let r = snap(rect);
                     self.quad(Texture::Atlas, r, self.white_uv(), [top, top, bottom, bottom]);
@@ -292,6 +298,31 @@ impl Tessellator {
         if r.w <= 0.0 || r.h <= 0.0 {
             return;
         }
+        // Trimmed to the clip, with its picture and its colors trimmed alike.
+        let (r, uv, colors) = match self.clip {
+            None => (r, uv, colors),
+            Some([left, top, right, bottom]) => {
+                let (x0, y0) = (r.x.max(left), r.y.max(top));
+                let (x1, y1) = ((r.x + r.w).min(right), (r.y + r.h).min(bottom));
+                if x1 <= x0 || y1 <= y0 {
+                    return;
+                }
+                let (fx0, fx1) = ((x0 - r.x) / r.w, (x1 - r.x) / r.w);
+                let (fy0, fy1) = ((y0 - r.y) / r.h, (y1 - r.y) / r.h);
+                let u = |f: f32| uv[0] + (uv[2] - uv[0]) * f;
+                let v = |f: f32| uv[1] + (uv[3] - uv[1]) * f;
+                let at = |fx: f32, fy: f32| {
+                    let top = colors[0].lerp(colors[1], fx);
+                    let bottom = colors[2].lerp(colors[3], fx);
+                    top.lerp(bottom, fy)
+                };
+                (
+                    Rect::new(x0, y0, x1 - x0, y1 - y0),
+                    [u(fx0), v(fy0), u(fx1), v(fy1)],
+                    [at(fx0, fy0), at(fx1, fy0), at(fx0, fy1), at(fx1, fy1)],
+                )
+            }
+        };
         let first = self.vertices.len() as u32;
         let corner = |x: f32, y: f32, u: f32, v: f32, c: Color| Vertex { pos: [x, y], uv: [u, v], color: [c.r, c.g, c.b, c.a] };
         let tl = corner(r.x, r.y, uv[0], uv[1], colors[0]);

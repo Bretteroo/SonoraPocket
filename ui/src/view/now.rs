@@ -11,7 +11,7 @@
 use super::*;
 use crate::model::Transport;
 use crate::image::ImageId;
-use crate::app::{MARQUEE_GAP, MARQUEE_PREPARE, MARQUEE_SPEED};
+use crate::app::{MARQUEE_GAP, MARQUEE_PREPARE, MARQUEE_ROLL_SPEED, MARQUEE_SPEED};
 
 /// The stage: the cover's side and corner, and how far from the screen's
 /// right edge the words stop.
@@ -248,11 +248,16 @@ impl App {
         let (album, album_lh) = if stage { (TextStyle { size: 15.5 * k, weight: 400, color: dim }, 15.5 * k * 1.3) } else { (TextStyle { size: 13.0 * k, weight: 400, color: faint }, 13.0 * k * 1.3) };
         let source_style = TextStyle { size: if stage { 13.0 * k } else { 12.0 * k }, weight: 400, color: if stage { dim } else { faint } };
         let logo_side = (18.0 * k).round();
-        // On the stage the title runs on to a second line, which moves
-        // like the lines under it when it is still too long; in the column
-        // it is one line, which moves.
-        let (title_first, title_rest) = if title_lines > 1 { fonts.first_line(&heading, title, w) } else { (heading.clone(), String::new()) };
-        let titles: Vec<String> = [title_first, title_rest.clone()].into_iter().filter(|l| !l.is_empty()).collect();
+        // On the stage the title has two lines, cut short at rest; one that
+        // needs more rolls up through them in its turn, all its lines, and
+        // comes round to rest again. In the column it is one line, which
+        // moves along like the lines under it.
+        let titles: Vec<String> = if title_lines > 1 { fonts.wrap(&heading, title, w, title_lines) } else { vec![fonts.fit(&heading, title, w).into_owned()] };
+        let titles: Vec<String> = titles.into_iter().filter(|l| !l.is_empty()).collect();
+        let all_titles: Vec<String> = if title_lines > 1 { fonts.wrap(&heading, title, w, 64) } else { Vec::new() };
+        let rolls = all_titles.len() > title_lines;
+        // How far it rolls: all its lines and one empty one after them.
+        let roll = (all_titles.len() + 1) as f32 * title_lh;
         let paused = t.state == "PAUSED_PLAYBACK";
         let open = crate::ease::ease(self.format_open);
         let format = if t.is_playing || paused { crate::audio_format::of(t).filter(|_| open > 0.0) } else { None };
@@ -267,17 +272,20 @@ impl App {
 
         // A line too long for its place takes its turn to move, as
         // CR300's do: the title, the artist and the album. On the stage the
-        // title's second line is the one that moves. New lines, or the page
-        // changing shape, start again from rest.
-        let title_moving: &str = if stage { &title_rest } else { &heading };
-        let marquee_lines: [(&str, TextStyle, bool); 3] = [(title_moving, title, true), (&second, artist, true), (&third, album, true)];
-        let runs: Vec<Option<f32>> = marquee_lines
+        // title rolls up instead, its time given as the distance a line
+        // would go along in it. New lines, or the page changing shape,
+        // start again from rest.
+        let marquee_lines: [(&str, TextStyle, bool); 3] = [(&heading, title, !stage), (&second, artist, true), (&third, album, true)];
+        let mut runs: Vec<Option<f32>> = marquee_lines
             .iter()
             .map(|(text, look, moves)| {
                 let tw = fonts.width(text, *look);
                 (*moves && tw > w).then(|| tw + (MARQUEE_GAP * w).round())
             })
             .collect();
+        if stage && rolls {
+            runs[0] = Some(roll * MARQUEE_SPEED / MARQUEE_ROLL_SPEED);
+        }
         let lines = format!("{stage}\n{heading}\n{second}\n{third}");
         if *self.scroll_lines.borrow() != lines {
             *self.scroll_lines.borrow_mut() = lines;
@@ -367,14 +375,32 @@ impl App {
             y += source_h;
             let at = list.cmds.len();
             let first = y;
-            for (n, line) in titles.iter().enumerate() {
-                if n == 0 {
-                    let line = fonts.fit(line, title, w).into_owned();
-                    fonts.draw(list, &line, x, baseline(y, title_lh, title.size), title);
-                } else {
-                    marquee(list, fonts, 0, line, baseline(y, title_lh, title.size), title);
+            match moving {
+                Some((0, s)) if rolls => {
+                    // Every line, rolled up through the title's two, and the
+                    // first ones coming up again from under them.
+                    let p = ((s - MARQUEE_PREPARE).max(0.0) * MARQUEE_ROLL_SPEED).min(roll);
+                    // Cut at the box's top and bottom, with room for the
+                    // letters' tails and accents inside it.
+                    let pad = (title_lh - title.size).max(0.0) / 2.0;
+                    list.clip(Some(Rect::new(0.0, y - pad, crate::screen().0 as f32, title_lh * title_lines as f32 + pad)));
+                    for (n, line) in all_titles.iter().enumerate() {
+                        let top = y + n as f32 * title_lh - p;
+                        for top in [top, top + roll] {
+                            if top + title_lh > y - pad && top < y + title_lh * title_lines as f32 {
+                                fonts.draw(list, line, x, baseline(top, title_lh, title.size), title);
+                            }
+                        }
+                    }
+                    list.clip(None);
+                    y += title_lh * titles.len() as f32;
                 }
-                y += title_lh;
+                _ => {
+                    for line in &titles {
+                        fonts.draw(list, line, x, baseline(y, title_lh, title.size), title);
+                        y += title_lh;
+                    }
+                }
             }
             group(list, TITLE, at, x, first);
             y += 10.0 * k;

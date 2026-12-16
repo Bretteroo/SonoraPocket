@@ -112,6 +112,9 @@ pub(crate) const MARQUEE_PREPARE: f32 = 0.3;
 pub(crate) const MARQUEE_SPEED: f32 = 40.0;
 /// The copy that follows a line in comes this share of the box behind it.
 pub(crate) const MARQUEE_GAP: f32 = 0.4;
+/// A title that rolls up its lines on Now Playing's stage moves this many
+/// pixels a second.
+pub(crate) const MARQUEE_ROLL_SPEED: f32 = 22.0;
 
 /// Which line is moving `t` seconds after the lines came, and for how long
 /// it has been; `runs` has, a line each, how far the line travels if it is
