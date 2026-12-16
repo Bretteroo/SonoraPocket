@@ -4010,6 +4010,12 @@ impl App {
                 if online && !was && self.have_state {
                     self.refresh(|_| true);
                 }
+                // A backend started before there was a network, reached
+                // once the player is on one: it is asked to look now rather
+                // than at the end of its own wait.
+                if online && !was && self.wifi.connected.is_some() && !self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID) {
+                    self.post("/api/refresh".to_owned(), String::new());
+                }
                 self.dirty = true;
             }
             Event::Snapshot(state) if self.forgotten.is_some() => {

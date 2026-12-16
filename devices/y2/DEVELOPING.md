@@ -38,6 +38,10 @@ export Y2_SSH="ssh -i $HOME/.ssh/y2linux_ed25519 -o BatchMode=yes root@10.42.0.1
 
 The interface is new each time the cable goes in. SSH works only over USB and only while the player is awake; if a command hangs, press a key on the player.
 
+## The runtime
+
+A release's runtime is python-build-standalone's CPython for 32-bit ARM with the packages in `devices/y2/requirements.txt`, and Pillow, which `devices/y2/scripts/build-pillow.sh` cross-builds (no published build of it loads on Y2Linux): zlib and libjpeg-turbo as static libraries, then Pillow with only JPEG and PNG, against the player's Python headers. It needs `cmake` and `make`, and keeps its downloads and build in `~/.cache/sonora-pocket/pillow-build`. The release build then compiles the backend, the packages and the standard library to bytecode with the same CPython for this computer (`HOST_PY_FILE` in `device.env`), so that the player never compiles them: loading the backend takes about 7 seconds with bytecode and 24 without. Change `RUNTIME_ID` whenever any of this changes.
+
 ## The owners' package
 
 ```
@@ -68,7 +72,7 @@ devices/y2/scripts/install.sh --unboot   # Reborn again
 devices/y2/scripts/install.sh --remove   # Reborn again, and delete Sonora Pocket
 ```
 
-`--boot` moves `/usr/bin/reborn` aside to `/usr/bin/reborn.orig`, links Sonora Pocket in its place, and installs `/etc/init.d/S91sonora-keys`, which switches from Reborn to Sonora Pocket when both volume keys are held for three seconds. A Y2Linux system update replaces both; run `--boot` again afterward.
+`--boot` moves `/usr/bin/reborn` aside to `/usr/bin/reborn.orig`, links Sonora Pocket in its place, and installs `/etc/init.d/S91sonora-keys`, which switches from Reborn to Sonora Pocket when both volume keys are held for three seconds. It also installs `/etc/init.d/S45sonora-backend`, which starts Sonora's backend early in the player's start-up (`sonora-pocket --start-backend`), while the radio is readied, for the app to take over when it starts. A Y2Linux system update replaces both; run `--boot` again afterward.
 
 `devices/y2/scripts/dev-run.sh ARGS` builds, copies the program over USB and runs it once with Reborn stopped. For day-to-day work, `devices/y2/scripts/push-wifi.sh` installs a build over Wi-Fi: `--setup` once over USB points the player's updater at this computer, and after that each run builds, signs and serves a new version and nudges the player to take it.
 

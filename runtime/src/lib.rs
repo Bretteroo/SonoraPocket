@@ -23,6 +23,10 @@
 //!   --settings FILE   where settings are kept
 //!   --wifi            open the Wi-Fi screen at the start
 //!   --update-now      look for a newer version at once and install it
+//!   --start-backend   start the installed backend, unless one is running,
+//!                     and exit; the app started later takes it over. Run
+//!                     early in the player's start-up, so that the backend
+//!                     loads while the radio and the rest come up.
 //!   --style ID        start in this style (basic-black, city-lights, ...)
 //!   --seconds S       stop after this long and print frame timings
 //!   --frame-times     with --seconds or --keys: report the spread of each
@@ -209,6 +213,15 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
     let flag = |flag: &str| args.iter().any(|a| a == flag);
+    if flag("--start-backend") {
+        let root = PathBuf::from(value("--root").map_or(device.install_root(), |s| s.as_str()));
+        let port: u16 = value("--port").map(|v| v.parse()).transpose()?.unwrap_or(backend::DEFAULT_PORT);
+        // Its own session: it outlives this process, recorded for the app.
+        if let Some(mut backend) = backend::Backend::find(&root, port) {
+            backend.look();
+        }
+        return Ok(());
+    }
     if flag("--default-settings") {
         // A system's settings reset asks the foreground app for its
         // defaults. This app keeps its settings in its own file.

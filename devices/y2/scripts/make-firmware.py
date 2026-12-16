@@ -20,6 +20,8 @@ Sonora Pocket:
   Y2ROOT (/usr/libexec/reborn-splash), is Sonora Pocket's load screen
   (devices/y2/splash, built by devices/y2/scripts/build-splash.sh), and
   /etc/init.d/S01sonora-version tells it the app's version.
+  /etc/init.d/S45sonora-backend starts Sonora's backend while the radio
+  is readied, so that it has loaded when the app comes to the screen.
 - Y2DATA: Sonora Pocket and its runtime are installed in
   /data/apps/sonora, as devices/y2/scripts/install.sh installs them.
 
@@ -294,6 +296,8 @@ def sonora_in_front(root_img, splash):
         *owned("/etc/init.d/S91sonora-keys", 0o100755),
         f"write {quoted(str(HERE / 'S01sonora-version'))} /etc/init.d/S01sonora-version",
         *owned("/etc/init.d/S01sonora-version", 0o100755),
+        f"write {quoted(str(HERE / 'S45sonora-backend'))} /etc/init.d/S45sonora-backend",
+        *owned("/etc/init.d/S45sonora-backend", 0o100755),
         "rm /usr/libexec/reborn-splash",
         f"write {quoted(str(splash))} /usr/libexec/reborn-splash",
         *owned("/usr/libexec/reborn-splash", 0o100755),

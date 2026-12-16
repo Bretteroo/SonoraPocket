@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Starts Sonora's backend early in the player's start-up, while the radio
+# is still being readied, so that it has loaded by the time Sonora Pocket
+# comes to the screen; the app takes over the running backend. Only when
+# Sonora Pocket is the app the player starts. Put in the system by
+# devices/y2/scripts/make-firmware.py as /etc/init.d/S45sonora-backend.
+BIN=/data/apps/sonora/current/sonora-pocket
+case "$1" in
+    start)
+        [ -x "$BIN" ] || exit 0
+        [ "$(readlink /usr/bin/reborn)" = "$BIN" ] || exit 0
+        "$BIN" --start-backend </dev/null >/dev/null 2>&1 || :
+        ;;
+esac
+exit 0

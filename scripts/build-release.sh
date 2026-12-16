@@ -30,6 +30,29 @@ cache=${SONORA_CACHE:-$HOME/.cache/sonora-pocket}
 key=${SONORA_RELEASE_KEY:-$HOME/.config/sonora-pocket/release-key.pem}
 PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$PY_RELEASE/$(printf %s "$PY_FILE" | sed 's/+/%2B/')"
 
+# The player's Python version, run here: it compiles the backend and its
+# packages to bytecode, so that the player loads them without compiling
+# (on a slow player, compiling them all at start-up takes several times as
+# long as loading them). Unchecked: the files never change once installed.
+host_python() {
+    [ -n "${HOST_PY_FILE:-}" ] || return 1
+    if [ ! -x "$cache/host-python/$HOST_PY_FILE/python/bin/python3" ]; then
+        if [ ! -f "$cache/dl/$HOST_PY_FILE" ]; then
+            curl -fL --retry 3 -o "$cache/dl/$HOST_PY_FILE.part" "https://github.com/astral-sh/python-build-standalone/releases/download/$PY_RELEASE/$(printf %s "$HOST_PY_FILE" | sed 's/+/%2B/')"
+            mv "$cache/dl/$HOST_PY_FILE.part" "$cache/dl/$HOST_PY_FILE"
+        fi
+        echo "$HOST_PY_SHA256  $cache/dl/$HOST_PY_FILE" | sha256sum -c - >/dev/null
+        rm -rf "$cache/host-python/$HOST_PY_FILE"
+        mkdir -p "$cache/host-python/$HOST_PY_FILE"
+        tar -C "$cache/host-python/$HOST_PY_FILE" -xzf "$cache/dl/$HOST_PY_FILE"
+    fi
+    echo "$cache/host-python/$HOST_PY_FILE/python/bin/python3"
+}
+compile_bytecode() {
+    py=$(host_python) || return 0
+    "$py" -I -m compileall -q -j 0 --invalidation-mode unchecked-hash "$@" >/dev/null
+}
+
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$top/Cargo.toml" | head -1)
 # A build sent to a player being worked on (push-wifi.sh) carries the time
 # it was made, so that each is newer than the last and every one older than
@@ -56,6 +79,9 @@ app="$work/app"
 mkdir -p "$app/app"
 cp "$program" "$app/sonora-pocket"
 cp -r "$top/sonora-src/app/backend" "$top/sonora-src/app/themes" "$top/sonora-src/app/pyproject.toml" "$app/app/"
+# Bytecode left beside the source by this computer's own Python is not
+# the player's.
+find "$app/app" -name __pycache__ -prune -exec rm -rf {} +
 cp "$top/LICENSE" "$top/THIRD-PARTY-NOTICES.md" "$app/"
 # Doom: a separate program under the GNU GPL, with its complete source.
 cp "$top/target/doom/$device/sonora-doom" "$app/sonora-doom"
@@ -68,6 +94,8 @@ printf '%s\n' "$device" > "$app/DEVICE"
 # keeps a running backend across an update whose fingerprint is the same.
 ( cd "$app" && { printf 'runtime %s\n' "$RUNTIME_ID"; find app -type f | LC_ALL=C sort | xargs sha256sum; } | sha256sum | cut -d' ' -f1 ) > "$app/BACKEND"
 cat "$top/sonora-src/PIN" > "$app/SONORA_PIN"
+# After the fingerprint, which is of the source alone.
+compile_bytecode "$app/app"
 app_file="$name-app-$version.tar.gz"
 tar -C "$app" --owner=0 --group=0 --sort=name -czf "$dist/$app_file" .
 
@@ -98,6 +126,11 @@ grep -v '^#' "$top/devices/$device/requirements.txt" | grep . | while read -r pi
     [ -n "$wheel" ] || { echo "no wheel for $pin" >&2; exit 1; }
     unzip -q -o "$cache/wheels/$wheel" -d "$runtime/site"
 done
+# What the player adds that has no published build for it.
+if command -v runtime_extras >/dev/null 2>&1; then
+    runtime_extras "$runtime/site" "$(host_python)"
+fi
+compile_bytecode "$runtime/site" "$runtime/python/lib/python3.13"
 printf '%s\n' "$RUNTIME_ID" > "$runtime/RUNTIME"
 runtime_file="$name-runtime-$RUNTIME_ID.tar.gz"
 tar -C "$runtime" --owner=0 --group=0 --sort=name -czf "$dist/$runtime_file" .

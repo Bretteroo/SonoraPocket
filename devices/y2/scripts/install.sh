@@ -12,8 +12,10 @@
 # --boot moves /usr/bin/reborn aside to /usr/bin/reborn.orig and links Sonora
 # Pocket in its place, so the platform's own supervisor starts it. It also
 # installs /etc/init.d/S91sonora-keys, a watcher that switches from Reborn
-# back to Sonora Pocket when both volume keys are held for three seconds. A
-# Y2Linux system update undoes both; run --boot again afterward.
+# back to Sonora Pocket when both volume keys are held for three seconds,
+# and /etc/init.d/S45sonora-backend, which starts the backend early in the
+# player's start-up. A Y2Linux system update undoes all of it; run --boot
+# again afterward.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dist="$(cd "$here/../../.." && pwd)/dist"
@@ -30,6 +32,8 @@ boot() {
         echo 'Sonora Pocket is now the app the player starts.'"
     # The watcher that brings Sonora Pocket back from Reborn.
     $ssh 'cat > /etc/init.d/S91sonora-keys && chmod 755 /etc/init.d/S91sonora-keys && /etc/init.d/S91sonora-keys restart' < "$here/S91sonora-keys"
+    # The backend, started early in the player's start-up.
+    $ssh 'cat > /etc/init.d/S45sonora-backend && chmod 755 /etc/init.d/S45sonora-backend' < "$here/S45sonora-backend"
 }
 
 # The backend outlives the app that started it (state/backend records it);
@@ -40,7 +44,7 @@ stop_backend="pid=\$(sed -n 's/^pid=//p' $root/state/backend 2>/dev/null)
 
 remove() {
     unboot
-    $ssh "/etc/init.d/S91sonora-keys stop 2>/dev/null; rm -f /etc/init.d/S91sonora-keys; rm -rf $root; sync; echo 'Sonora Pocket is removed.'"
+    $ssh "/etc/init.d/S91sonora-keys stop 2>/dev/null; rm -f /etc/init.d/S91sonora-keys /etc/init.d/S45sonora-backend; rm -rf $root; sync; echo 'Sonora Pocket is removed.'"
 }
 
 unboot() {

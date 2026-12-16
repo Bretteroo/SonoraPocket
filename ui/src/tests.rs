@@ -2510,3 +2510,15 @@ fn joining_a_network_before_any_speakers_are_known_asks_the_backend_to_look_now(
     app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
     assert!(!posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"));
 }
+
+#[test]
+fn reaching_the_backend_on_a_network_with_no_speakers_known_asks_it_to_look_now() {
+    use crate::wifi::Wifi;
+    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    app.expect_wifi();
+    app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
+    assert!(!posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"), "no backend to ask yet");
+    app.event(Event::Online(true));
+    assert!(posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"));
+}
