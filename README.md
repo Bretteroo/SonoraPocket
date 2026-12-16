@@ -1,12 +1,34 @@
-# Sonora Pocket
+<p align="center">
+  <img src="docs/images/sonora-pocket-logo.png" alt="Sonora Pocket" width="620">
+</p>
 
-A native Sonos controller for pocket music players. It is a second client of [Sonora](https://github.com/Bretteroo/Sonora), the web-based Sonos controller, and it runs Sonora's backend on the player itself, so it needs no server at home.
+<p align="center">
+  <b>A Sonos controller that fits in your pocket.</b><br>
+  A portable, self-contained form of <a href="https://github.com/Bretteroo/Sonora">Sonora</a>, on a music player with a click wheel.
+</p>
+
+<p align="center">
+  <a href="https://sonoracontroller.com/pocket/">Website</a> ·
+  <a href="devices/y2/INSTALL.md">Install on a Y2</a> ·
+  <a href="https://github.com/Bretteroo/SonoraPocket/releases">Releases</a> ·
+  <a href="https://github.com/Bretteroo/Sonora">Sonora for the web</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/y2-trio.webp" alt="Three Innioasis Y2 players running Sonora Pocket: a house's rooms in the City Lights style, the same rooms in Basic Black, and Now Playing in the Dune style" width="860">
+</p>
+
+<img src="docs/images/y2-logo.webp" alt="An Innioasis Y2 starting Sonora Pocket, its logo on the screen" width="250" align="right">
+
+Sonora Pocket is a native Sonos controller for pocket music players. It is a second client of [Sonora](https://github.com/Bretteroo/Sonora), the web-based Sonos controller, and it runs Sonora's backend on the player itself, so it needs no server at home. Turn the player on, join your Wi-Fi, and your rooms are there.
 
 It runs on these players:
 
 - Innioasis Y2, under [Y2Linux](https://github.com/SchulzCode/Y2Linux), in place of that system's own music player (`devices/y2/`).
 
 The interface and nearly all of the program are shared; what a player has of its own (its screen size, keys, sound card, backlight, the system's duties for its foreground app) is a small crate under `devices/`. [docs/ADDING-A-DEVICE.md](docs/ADDING-A-DEVICE.md) describes adding one.
+
+<br clear="right">
 
 ## What it does
 
@@ -24,7 +46,25 @@ The interface and nearly all of the program are shared; what a player has of its
 - On the Y2, Reborn, Y2Linux's own player, stays installed but cannot be reached from Sonora Pocket, so that its own system updates cannot take Pocket away. If Pocket cannot start at all, the player starts Reborn instead; holding both volume keys for three seconds switches back.
 - Updates over Wi-Fi, signed, with a fallback to the version before.
 
+<p align="center">
+  <img src="docs/images/y2-now-playing.webp" alt="Now Playing: a cover, the song's title and artist, and a progress bar" height="330">
+  &nbsp;&nbsp;
+  <img src="docs/images/y2-menu.webp" alt="A room's menu in the Northern Lights style: Volume, Mute, Shuffle, Repeat, Crossfade, and Alarms & Timers" height="330">
+  &nbsp;&nbsp;
+  <img src="docs/images/y2-output.webp" alt="The Output page on a silver player: Headphone Jack, Speaker, and Bluetooth headphones" height="330">
+</p>
+
 Not there yet: hidden Wi-Fi networks, scripts that need text shaping (Arabic, Hebrew, the Indic scripts).
+
+## Styles
+
+All 48 of CR300's styles, drawn again for a 480x360 screen. Twenty-four of them move.
+
+<p align="center">
+  <img src="docs/images/y2-styles.webp" alt="Six players showing the same rooms in six styles: City Lights, Dune, Long Play, Northern Lights, Paper White, and Poolside" width="900">
+</p>
+
+The players pictured here are 3D renderings, with screens taken from the simulator and a made-up household on them. The model and its scripts are in [devices/y2/promo/](devices/y2/promo/).
 
 ## Installing
 
