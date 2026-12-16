@@ -28,7 +28,29 @@ cargo test
 cargo run -p sonora-sim
 ```
 
-`fetch-sonora.sh` copies in the parts of Sonora that Pocket is built from: the backend, the translations, and the styles. `cargo run -p sonora-sim` then opens the simulator: the whole interface in a desktop window, with a made-up household, sending nothing anywhere. Up and Down turn the wheel, Enter selects, Escape goes back. Most of a port can be checked there before anything runs on the player.
+`fetch-sonora.sh` copies in the parts of Sonora that Pocket is built from: the backend, the translations, and the styles. `cargo test` runs the tests, which need no player. `cargo run -p sonora-sim` then opens the simulator.
+
+## The simulator
+
+The simulator is the whole interface in a desktop window. Most of a port can be checked there before anything runs on the player.
+
+```
+cargo run -p sonora-sim
+```
+
+That shows a made-up household and sends nothing anywhere. Up and Down turn the wheel, Enter selects (with Shift: held), Escape goes back (with Shift: held), Space is play/pause, Left and Right are previous and next, + and - are the volume keys, O holds the power key, Q quits.
+
+To control a real Sonora backend, where every key press that plays, pauses or changes volume is a real command:
+
+```
+cargo run -p sonora-sim -- --backend http://localhost:50205
+```
+
+Add `--read-only` to look without sending commands. To write one frame to a file without opening a window, after pressing some keys:
+
+```
+cargo run -p sonora-sim -- --snapshot frame.png --keys s,s,d --style city-lights
+```
 
 ## How a player fits in
 

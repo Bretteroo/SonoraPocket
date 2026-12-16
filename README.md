@@ -67,35 +67,6 @@ The players pictured here are 3D renderings, with screens taken from the simulat
 
 Once installed via USB, updating Sonora Pocket is all handled on the device itself over Wi-Fi.
 
-## The simulator
-
-Most work needs no player. With a Rust toolchain (https://rustup.rs) and a Sonora checkout:
-
-```
-scripts/fetch-sonora.sh /path/to/Sonora
-cargo run -p sonora-sim
-```
-
-That shows a made-up household and sends nothing anywhere. Up and Down turn the wheel, Enter selects (with Shift: held), Escape goes back (with Shift: held), Space is play/pause, Left and Right are previous and next, + and - are the volume keys, O holds the power key, Q quits.
-
-To control a real Sonora backend, where every key press that plays, pauses or changes volume is a real command:
-
-```
-cargo run -p sonora-sim -- --backend http://localhost:50205
-```
-
-Add `--read-only` to look without sending commands. To write one frame to a file without opening a window, after pressing some keys:
-
-```
-cargo run -p sonora-sim -- --snapshot frame.png --keys s,s,d --style city-lights
-```
-
-## Tests
-
-```
-cargo test
-```
-
 ## License
 
 AGPL-3.0-only. See `LICENSE`. Third-party components are listed in `THIRD-PARTY-NOTICES.md`.
