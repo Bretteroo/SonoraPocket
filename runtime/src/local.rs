@@ -4,6 +4,12 @@
 //! decoded (Symphonia), brought to the card's rate and channels, and fed to
 //! the mixer as a stream (`audio::Stream`). One track at a time, on a thread
 //! of its own; a new track or a stop ends the one before.
+//!
+//! With crossfade on, each track holds back its last `CROSSFADE` seconds
+//! and says it has ended as soon as it has decoded them, so the next one is
+//! asked for while the music before them plays. The next track takes that
+//! tail and mixes it, fading out, under its own first seconds, fading in.
+//! With no next track the tail plays out as it is.
 
 use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,6 +35,8 @@ const AHEAD: usize = RATE as usize * 2;
 /// A file whose index may come at its end (MP4) is fetched whole first,
 /// up to this size; a larger one is tried as it comes.
 const WHOLE_MOST: u64 = 96 * 1024 * 1024;
+/// How long two tracks overlap with crossfade on, in seconds.
+const CROSSFADE: f32 = 5.0;
 
 #[derive(Default)]
 struct Shared {
@@ -36,6 +44,14 @@ struct Shared {
     length: f32,
     /// The track is over: true if it never played.
     end: Option<bool>,
+    /// The last seconds of a track that ended with crossfade on, for the
+    /// next track to fade under its start.
+    tail: Option<Vec<[i16; 2]>>,
+    /// Where on the stream's count the playing track began.
+    base: u64,
+    /// A track said it had ended early, for crossfade, and what it holds
+    /// is still to play.
+    ending: bool,
 }
 
 pub struct Player {
@@ -46,6 +62,9 @@ pub struct Player {
     shared: Arc<Mutex<Shared>>,
     loaded: bool,
     paused: bool,
+    crossfade: bool,
+    /// The track's thread has nothing more to give.
+    done: Arc<AtomicBool>,
 }
 
 impl Player {
@@ -58,6 +77,8 @@ impl Player {
             shared: Arc::default(),
             loaded: false,
             paused: false,
+            crossfade: false,
+            done: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -68,10 +89,15 @@ impl Player {
             LocalOut::Resume => self.paused = false,
             LocalOut::Stop => {
                 self.generation.fetch_add(1, Ordering::SeqCst);
-                self.sound.clear();
-                self.loaded = false;
+                // The end of a list with crossfade on: what is held plays
+                // out (`settle`).
+                if !self.shared.lock().unwrap().ending {
+                    self.sound.clear();
+                    self.loaded = false;
+                }
             }
             LocalOut::Gain(gain) => self.sound.set_gain(gain),
+            LocalOut::Crossfade(on) => self.crossfade = on,
         }
     }
 
@@ -81,7 +107,8 @@ impl Player {
     }
 
     pub fn position(&self) -> f32 {
-        self.sound.taken() as f32 / RATE as f32
+        let base = self.shared.lock().unwrap().base;
+        self.sound.taken().saturating_sub(base) as f32 / RATE as f32
     }
 
     pub fn length(&self) -> f32 {
@@ -91,39 +118,95 @@ impl Player {
     /// Once, when the track has ended: whether it failed before any of it
     /// was heard.
     pub fn take_end(&mut self) -> Option<bool> {
-        let end = self.shared.lock().unwrap().end.take()?;
-        self.loaded = false;
+        let mut shared = self.shared.lock().unwrap();
+        let end = shared.end.take()?;
+        // A track ended early for crossfade still has its tail and what is
+        // held to play: it stays loaded until they have.
+        if shared.tail.is_none() {
+            self.loaded = false;
+        }
         Some(end)
+    }
+
+    /// Called often: a player left only with a tail playing out stops
+    /// once it has.
+    pub fn settle(&mut self) {
+        if self.loaded && self.sound.len() == 0 && self.shared.lock().unwrap().tail.is_none() && self.done.load(Ordering::SeqCst) {
+            self.loaded = false;
+        }
     }
 
     fn play(&mut self, url: &str) {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.sound.clear();
+        // A tail waiting to be faded under this track keeps what is held;
+        // anything else starts from silence.
+        let following = self.shared.lock().unwrap().ending;
+        if !following {
+            self.sound.clear();
+            let mut shared = self.shared.lock().unwrap();
+            shared.tail = None;
+            shared.base = 0;
+        }
         self.loaded = true;
         self.paused = false;
-        *self.shared.lock().unwrap() = Shared::default();
+        {
+            let mut shared = self.shared.lock().unwrap();
+            shared.length = 0.0;
+            shared.end = None;
+        }
+        self.done = Arc::new(AtomicBool::new(false));
         let url = if url.starts_with('/') { format!("{}{url}", self.base) } else { url.to_owned() };
-        let (sound, current, shared) = (self.sound.clone(), self.generation.clone(), self.shared.clone());
+        let (sound, current, shared, done) = (self.sound.clone(), self.generation.clone(), self.shared.clone(), self.done.clone());
+        let hold = if self.crossfade { (CROSSFADE * RATE as f32) as usize } else { 0 };
         thread::spawn(move || {
             let alive = || current.load(Ordering::SeqCst) == generation;
             let heard = AtomicBool::new(false);
-            let result = decode(&url, &sound, &alive, &heard, &shared);
+            let result = decode(&url, &sound, &alive, &heard, &shared, hold);
             if let Err(error) = &result {
                 eprintln!("player: {error}");
             }
-            // What was decoded plays out before the end is told.
+            let early = matches!(result, Ok(true));
+            if early && alive() {
+                // Said at once, so the next track is asked for while the
+                // music held plays.
+                let mut shared = shared.lock().unwrap();
+                shared.end = Some(false);
+                shared.ending = true;
+            }
+            let finished = || {
+                shared.lock().unwrap().ending = false;
+                done.store(true, Ordering::SeqCst);
+            };
+            // What was decoded plays out before the end is told. A tail
+            // nobody has taken when the rest has played goes out as it is.
+            while sound.len() > RATE as usize / 20 && (alive() || early) {
+                if early && shared.lock().unwrap().tail.is_none() {
+                    return finished();
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            if early {
+                let tail = shared.lock().unwrap().tail.take();
+                if let Some(tail) = tail {
+                    sound.push_frames(&tail);
+                }
+                return finished();
+            }
             while alive() && sound.len() > 0 {
                 thread::sleep(Duration::from_millis(50));
             }
             if alive() {
                 shared.lock().unwrap().end = Some(result.is_err() && !heard.load(Ordering::SeqCst));
             }
+            finished();
         });
     }
 }
 
-/// Fetch, decode and feed until the end, a failure, or a newer track.
-fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBool, shared: &Mutex<Shared>) -> Result<(), String> {
+/// Fetch, decode and feed until the end, a failure, or a newer track. With
+/// `hold` frames to hold back (crossfade), the track's last ones are left
+/// in `shared` as its tail at its end, and the answer is true.
+fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBool, shared: &Mutex<Shared>, hold: usize) -> Result<bool, String> {
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(20)).build();
     let response = agent.get(url).call().map_err(|e| format!("{e}"))?;
     let mime = response.content_type().to_ascii_lowercase();
@@ -157,17 +240,18 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
     let mut resampler = Resampler::default();
     let mut samples: Option<(SampleBuffer<f32>, usize)> = None;
+    let mut out = Out::new(hold);
     while alive() {
         let packet = match format.next_packet() {
             Ok(packet) => packet,
-            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(out.finish(shared)),
             Err(Error::ResetRequired) => {
                 decoder.reset();
                 continue;
             }
             Err(e) if heard.load(Ordering::SeqCst) => {
                 eprintln!("player: stopped: {e}");
-                return Ok(());
+                return Ok(out.finish(shared));
             }
             Err(e) => return Err(e.to_string()),
         };
@@ -195,18 +279,79 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
             .chunks_exact(channels)
             .map(|c| if channels == 1 { [c[0], c[0]] } else { [c[0], c[1]] })
             .collect();
-        let out = resampler.feed(&frames, spec.rate);
+        let frames = resampler.feed(&frames, spec.rate);
+        let ready = out.add(&frames, sound, shared);
         // Wait for room, so the decoder runs only as far ahead as it should.
-        while alive() && !sound.room_for(out.len()) {
+        while alive() && !sound.room_for(ready.len()) {
             thread::sleep(Duration::from_millis(20));
         }
         if !alive() {
             break;
         }
-        sound.push_frames(&out);
+        sound.push_frames(&ready);
         heard.store(true, Ordering::SeqCst);
     }
-    Ok(())
+    Ok(false)
+}
+
+/// What a track gives the stream: its frames, after the tail of the track
+/// before is faded under its first ones, and less its own last `hold`
+/// frames, kept back for the track after.
+struct Out {
+    hold: usize,
+    held: std::collections::VecDeque<[i16; 2]>,
+    /// The track before's tail, and how far into it the fade is.
+    under: Option<(Vec<[i16; 2]>, usize)>,
+    started: bool,
+}
+
+impl Out {
+    fn new(hold: usize) -> Out {
+        Out { hold, held: Default::default(), under: None, started: false }
+    }
+
+    /// Take in decoded frames and give back those ready for the stream.
+    fn add(&mut self, frames: &[[i16; 2]], sound: &Stream, shared: &Mutex<Shared>) -> Vec<[i16; 2]> {
+        if !self.started {
+            self.started = true;
+            let mut shared = shared.lock().unwrap();
+            self.under = shared.tail.take().map(|t| (t, 0));
+            // This track's time counts from where its first frame goes in.
+            shared.base = sound.taken() + sound.len() as u64;
+        }
+        self.held.extend(frames.iter().copied());
+        let ready = self.held.len().saturating_sub(self.hold);
+        let mut out: Vec<[i16; 2]> = self.held.drain(..ready).collect();
+        if let Some((tail, at)) = &mut self.under {
+            for frame in out.iter_mut() {
+                let Some(old) = tail.get(*at) else { break };
+                *frame = mix(*old, *frame, *at as f32 / tail.len() as f32);
+                *at += 1;
+            }
+            if *at >= tail.len() {
+                self.under = None;
+            }
+        }
+        out
+    }
+
+    /// At the track's end: what was held back becomes its tail. True if
+    /// there is one.
+    fn finish(&mut self, shared: &Mutex<Shared>) -> bool {
+        if self.hold == 0 || self.held.is_empty() {
+            return false;
+        }
+        shared.lock().unwrap().tail = Some(self.held.drain(..).collect());
+        true
+    }
+}
+
+/// `old` fading out and `new` fading in, `w` of the way through, at even
+/// power so the middle does not dip.
+fn mix(old: [i16; 2], new: [i16; 2], w: f32) -> [i16; 2] {
+    let (a, b) = ((w * std::f32::consts::FRAC_PI_2).cos(), (w * std::f32::consts::FRAC_PI_2).sin());
+    let one = |o: i16, n: i16| (o as f32 * a + n as f32 * b).clamp(-32768.0, 32767.0) as i16;
+    [one(old[0], new[0]), one(old[1], new[1])]
 }
 
 /// From any rate to the card's, by straight lines between samples: plain,
@@ -248,6 +393,35 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tail_fades_under_the_next_tracks_start_and_nothing_is_lost() {
+        let shared = Mutex::new(Shared::default());
+        let sound = Stream::buffered(1.0, 1 << 20);
+        // The first track: 10 frames, the last 4 held back.
+        let mut first = Out::new(4);
+        let out = first.add(&[[1000, 1000]; 10], &sound, &shared);
+        assert_eq!(out.len(), 6);
+        assert!(first.finish(&shared));
+        assert_eq!(shared.lock().unwrap().tail.as_ref().map(Vec::len), Some(4));
+        // The next starts at full strength under the tail's fading.
+        let mut next = Out::new(0);
+        let out = next.add(&[[0, 0]; 8], &sound, &shared);
+        assert_eq!(out.len(), 8);
+        assert_eq!(out[0], [1000, 1000], "the tail at its start");
+        assert!(out[3][0] < 1000 && out[3][0] > 0, "fading");
+        assert_eq!(out[4], [0, 0], "the tail is over");
+        assert!(shared.lock().unwrap().tail.is_none());
+        // Holding nothing back, a track leaves no tail.
+        assert!(!Out::new(0).finish(&shared));
+    }
+
+    #[test]
+    fn the_crossfade_keeps_the_level_through_its_middle() {
+        let middle = mix([10000, 10000], [10000, 10000], 0.5);
+        assert!(middle[0] > 13000, "even power: {}", middle[0]);
+        assert_eq!(mix([5, 5], [9, 9], 0.0), [5, 5]);
+    }
 
     #[test]
     fn a_second_at_48_khz_becomes_a_second_at_the_cards_rate() {

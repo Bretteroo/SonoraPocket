@@ -809,6 +809,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 player.apply(out);
             }
+            player.settle();
             if let Some(failed) = player.take_end() {
                 eprintln!("player: ended{}", if failed { ", unplayed" } else { "" });
                 app.local_ended(failed);

@@ -345,6 +345,8 @@ pub struct Settings {
     pub doom_volume: u8,
     /// The level of what plays on the player itself, 0 to 100.
     pub local_volume: u8,
+    /// Whether the player's own tracks overlap end to start.
+    pub local_crossfade: bool,
     /// The tick on each button press: "off", "light" or "strong".
     pub haptics: String,
 }
@@ -373,6 +375,7 @@ impl Default for Settings {
             alarm_clock_off: Vec::new(),
             doom_volume: 70,
             local_volume: 40,
+            local_crossfade: false,
             haptics: "light".to_owned(),
         }
     }

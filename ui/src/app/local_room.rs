@@ -32,6 +32,8 @@ pub enum LocalOut {
     Stop,
     /// The level, 0.0 to 1.0, muting included.
     Gain(f32),
+    /// Overlap each track's end with the next one's start, or not.
+    Crossfade(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -169,8 +171,10 @@ impl App {
     pub fn set_local_player(&mut self) {
         self.local.get_or_insert_with(Local::default);
         let gain = self.local_gain();
+        let crossfade = self.settings.local_crossfade;
         if let Some(local) = &mut self.local {
             local.out.push(LocalOut::Gain(gain));
+            local.out.push(LocalOut::Crossfade(crossfade));
         }
         self.place_local();
         if self.settings.room == LOCAL_UUID && self.room != LOCAL_UUID {
@@ -295,6 +299,7 @@ impl App {
         let index = local.index;
         let station = local.station;
         let mode = local.mode.clone();
+        let crossfade = self.settings.local_crossfade;
         let can_next = station || local.step(1, true).is_some();
         let can_previous = local.step(-1, true).is_some();
         let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == LOCAL_UUID) else { return };
@@ -313,6 +318,8 @@ impl App {
         // A list can be shuffled and repeated; a station cannot.
         t.can_shuffle = !station && count > 0;
         t.can_repeat = !station && count > 0;
+        t.can_crossfade = !station;
+        t.crossfade = crossfade;
         t.play_mode = if station || mode.is_empty() { "NORMAL".to_owned() } else { mode };
         t.queue_length = count as u32;
         t.track_number = index.map_or(0, |i| i as u32 + 1);
@@ -532,6 +539,14 @@ impl App {
                 if let Some(i) = local.step(-1, true) {
                     self.local_jump(i);
                 }
+            }
+            "crossfade" => {
+                let on = value.get("enabled").and_then(|v| v.as_bool()).unwrap_or(!self.settings.local_crossfade);
+                local.out.push(LocalOut::Crossfade(on));
+                self.settings.local_crossfade = on;
+                self.settings_dirty = true;
+                self.local_mark(None);
+                self.refresh(|_| false);
             }
             "playmode" => {
                 let mode = value.get("mode").and_then(|v| v.as_str()).unwrap_or("NORMAL").to_owned();
@@ -825,5 +840,17 @@ mod tests {
         // Previous goes back the way it came.
         app.local_command("transport/previous", "{}");
         assert_eq!(jumped(&mut app), Some(heard[6]));
+    }
+
+    #[test]
+    fn crossfade_is_this_devices_own_and_kept() {
+        let mut app = app();
+        album(&mut app, 2);
+        assert!(app.controlled().unwrap().transport.can_crossfade);
+        app.local_command("crossfade", r#"{"enabled":true}"#);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Crossfade(true)]);
+        assert!(app.controlled().unwrap().transport.crossfade);
+        assert!(app.settings().local_crossfade, "kept for the next start");
+        assert!(app.take_requests().is_empty(), "nothing goes to a speaker");
     }
 }
