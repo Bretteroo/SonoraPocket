@@ -2,7 +2,7 @@
 
 The Innioasis Y2 ships with Android 4.4, which was released in October of **2013**.
 
-To install Sonora Pocket, we wipe out Android entirely and replace it with a Linux distribution from the excellent [Y2Linux project](https://github.com/SchulzCode/Y2Linux).  Y2Linux's own bundled _local_ music player, Reborn, is disabled and replaced with Sonora.
+To install Sonora Pocket, we wipe out Android entirely and replace it with a Linux distribution from the excellent [Y2Linux project](https://github.com/SchulzCode/Y2Linux).  Y2Linux's own bundled _local_ music player, Reborn, is disabled and replaced with Sonora, because there's not really any other way to do it right now.
 
 Reborn remains on the device in an inactive state, primarily because there's no supported way to switch between the two apps.
 
