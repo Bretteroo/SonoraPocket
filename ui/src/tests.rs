@@ -2496,29 +2496,34 @@ fn now_playing_asks_for_the_services_again_while_the_playing_ones_logo_is_missin
 #[test]
 fn joining_a_network_before_any_speakers_are_known_asks_the_backend_to_look_now() {
     use crate::wifi::Wifi;
-    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
-    app.skip_boot();
-    app.expect_wifi();
-    app.event(Event::Online(true));
-    app.set_wifi(Wifi::default());
-    assert!(!posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"));
-    app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
-    assert!(posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"), "looked for at once");
-    // With speakers known, a network joined again is left to the backend.
-    app.event(Event::Snapshot(Box::new(sample::state())));
-    app.set_wifi(Wifi::default());
-    app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
-    assert!(!posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"));
-}
-
-#[test]
-fn reaching_the_backend_on_a_network_with_no_speakers_known_asks_it_to_look_now() {
-    use crate::wifi::Wifi;
-    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
-    app.skip_boot();
-    app.expect_wifi();
-    app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
-    assert!(!posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"), "no backend to ask yet");
-    app.event(Event::Online(true));
-    assert!(posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"));
+    let refreshes = |app: &mut App| app.take_requests().iter().filter(|r| matches!(r, Request::PostFor { path, .. } if path == "/api/refresh")).count();
+    // Either order: the network first, or the backend first.
+    for network_first in [true, false] {
+        let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+        app.skip_boot();
+        app.expect_wifi();
+        app.set_wifi(Wifi::default());
+        if network_first {
+            app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
+            app.tick(0.1);
+            assert_eq!(refreshes(&mut app), 0, "no backend to ask yet");
+            app.event(Event::Online(true));
+        } else {
+            app.event(Event::Online(true));
+            app.tick(0.1);
+            assert_eq!(refreshes(&mut app), 0, "not on a network yet");
+            app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
+        }
+        app.tick(0.1);
+        assert_eq!(refreshes(&mut app), 1, "looked for at once");
+        app.tick(5.0);
+        assert_eq!(refreshes(&mut app), 0, "once");
+        // With speakers known, a network joined again is left to the backend.
+        app.event(Event::Snapshot(Box::new(sample::state())));
+        app.set_wifi(Wifi::default());
+        app.tick(0.1);
+        app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
+        app.tick(0.1);
+        assert_eq!(refreshes(&mut app), 0);
+    }
 }

@@ -769,6 +769,9 @@ pub struct App {
     wifi_known: bool,
     /// The host joins Wi-Fi itself, so the network comes before the speakers.
     wifi_expected: bool,
+    /// The backend was asked to look for speakers on the network the
+    /// player is on now.
+    search_asked: bool,
     /// How long the screen that finds the speakers has been searching with
     /// Wi-Fi up.
     searching_for: f32,
@@ -1022,6 +1025,7 @@ impl App {
             wifi: Wifi::default(),
             wifi_known: false,
             wifi_expected: false,
+            search_asked: false,
             searching_for: 0.0,
             logo_for: None,
             wifi_requests: Vec::new(),
@@ -1915,7 +1919,8 @@ impl App {
         if self.settings.time_zone.is_some() || self.time_token.is_some() || self.time_asked < due || self.now_utc == 0 {
             return;
         }
-        let Some(uuid) = self.state.zones.first().map(|z| z.uuid.clone()) else { return };
+        // A speaker's: this player's own room has no clock to ask.
+        let Some(uuid) = self.state.zones.iter().find(|z| z.uuid != LOCAL_UUID).map(|z| z.uuid.clone()) else { return };
         self.time_asked = 0.0;
         let token = self.next_id;
         self.next_id += 1;
@@ -2065,11 +2070,6 @@ impl App {
             if let Some((_, state)) = self.forgotten.take() {
                 self.apply_snapshot(state);
             }
-            // A backend that looked before there was a network waits
-            // longer each time before it looks again: ask it now.
-            if self.online && !self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID) {
-                self.post("/api/refresh".to_owned(), String::new());
-            }
         }
         if self.wifi.connected.is_none() {
             self.searching_for = 0.0;
@@ -2105,6 +2105,11 @@ impl App {
 
     /// True until speakers have been found: the app shows only its logo,
     /// what it is doing, and the networks when there is none to join.
+    /// Whether any speakers are known.
+    pub fn speakers_known(&self) -> bool {
+        !self.connecting()
+    }
+
     pub(crate) fn connecting(&self) -> bool {
         !self.have_state || !self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID)
     }
@@ -4009,12 +4014,6 @@ impl App {
                 self.online = online;
                 if online && !was && self.have_state {
                     self.refresh(|_| true);
-                }
-                // A backend started before there was a network, reached
-                // once the player is on one: it is asked to look now rather
-                // than at the end of its own wait.
-                if online && !was && self.wifi.connected.is_some() && !self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID) {
-                    self.post("/api/refresh".to_owned(), String::new());
                 }
                 self.dirty = true;
             }
@@ -7883,6 +7882,20 @@ impl App {
                 self.menu_rows.borrow_mut().clear();
             }
             dirty = true;
+        }
+        // A backend that looked before there was a network waits longer
+        // each time before it looks again. Once the player is on a network
+        // and reaches the backend, with no speakers known, it is asked to
+        // look now, once for each time the player joins.
+        if self.wifi.connected.is_none() || !self.online {
+            self.search_asked = false;
+        } else if !self.search_asked && !self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID) {
+            self.search_asked = true;
+            // It answers only once it has looked, which can take longer
+            // than a command is given, so it is asked as a read is.
+            let token = self.next_id;
+            self.next_id += 1;
+            self.requests.push(Request::PostFor { token, path: "/api/refresh".to_owned(), body: String::new() });
         }
         // The services, for the logo of the one playing. The backend
         // learns them over its first minute or so, so a service missing

@@ -143,10 +143,33 @@ fn key_for(letter: &str) -> Option<Input> {
     })
 }
 
+/// The moments of a start, written to the log once each with the seconds
+/// since the system started, so that a slow start shows where it waited.
+#[derive(Default)]
+struct StartLog {
+    online: bool,
+    network: bool,
+    search: bool,
+    rooms: bool,
+}
+
+impl StartLog {
+    fn note(done: &mut bool, what: &str) {
+        if !*done {
+            *done = true;
+            let uptime = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next().map(str::to_owned)).unwrap_or_default();
+            eprintln!("start: {what} at {uptime} s");
+        }
+    }
+}
+
 /// Pass on what the app wants sent. Without a backend, the made-up
 /// household answers reads and everything else is dropped.
-fn send(app: &mut App, client: &Option<Client>, read_only: bool, only: Option<&str>) {
+fn send(app: &mut App, client: &Option<Client>, read_only: bool, only: Option<&str>, log: &mut StartLog) {
     for request in app.take_requests() {
+        if matches!(&request, Request::PostFor { path, .. } if path == "/api/refresh") {
+            StartLog::note(&mut log.search, "asked the backend to look for speakers");
+        }
         // Held to one room: a command whose path names another is dropped.
         let elsewhere = match (&request, only) {
             (Request::Post { path, .. } | Request::Delete { path } | Request::Put { path, .. } | Request::PostFor { path, .. } | Request::DeleteFor { path, .. }, Some(uuid)) => !path.contains(uuid),
@@ -431,6 +454,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     }
     let audio = audio::Audio::start(device.sound());
     let mut healthy = false;
+    let mut start_log = StartLog::default();
 
     let questions = if let Some(platform) = &platform {
         match platform.listen(Box::new(wake)) {
@@ -611,6 +635,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // Wi-Fi.
         if let Some((commands, states)) = &wifi {
             for state in states.try_iter() {
+                if state.connected.is_some() {
+                    StartLog::note(&mut start_log.network, "on Wi-Fi");
+                }
                 app.set_wifi(state);
             }
             for request in app.take_wifi_requests() {
@@ -686,10 +713,16 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // The backend.
         if let Some(client) = &client {
             for event in client.events.try_iter() {
+                if matches!(event, Event::Online(true)) {
+                    StartLog::note(&mut start_log.online, "reached the backend");
+                }
                 app.event(event);
             }
         }
-        send(&mut app, &client, read_only, room_wanted.as_ref().map(|_| room_held.as_deref().unwrap_or("\u{0}")));
+        if app.speakers_known() {
+            StartLog::note(&mut start_log.rooms, "speakers shown");
+        }
+        send(&mut app, &client, read_only, room_wanted.as_ref().map(|_| room_held.as_deref().unwrap_or("\u{0}")), &mut start_log);
         let gain = app.sound_gain();
         for sound in app.take_sounds() {
             audio.play(sound, gain);
@@ -856,7 +889,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         app.set_clock(sonora_client::host::now_utc());
         let draw = app.tick(dt);
         // The tick may have asked for pictures or list pages.
-        send(&mut app, &client, read_only, room_wanted.as_ref().map(|_| room_held.as_deref().unwrap_or("\u{0}")));
+        send(&mut app, &client, read_only, room_wanted.as_ref().map(|_| room_held.as_deref().unwrap_or("\u{0}")), &mut start_log);
         if draw && screen.lit {
             let t0 = Instant::now();
             fonts.trim();
