@@ -34,6 +34,8 @@
 //!   --boot-at SECONDS with --snapshot: show the screen coming on, this
 //!                     long after it starts
 
+mod cover;
+
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -90,10 +92,13 @@ impl Host {
                 (Some(client), request) => client.send(request),
                 // The made-up household answers reads and ignores the rest.
                 (None, Request::Get { token, path }) => {
-                    self.app.event(Event::Reply { token, result: sample::reply(&path) });
+                    self.app.event(Event::Reply { token, result: sample::reply(&path).map(cover::reply) });
                     any = true;
                 }
-                (None, Request::Art { id, .. }) => self.app.event(Event::Art { id, image: None }),
+                (None, Request::Art { id, path, size }) => {
+                    self.app.event(Event::Art { id, image: cover::picture(&path, size) });
+                    any = true;
+                }
                 (None, Request::Lyrics { token, .. }) => self.app.event(Event::Reply { token, result: Ok(sample::lyrics()) }),
                 (None, _) => {}
             }
@@ -123,7 +128,7 @@ impl Host {
                     // The made-up household is found once there is a network.
                     if self.client.is_none() && !self.app.has_state() {
                         self.app.event(Event::Online(true));
-                        self.app.event(Event::Snapshot(Box::new(sample::state())));
+                        self.app.event(Event::Snapshot(Box::new(cover::state(sample::state()))));
                     }
                 }
             }
@@ -266,7 +271,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None if host.wifi.is_some() => {}
             None => {
                 host.app.event(Event::Online(true));
-                host.app.event(Event::Snapshot(Box::new(sample::state())));
+                host.app.event(Event::Snapshot(Box::new(cover::state(sample::state()))));
             }
         }
         wait(&mut host, settle * 2.0);
@@ -329,7 +334,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None if host.wifi.is_some() => {}
         None => {
             host.app.event(Event::Online(true));
-            host.app.event(Event::Snapshot(Box::new(sample::state())));
+            host.app.event(Event::Snapshot(Box::new(cover::state(sample::state()))));
         }
     }
     let mut fonts = Fonts::new();

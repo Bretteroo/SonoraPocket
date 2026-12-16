@@ -15,7 +15,7 @@ The interface and nearly all of the program are shared; what a player has of its
 - Queue: jump to a track, remove one, clear it.
 - Music: Sonos favorites, Sonos playlists, the music library, saved radio, the music services in use, line-in. Play now, play next, add to the queue, or replace it.
 - Grouping, a sleep timer, shuffle, repeat and crossfade, mute, and alarms. The clock comes up when an alarm sounds.
-- The player itself as a room, "This device": radio and music service tracks play out of its speaker, its headphones, or connected Bluetooth audio, with Sonora's backend fetching them through the household's speakers.
+- The player itself as a room, "This device": radio and music service tracks play out of its speaker, its headphones, or Bluetooth audio paired and chosen under Settings, with Sonora's backend fetching them through the household's speakers.
 - All 48 of Sonora's CR300 styles, dark and light, their backdrops drawn again for this screen, and the 24 styles in motion moving. Twenty languages taken from Sonora, a time zone, brightness and a display sleep timer.
 - Doom, as on CR300: the shareware episode, downloaded with the owner's agreement, with sound and music. It is a separate GPL program, in `doom/`.
 - Signal bars in the status line, and a status screen for the connection (address, channel, signal) behind the network's own row.
@@ -24,7 +24,7 @@ The interface and nearly all of the program are shared; what a player has of its
 - On the Y2, Reborn, Y2Linux's own player, stays installed but cannot be reached from Sonora Pocket, so that its own system updates cannot take Pocket away. If Pocket cannot start at all, the player starts Reborn instead; holding both volume keys for three seconds switches back.
 - Updates over Wi-Fi, signed, with a fallback to the version before.
 
-Not there yet: hidden Wi-Fi networks, a choice of output for the player's own room (it follows what is connected), scripts that need text shaping (Arabic, Hebrew, the Indic scripts).
+Not there yet: hidden Wi-Fi networks, scripts that need text shaping (Arabic, Hebrew, the Indic scripts).
 
 ## Installing
 

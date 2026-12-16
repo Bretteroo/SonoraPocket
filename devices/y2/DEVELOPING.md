@@ -88,3 +88,13 @@ devices/y2/scripts/install.sh --remove   # Reborn again, and delete Sonora Pocke
 ## Going back to stock
 
 Flash the Innioasis firmware package with SP Flash Tool, as Y2Linux's own install guide describes.
+
+## Pictures of the player
+
+`devices/y2/promo/` holds a model of the Y2 for pictures and films of Sonora Pocket running on it, made for the page at sonoracontroller.com/pocket. It needs Blender 4.5 and, for two small scripts, Pillow.
+
+- `y2.py` builds the player and renders one view of it with a simulator snapshot on its screen. Its opening comment lists the views, the body colors, and how the scene is laid out. `y2.blend` is the same scene saved, for opening in Blender.
+- `wheel_icons.py` draws the marks on the wheel into `wheel-icons.png`.
+- `render-all.sh BLENDER SNAPSHOTS OUT` renders every picture the page uses, and `pack.py OUT IMG` turns them into the WebP files the page serves.
+
+The model is drawn from the player's published size and from measuring photographs; the maker's logo and the marks on the back are left off, and where the ports sit along the bottom edge is a guess. The page itself lives in Sonora's `gh-pages` branch, under `pocket/`.
