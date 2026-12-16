@@ -150,12 +150,6 @@ fn put_in_front(app: &str) -> Result<(), Box<dyn std::error::Error>> {
 struct Reborn(foreground::Slot);
 
 impl OtherApp for Reborn {
-    fn name(&self) -> String {
-        "Reborn".to_owned()
-    }
-    fn sonora_in_front(&self) -> bool {
-        self.0.sonora_in_front()
-    }
     fn put_in_front(&self) -> std::io::Result<()> {
         self.0.to_reborn()
     }

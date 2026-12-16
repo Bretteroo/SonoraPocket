@@ -67,8 +67,8 @@ pub trait Device: Send + Sync + 'static {
         None
     }
 
-    /// The player's own music app, where Sonora Pocket can hand the
-    /// screen back to it.
+    /// The player's own music app, for the system to start in place of
+    /// Sonora Pocket when it cannot start at all.
     fn other_app(&self) -> Option<Box<dyn OtherApp>> {
         None
     }
@@ -250,12 +250,9 @@ pub trait Platform {
     fn stop(&self);
 }
 
-/// The player's own music app, which Sonora Pocket can hand the screen to.
+/// The player's own music app, which the system is handed back to when
+/// Sonora Pocket cannot start at all. The owner has no way to switch to it.
 pub trait OtherApp {
-    /// Its name, as the switch row shows it.
-    fn name(&self) -> String;
-    /// True if the system starts Sonora Pocket rather than it.
-    fn sonora_in_front(&self) -> bool;
     /// Make it the app the system starts. The app then exits and is
     /// started again by the system.
     fn put_in_front(&self) -> io::Result<()>;

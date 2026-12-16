@@ -216,8 +216,6 @@ pub enum Kind {
     ForgetNetworkAsk(String),
     /// A service being removed: how it is going.
     ServiceRemoving,
-    /// Asks before handing the player to its other app.
-    OtherApp,
     About,
     /// About Sonora: the logo, the version, the license and where the
     /// source is.
@@ -533,8 +531,6 @@ pub enum HostAction {
     /// Download the system release this version bundles, and restart into
     /// the system's installer.
     InstallSystem,
-    /// Make the player's other app the one that runs, and stop.
-    SwitchApp,
     /// Light the screen, as a key press would.
     Wake,
     /// Buzz the player's vibration motor for this many milliseconds, this

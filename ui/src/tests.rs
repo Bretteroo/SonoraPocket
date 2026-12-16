@@ -791,25 +791,6 @@ mod wifi {
 }
 
 #[test]
-fn another_app_gets_a_settings_row_that_asks_first() {
-    use crate::list::HostAction;
-    let mut app = app();
-    focus(&mut app, "Settings");
-    keys(&mut app, &[Input::Select]);
-    assert!(!titles(&app).contains(&"Stock Player"));
-    app.set_other_app(Some("Stock Player".into()));
-    focus(&mut app, "Stock Player");
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(titles(&app), ["OK", "Cancel"], "the action first, as CR300 asks");
-    focus(&mut app, "Cancel");
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).kind, Kind::Settings);
-    assert!(app.take_host_actions().is_empty());
-    keys(&mut app, &[Input::Select, Input::Select]);
-    assert_eq!(app.take_host_actions(), [HostAction::SwitchApp]);
-}
-
-#[test]
 fn the_playing_bars_move_while_shown_and_rest_otherwise() {
     use crate::drum::playing_bars;
     let mut app = app();

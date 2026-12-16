@@ -761,8 +761,6 @@ pub struct App {
     pub(crate) toast: String,
     update: Update,
     system_update: SystemUpdate,
-    /// The name of another app the host can hand the player to.
-    other_app: Option<String>,
     pub(crate) wifi: Wifi,
     /// The host has said something about Wi-Fi: it is the one that joins
     /// networks.
@@ -1019,7 +1017,6 @@ impl App {
             toast: String::new(),
             update: Update::Unknown,
             system_update: SystemUpdate::None,
-            other_app: None,
             wifi: Wifi::default(),
             wifi_known: false,
             wifi_expected: false,
@@ -2185,14 +2182,6 @@ impl App {
         matches!(self.top(), Screen::List(l) if l.kind == Kind::Wifi) || matches!(self.top(), Screen::Entry(_))
     }
 
-    /// Name another app the host can hand the player to, or none. It gets
-    /// a row at the end of Settings.
-    pub fn set_other_app(&mut self, name: Option<String>) {
-        if name != self.other_app {
-            self.other_app = name;
-            self.refresh(|_| false);
-        }
-    }
 
     /// The host's news about updating the app.
     /// What there is to say of a system release bundled with this version.
@@ -2966,11 +2955,7 @@ impl App {
                 Entry::opens(t(Key::AboutSystem), Kind::About).say(t(Key::SayAbout)),
                 Entry::opens(t(Key::AboutSonora), Kind::AboutSonora),
                 Entry::new(crate::doom::TITLE, Action::DoomOpen).say(t(Key::SayDoom)),
-            ]
-            .into_iter()
-            .chain(self.other_app.iter().map(|name| Entry::opens(name.clone(), Kind::OtherApp)))
-            .collect(),
-            Kind::OtherApp => vec![Entry::new(t(Key::Ok), Action::Host(HostAction::SwitchApp)), Entry::new(t(Key::Cancel), Action::Cancel)],
+            ],
             // CR300's Controller Settings, as far as this player has them.
             Kind::Controller => vec![
                 Entry::opens_plain(t(Key::Lock), Kind::LockPage).say(t(Key::LockSay)),

@@ -21,7 +21,7 @@ The interface and nearly all of the program are shared; what a player has of its
 - Signal bars in the status line, and a status screen for the connection (address, channel, signal) behind the network's own row.
 - Wi-Fi: a screen to choose a network and type its password on the wheel, shown by itself whenever the player has no connection.
 - It sleeps with the player and finds the speakers again on waking.
-- On the Y2, Reborn, Y2Linux's own player, stays installed: a Settings row switches to it, and holding both volume keys for three seconds switches back.
+- On the Y2, Reborn, Y2Linux's own player, stays installed but cannot be reached from Sonora Pocket, so that its own system updates cannot take Pocket away. If Pocket cannot start at all, the player starts Reborn instead; holding both volume keys for three seconds switches back.
 - Updates over Wi-Fi, signed, with a fallback to the version before.
 
 Not there yet: hidden Wi-Fi networks, a choice of output for the player's own room (it follows what is connected), scripts that need text shaping (Arabic, Hebrew, the Indic scripts).

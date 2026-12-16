@@ -393,12 +393,6 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let (system_news_tx, system_news) = std::sync::mpsc::channel::<SystemUpdate>();
     let updater = update::Updater::new(&root, profile.id, system.clone(), news_in, wake);
     let mut installed = false;
-    let mut switching = false;
-    // Offer the player's own app only when this run is the one the
-    // player started.
-    if let Some(other) = other_app.as_ref().filter(|o| with_platform && o.sonora_in_front()) {
-        app.set_other_app(Some(other.name()));
-    }
     let update_now = flag("--update-now");
     // Look for an update once a week, as Sonora does, the first look 90
     // seconds after starting if a week has passed since the last. The week
@@ -701,7 +695,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 update::News::System(part) => app.set_system_update(part.map_or(SystemUpdate::None, |p| SystemUpdate::Offered(p.release))),
             }
         }
-        if installed || switching {
+        if installed {
             break;
         }
         // A minute of running is taken as running well.
@@ -741,11 +735,6 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                         platform.request_shutdown(true);
                     }
                 }
-                HostAction::SwitchApp => match other_app.as_ref().map(|o| o.put_in_front()) {
-                    Some(Ok(())) => switching = true,
-                    Some(Err(error)) => eprintln!("switch to the other app: {error}"),
-                    None => {}
-                },
                 HostAction::Wake => screen.on(&mut app, platform_ref()),
                 HostAction::Rumble(ms, strength) => {
                     if let Some(motor) = device.haptics() {
@@ -994,7 +983,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         display.sleep();
         platform.stop();
     }
-    if switching || shutdown.is_some() {
+    if shutdown.is_some() {
         if let Some(backend) = &mut backend {
             backend.stop();
         }
@@ -1002,9 +991,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     if let (Some(id), Some(platform)) = (shutdown, &platform) {
         platform.acknowledge_shutdown(&id);
     }
-    if installed || switching {
+    if installed {
         // Anything but success, so the supervisor starts the app again:
-        // the new version, or the other app now that it is in front.
+        // the new version.
         unsafe {
             libc::sync();
         }
