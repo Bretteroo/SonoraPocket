@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <b>A Sonos controller that fits in your pocket.</b><br>
-  A portable, self-contained form of <a href="https://github.com/Bretteroo/Sonora">Sonora</a>, on a music player with a click wheel.
+  <b>A Sonos controller that fits in your pocket.</b><br><br>
+  <b>Sonora Pocket</b> is free software that runs on inexpensive handheld hardware.<br>It's based on <a href="https://github.com/Bretteroo/Sonora">Sonora</a>, the free, project that brings Sonos device control to any device with a browser.
 </p>
 
 <p align="center">
