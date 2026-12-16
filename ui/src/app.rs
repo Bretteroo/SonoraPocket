@@ -1498,6 +1498,9 @@ impl App {
     /// What plays after this song, for Now Playing: the queue's next song,
     /// or what a Connect session says comes next.
     pub(crate) fn next_up(&self) -> Option<String> {
+        if self.is_local() {
+            return self.local_next_words();
+        }
         let zone = self.controlled()?;
         let t = &zone.transport;
         if !t.on_queue() || t.is_external_session || t.track_number == 0 || t.track_number >= t.queue_length {
@@ -1655,9 +1658,17 @@ impl App {
     /// buttons, while Now Playing shows: once a song, then every ten
     /// seconds while it plays, as a button may have been pressed elsewhere.
     fn want_ratings(&mut self) {
-        if !self.shows_now() || self.ratings_token.is_some() || self.is_local() || !self.have_state {
+        if !self.shows_now() || self.ratings_token.is_some() || !self.have_state {
             return;
         }
+        let local_path = if self.is_local() {
+            match self.local_rating_path() {
+                Some(path) => Some(path),
+                None => return,
+            }
+        } else {
+            None
+        };
         let Some(zone) = self.controlled() else { return };
         let t = &zone.transport;
         let Some(sid) = t.service_id.filter(|_| !t.track_uri.is_empty()) else { return };
@@ -1670,7 +1681,8 @@ impl App {
         let token = self.next_id;
         self.next_id += 1;
         self.ratings_token = Some((token, key, sid));
-        self.requests.push(Request::Get { token, path: format!("/api/zones/{}/item-metadata", encode(&uuid)) });
+        let path = local_path.unwrap_or_else(|| format!("/api/zones/{}/item-metadata", encode(&uuid)));
+        self.requests.push(Request::Get { token, path });
     }
 
     /// Press rating button `n`: the service is told, its icon turns at
@@ -1678,7 +1690,8 @@ impl App {
     fn rate(&mut self, n: usize) {
         let Some(zone) = self.controlled() else { return };
         let uuid = zone.uuid.clone();
-        let derived = Self::item_of_uri(&zone.transport.track_uri);
+        let local = self.is_local();
+        let derived = if local { self.local_item_id() } else { Self::item_of_uri(&zone.transport.track_uri) };
         let Some(r) = self.ratings.as_mut() else { return };
         let Some(button) = r.buttons.get_mut(n) else { return };
         if button.inert {
@@ -1696,7 +1709,12 @@ impl App {
         let message = button.message.clone();
         // Read again shortly, for how the service now has it.
         r.age = RATINGS_EVERY - 2.0;
-        self.post(path, body);
+        let rating = button.id.to_string();
+        if local {
+            self.local_rate(&rating, 0);
+        } else {
+            self.post(path, body);
+        }
         if !message.is_empty() {
             self.show_toast(message);
         }
@@ -2539,7 +2557,7 @@ impl App {
                 let sleeping = self.sleep_seconds().map(|left| sleep_clock(left)).unwrap_or_default();
                 rows.push(Entry::opens(t(Key::AlarmsTimers), Kind::AlarmsTimers(false)).lit(!sleeping.is_empty()).value(sleeping).lead("Moon"));
                 // The player's own track is not a speaker's, which Info asks about.
-                rows.push(Entry { dim: !loaded || tr.fixed() || local, ..Entry::opens(t(Key::InfoOptions), Kind::Info).with(Action::OpenInfo(None)).lead("Info") });
+                rows.push(Entry { dim: !loaded || tr.fixed(), ..Entry::opens(t(Key::InfoOptions), Kind::Info).with(Action::OpenInfo(None)).lead("Info") });
                 if !local {
                     rows.push(match zone.group_members.len() {
                         0 | 1 => Entry::opens(t(Key::RoomSettings), Kind::RoomSetup(zone.uuid.clone())),
@@ -2573,17 +2591,11 @@ impl App {
                 let len = self.controlled().map(|z| z.transport.queue_length).unwrap_or(0);
                 let podcast = list.subject.as_deref().is_some_and(|i| i.kind == "podcast");
                 let mut rows = vec![Entry::new(t(if podcast { Key::RemoveEpisode } else { Key::RemoveSong }), Action::RemoveTrack(n))];
-                // The player's own list is the backend's session: it takes
-                // removals, not moves.
-                if !self.is_local() {
-                    rows.push(Entry { dim: n <= 1, ..Entry::new(t(Key::MoveUp), Action::MoveTrack(n, n.saturating_sub(1))) });
-                    rows.push(Entry { dim: n >= len, ..Entry::new(t(Key::MoveDown), Action::MoveTrack(n, n + 2)) });
-                }
+                rows.push(Entry { dim: n <= 1, ..Entry::new(t(Key::MoveUp), Action::MoveTrack(n, n.saturating_sub(1))) });
+                rows.push(Entry { dim: n >= len, ..Entry::new(t(Key::MoveDown), Action::MoveTrack(n, n + 2)) });
                 rows.push(Entry::new(t(Key::Play), Action::Jump(n)));
-                if !self.is_local() {
-                    if let Some(item) = list.subject.clone() {
-                        rows.push(Entry::new(t(Key::InfoOptions), Action::OpenInfo(Some(item))));
-                    }
+                if let Some(item) = list.subject.clone() {
+                    rows.push(Entry::new(t(Key::InfoOptions), Action::OpenInfo(Some(item))));
                 }
                 rows
             }
@@ -3868,9 +3880,7 @@ impl App {
         let t = |k| self.t(k).to_owned();
         let mut rows = vec![Entry::head(""), Entry::new(t(if self.queue_edit { Key::Done } else { Key::EditQueue }), Action::QueueEdit).lead(if self.queue_edit { "Check" } else { "Edit" })];
         if !self.queue_edit {
-            if !self.is_local() {
-                rows.push(Entry::new(t(Key::SaveQueue), Action::SaveQueue).lead("Playlist"));
-            }
+            rows.push(Entry::new(t(Key::SaveQueue), Action::SaveQueue).lead("Playlist"));
             rows.push(Entry::opens(t(Key::ClearQueue), Kind::ConfirmClear).lead("Close"));
         }
         for screen in &mut self.stack {
@@ -5690,6 +5700,12 @@ impl App {
                 };
                 Info::of_item(item, browsing)
             }
+            // The player's own track is an item of its list, or the source
+            // asked for: its transport plays the backend's address.
+            None if self.is_local() => match self.local_item() {
+                Some(item) => Info::of_item(&item, None),
+                None => return,
+            },
             None => match self.controlled() {
                 Some(z) => {
                     let mut info = Info::of_transport(&z.transport);
@@ -5712,7 +5728,13 @@ impl App {
             asks.push((InfoPart::Meta, format!("/api/services/{}/item?item={}&zone={z}", info.sid, encode(&info.provider_id))));
         }
         if item.is_none() {
-            asks.push((InfoPart::ItemMetadata, format!("/api/zones/{z}/item-metadata")));
+            if self.is_local() {
+                if let Some(path) = self.local_rating_path() {
+                    asks.push((InfoPart::ItemMetadata, path));
+                }
+            } else {
+                asks.push((InfoPart::ItemMetadata, format!("/api/zones/{z}/item-metadata")));
+            }
         }
         let mut info = info;
         info.waiting = asks.len();
@@ -6798,6 +6820,8 @@ impl App {
                         let title = entry.text.trim().to_owned();
                         if title.is_empty() {
                             self.stack.push(Screen::Entry(entry));
+                        } else if self.is_local() {
+                            self.local_save(&title);
                         } else if let Some(uuid) = self.controlled().map(|z| z.uuid.clone()) {
                             self.post(format!("/api/queue/{}/save", encode(&uuid)), format!("{{\"title\":{}}}", json_string(&title)));
                             self.show_toast(strings::fill(self.t(Key::QueueSaved), &[("title", &title)]));
@@ -7339,11 +7363,21 @@ impl App {
                 }
                 self.alarm_touched();
             }
+            Action::MoveTrack(from_row, before) if self.is_local() => {
+                self.local_move(from_row.saturating_sub(1) as usize, before.saturating_sub(1) as usize);
+                self.pop();
+            }
             Action::MoveTrack(from_row, before) => {
                 if let Some(uuid) = self.controlled().map(|z| z.uuid.clone()) {
                     self.post(format!("/api/queue/{}/reorder", encode(&uuid)), format!("{{\"start\":{from_row},\"count\":1,\"insert_before\":{before}}}"));
                 }
                 self.pop();
+            }
+            // The player's own list saves only as a new playlist.
+            Action::SaveQueue if self.is_local() => {
+                let mut entry = EntryScreen::new(self.t(Key::SaveQueue).to_owned(), self.t(Key::QueueName).to_owned(), self.t(Key::Ok), self.t(Key::Space), 100);
+                entry.purpose = Purpose::QueueName;
+                self.stack.push(Screen::Entry(entry));
             }
             Action::SaveQueue => {
                 let title = self.t(Key::SaveQueue).to_owned();
