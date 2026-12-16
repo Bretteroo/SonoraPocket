@@ -764,6 +764,25 @@ impl App {
                     fonts.draw(list, &value, left + 62.0 * 0.8 + 8.0, y, dd);
                     y += 13.5 * 0.8 * 1.25 + 4.0;
                 }
+                if screen.kind == Kind::Lyrics {
+                    // CR300's two lines under the cover: dim, and the
+                    // credit fainter.
+                    let (untimed, credit) = self.lyrics_notes();
+                    let size = 12.5 * 0.8;
+                    y += 4.0;
+                    for (words, alpha) in [(untimed, style.dim), (credit, style.dim * 0.7)] {
+                        let Some(words) = words else { continue };
+                        let text = TextStyle { size, weight: 400, color: style.ink.alpha(alpha) };
+                        for line in fonts.wrap(words, text, width, 4) {
+                            if y > screen_h() - 8.0 {
+                                break;
+                            }
+                            fonts.draw(list, &line, left, y, text);
+                            y += size * 1.32;
+                        }
+                        y += 4.0;
+                    }
+                }
                 return;
             }
             _ => {}

@@ -724,7 +724,7 @@ pub struct App {
     /// Frames drawn in the last second, as the host counts them.
     pub(crate) fps: f32,
     /// The words of the song in hand, once looked up, by its key; and the lookup out.
-    lyrics: Option<(String, lyrics::Answer)>,
+    pub(crate) lyrics: Option<(String, lyrics::Answer)>,
     lyrics_token: Option<(u64, String)>,
     /// Seconds since a hand last turned the lyrics.
     lyrics_hand: f32,
@@ -1329,11 +1329,9 @@ impl App {
             Some((k, a)) if *k == song.key() => a,
             _ => return vec![note(Key::LyricsLoading)],
         };
-        let credit = Entry::new(t(Key::LyricsCredit), Action::None).dim();
         match answer {
             Answer::Timed(_) => {
-                let mut rows: Vec<Entry> = self
-                    .timed_lines()
+                self.timed_lines()
                     .unwrap_or_default()
                     .into_iter()
                     .map(|(at, words)| {
@@ -1342,12 +1340,12 @@ impl App {
                         let entry = Entry::new(parts[0].clone(), Action::SeekTo(at));
                         if parts.len() > 1 { entry.detail(parts[1..].join(" ")) } else { entry }
                     })
-                    .collect();
-                rows.push(credit);
-                rows
+                    .collect()
             }
             Answer::Plain(text) => {
-                let mut rows = vec![note(Key::LyricsUntimed)];
+                // That these are not timed, and where they came from, is said
+                // in the left column.
+                let mut rows = Vec::new();
                 for line in text.lines() {
                     if line.trim().is_empty() {
                         rows.push(Entry::new("", Action::None));
@@ -1355,12 +1353,26 @@ impl App {
                         rows.extend(lyrics::wrap(line.trim(), fits).into_iter().map(|w| Entry::new(w, Action::None)));
                     }
                 }
-                rows.push(credit);
                 rows
             }
             Answer::Instrumental => vec![note(Key::LyricsInstrumental)],
             Answer::None => vec![note(Key::LyricsNone)],
             Answer::Error => vec![note(Key::LyricsError)],
+        }
+    }
+
+    /// What the lyrics page says under the song at its left, as CR300
+    /// does: that the words are not timed, when they are not, and where
+    /// words of either kind came from.
+    pub(crate) fn lyrics_notes(&self) -> (Option<&'static str>, Option<&'static str>) {
+        let song = self.lyrics_song().map(|s| s.key());
+        match &self.lyrics {
+            Some((k, a)) if self.settings.lyrics_agreed && Some(k) == song.as_ref() => match a {
+                Answer::Plain(_) => (Some(self.t(Key::LyricsUntimed)), Some(self.t(Key::LyricsCredit))),
+                Answer::Timed(_) => (None, Some(self.t(Key::LyricsCredit))),
+                _ => (None, None),
+            },
+            _ => (None, None),
         }
     }
 
@@ -4017,7 +4029,7 @@ impl App {
 
     /// Rebuild every list that is made from state, and fetch again those
     /// of the kinds `refetch` picks.
-    fn refresh(&mut self, refetch: impl Fn(&Kind) -> bool) {
+    pub(crate) fn refresh(&mut self, refetch: impl Fn(&Kind) -> bool) {
         for at in 0..self.stack.len() {
             let Screen::List(list) = &self.stack[at] else { continue };
             if list.kind.fetched() {

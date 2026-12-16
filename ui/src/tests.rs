@@ -906,11 +906,14 @@ fn lyrics_ask_first_then_follow_the_song_and_a_line_seeks() {
         .expect("the song is looked up once agreed");
     assert_eq!((song.title.as_str(), song.artist.as_str(), song.duration), ("Window Seat", "The Low Tides", 238.0));
     assert_eq!(titles(&app), ["Looking for lyrics…"]);
+    assert_eq!(app.lyrics_notes(), (None, None), "nothing to credit until words come");
 
     let lines = vec![(12.0, "First line".to_owned()), (100.0, "".to_owned()), (106.0, "The line being sung".to_owned()), (130.0, "Later".to_owned())];
     app.event(Event::Reply { token, result: Ok(encode(&Answer::Timed(lines))) });
-    // A line of music before the late singing, a note for the break, the credit last.
-    assert_eq!(titles(&app), ["\u{266a}", "First line", "\u{266a}", "The line being sung", "Later", "Lyrics from LRCLIB"]);
+    // A line of music before the late singing, and a note for the break.
+    // The credit is under the song at the left, not a row.
+    assert_eq!(titles(&app), ["\u{266a}", "First line", "\u{266a}", "The line being sung", "Later"]);
+    assert_eq!(app.lyrics_notes(), (None, Some("Lyrics from LRCLIB")));
     assert_eq!(list(&app).focused().unwrap().title, "The line being sung", "the line being sung is on the line");
 
     // A hand on the words keeps them there; a press on a line takes the song to it.
@@ -918,6 +921,15 @@ fn lyrics_ask_first_then_follow_the_song_and_a_line_seeks() {
     assert_eq!(list(&app).focused().unwrap().title, "Later");
     keys(&mut app, &[Input::Select]);
     assert_eq!(posts(&mut app), [(format!("{STUDY}/seek"), "{\"position\":\"0:02:10\"}".to_owned())]);
+
+    // Words with no timings: the rows are the words alone, and the left
+    // column says they are not timed, over the credit.
+    app.lyrics = app.lyrics.take().map(|(k, _)| (k, Answer::Plain("One\nTwo".into())));
+    app.refresh(|_| false);
+    assert_eq!(titles(&app), ["One", "Two"]);
+    let (untimed, credit) = app.lyrics_notes();
+    assert!(untimed.is_some_and(|w| !w.is_empty()));
+    assert_eq!(credit, Some("Lyrics from LRCLIB"));
 }
 
 #[test]
