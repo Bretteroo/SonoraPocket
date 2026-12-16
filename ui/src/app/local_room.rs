@@ -27,12 +27,16 @@ const LOCAL_GROUP: &str = "SONORA_POCKET_PLAYER:0";
 pub enum LocalOut {
     /// Fetch this and play it from the start: a backend path, or a URL.
     Play(String),
+    /// The same, for the track after one that ended by itself: what is
+    /// left of that one is kept, to fade under this one or play out before it.
+    Follow(String),
     Pause,
     Resume,
     Stop,
     /// The level, 0.0 to 1.0, muting included.
     Gain(f32),
-    /// Overlap each track's end with the next one's start, or not.
+    /// Whether the end of what plays overlaps the next track's start: the
+    /// setting, where there is a track of the list to go to.
     Crossfade(bool),
 }
 
@@ -111,6 +115,10 @@ pub(crate) struct Local {
     seed: u64,
     /// When the sleep timer pauses the room, in the app's UTC seconds.
     sleep_at: Option<i64>,
+    /// The track asked for comes after one that ended by itself.
+    following: bool,
+    /// What the host was last told about crossing the end of what plays.
+    crossing: bool,
     tokens: HashMap<u64, Ask>,
     out: Vec<LocalOut>,
 }
@@ -184,10 +192,8 @@ impl App {
     pub fn set_local_player(&mut self) {
         self.local.get_or_insert_with(Local::default);
         let gain = self.local_gain();
-        let crossfade = self.settings.local_crossfade;
         if let Some(local) = &mut self.local {
             local.out.push(LocalOut::Gain(gain));
-            local.out.push(LocalOut::Crossfade(crossfade));
         }
         self.place_local();
         if self.settings.room == LOCAL_UUID && self.room != LOCAL_UUID {
@@ -229,7 +235,12 @@ impl App {
             let detail = self.t(Key::PlayerCannotPlay).to_owned();
             self.local_refused(detail);
         }
-        if !self.local_next(false) {
+        if self.local_next(false) {
+            // What is left of the track that ended is kept for this one.
+            if let Some(local) = &mut self.local {
+                local.following = !failed;
+            }
+        } else {
             if let Some(local) = &mut self.local {
                 local.out.push(LocalOut::Stop);
             }
@@ -314,7 +325,18 @@ impl App {
         let mode = local.mode.clone();
         let crossfade = self.settings.local_crossfade;
         let can_next = station || local.step(1, true).is_some();
+        // The end of what plays is crossed where the room plays through
+        // its list, the track is not repeated on itself, and there is a
+        // track to go to (Sonora's own room).
+        let crossing = crossfade && !station && count > 0 && local.repeat() != 2 && local.step(1, false).is_some();
+        let told = local.crossing;
         let can_previous = local.step(-1, true).is_some();
+        if crossing != told {
+            if let Some(local) = &mut self.local {
+                local.crossing = crossing;
+                local.out.push(LocalOut::Crossfade(crossing));
+            }
+        }
         let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == LOCAL_UUID) else { return };
         let t = &mut zone.transport;
         let state = match (loaded, playing) {
@@ -331,7 +353,9 @@ impl App {
         // A list can be shuffled and repeated; a station cannot.
         t.can_shuffle = !station && count > 0;
         t.can_repeat = !station && count > 0;
-        t.can_crossfade = !station;
+        // Offered while the room plays through a list: a station, a live
+        // stream and a lone track have nothing to fade into.
+        t.can_crossfade = !station && count > 0;
         t.crossfade = crossfade;
         t.play_mode = if station || mode.is_empty() { "NORMAL".to_owned() } else { mode };
         t.queue_length = count as u32;
@@ -361,6 +385,11 @@ impl App {
         self.next_id += 1;
         if let Some(local) = &mut self.local {
             local.tokens.insert(token, ask);
+            // A track asked for is the owner's choice unless the one
+            // before it ended by itself (`local_ended` says so after).
+            if ask == Ask::Stream {
+                local.following = false;
+            }
         }
         self.requests.push(Request::Get { token, path });
     }
@@ -448,7 +477,8 @@ impl App {
         }
         local.url = answer.url.clone();
         local.playing = true;
-        local.out.push(LocalOut::Play(answer.url.clone()));
+        let follow = std::mem::take(&mut local.following);
+        local.out.push(if follow { LocalOut::Follow(answer.url.clone()) } else { LocalOut::Play(answer.url.clone()) });
         let asked = local.asked.clone();
         let listed = local.index.and_then(|i| local.queue.get(i)).cloned();
         let track = answer.track.clone().unwrap_or_default();
@@ -646,7 +676,6 @@ impl App {
             }
             "crossfade" => {
                 let on = value.get("enabled").and_then(|v| v.as_bool()).unwrap_or(!self.settings.local_crossfade);
-                local.out.push(LocalOut::Crossfade(on));
                 self.settings.local_crossfade = on;
                 self.settings_dirty = true;
                 self.local_mark(None);
@@ -951,11 +980,34 @@ mod tests {
         let mut app = app();
         album(&mut app, 2);
         assert!(app.controlled().unwrap().transport.can_crossfade);
+        app.take_local_out();
         app.local_command("crossfade", r#"{"enabled":true}"#);
+        // The first of two tracks has one to fade into.
         assert_eq!(app.take_local_out(), vec![LocalOut::Crossfade(true)]);
         assert!(app.controlled().unwrap().transport.crossfade);
         assert!(app.settings().local_crossfade, "kept for the next start");
+        // Repeated on itself, a track is not crossed.
+        app.local_command("playmode", r#"{"mode":"REPEAT_ONE"}"#);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Crossfade(false)]);
+        app.local_command("playmode", r#"{"mode":"NORMAL"}"#);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Crossfade(true)]);
+        // The track after one that ended by itself keeps what is left of
+        // it; one the owner chose does not. The last has nothing after it.
         assert!(app.take_requests().is_empty(), "nothing goes to a speaker");
+        let next = |app: &mut App, to: usize, body: &str| {
+            let (token, path) = app.take_requests().into_iter().find_map(|r| match r {
+                Request::Get { token, path } => Some((token, path)),
+                _ => None,
+            }).expect("the track is asked for");
+            assert!(path.ends_with(&format!("index={to}")), "{path}");
+            assert!(app.local_reply(token, &Ok(body.to_owned())));
+        };
+        app.local_ended(false);
+        next(&mut app, 1, r#"{"url":"/api/stream/audio/k2","index":1}"#);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Follow("/api/stream/audio/k2".into()), LocalOut::Crossfade(false)]);
+        app.local_command("transport/previous", "{}");
+        next(&mut app, 0, r#"{"url":"/api/stream/audio/k1","index":0}"#);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Play("/api/stream/audio/k1".into()), LocalOut::Crossfade(true)]);
     }
 
     fn posted(app: &mut App) -> Vec<(String, String)> {

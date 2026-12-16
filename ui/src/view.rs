@@ -550,6 +550,78 @@ impl App {
     /// The column at a list's left: the page's own panel, or the row on
     /// the line, its picture large with its name and what is under it in
     /// full (CR300's preview). A row with no picture leaves it clear.
+    /// The lyrics page's rows under its cover (CR300): the song, its
+    /// artist, and the service with its small logo before its name. The
+    /// names are dim and the values in ink; an empty row is left out, and a
+    /// value too long to fit moves along as Now Playing's lines do, cut at
+    /// the edge. Returns where they end.
+    fn draw_lyrics_rows(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, left: f32, top: f32, width: f32) -> f32 {
+        use crate::app::{marquee_at, MARQUEE_GAP, MARQUEE_PREPARE, MARQUEE_SPEED};
+        let name = TextStyle { size: 12.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        let value = TextStyle { size: 12.5 * 0.8, weight: 400, color: style.ink };
+        let row = (16.0 * 0.8_f32).round() + 3.0;
+        let (song, artist) = self.lyrics_named();
+        let logo = self.controlled().and_then(|z| self.service_logo(z)).map(|p| App::art_id(&p)).filter(|id| self.images.contains(*id));
+        // Each row: what stands before the value, and the value.
+        let rows: Vec<(Option<String>, String)> = vec![
+            (Some(format!("{}:", self.t(Key::InfoSong))), song),
+            (Some(format!("{}:", self.t(Key::InfoArtist))), artist),
+            (None, self.source_name()),
+        ]
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+        // Where each value starts, and the room it has.
+        let side = (16.0 * 0.8_f32).round();
+        let starts: Vec<f32> = rows
+            .iter()
+            .map(|(label, _)| match label {
+                Some(label) => left + fonts.width(label, name) + 5.0,
+                None if logo.is_some() => left + side + 6.0 * 0.8,
+                None => left,
+            })
+            .collect();
+        let runs: Vec<Option<f32>> = rows
+            .iter()
+            .zip(&starts)
+            .map(|((_, v), x)| {
+                let (tw, room) = (fonts.width(v, value), left + width - x);
+                (tw > room).then(|| tw + (MARQUEE_GAP * room).round())
+            })
+            .collect();
+        let lines = format!("lyrics\n{}", rows.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>().join("\n"));
+        if *self.scroll_lines.borrow() != lines {
+            *self.scroll_lines.borrow_mut() = lines;
+            self.scroll_time.set(0.0);
+        }
+        let moving = marquee_at(self.scroll_time.get(), &runs);
+        let mut y = top;
+        for (n, ((label, text), x)) in rows.iter().zip(&starts).enumerate() {
+            let baseline = y + row / 2.0 + value.size * 0.36;
+            match label {
+                Some(label) => {
+                    fonts.draw(list, label, left, baseline, name);
+                }
+                None => {
+                    if let Some(id) = logo {
+                        list.image(Rect::new(left, (y + (row - side) / 2.0).round(), side, side), id, 1.0);
+                    }
+                }
+            }
+            let p = match (runs[n], moving) {
+                (Some(distance), Some((at, s))) if at == n => ((s - MARQUEE_PREPARE).max(0.0) * MARQUEE_SPEED).min(distance),
+                _ => 0.0,
+            };
+            fonts.draw_clipped(list, text, x - p, baseline, value, *x, left + width);
+            if let (true, Some(distance)) = (p > 0.0, runs[n]) {
+                fonts.draw_clipped(list, text, x - p + distance, baseline, value, *x, left + width);
+            }
+            y += row;
+        }
+        *self.scroll_runs.borrow_mut() = runs;
+        y
+    }
+
     fn draw_side(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, screen: &crate::list::ListScreen) {
         let (left, width) = (21.0, SIDE_LIST_AT - 21.0 - 12.0);
         let dim = TextStyle { size: 14.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
@@ -735,22 +807,23 @@ impl App {
             // The cover, and the lines that say what it is.
             Kind::Info | Kind::Lyrics => {
                 let side = 112.0 * 0.8;
-                let top = 128.0 * 0.8 - 26.0;
+                // The lyrics page's column stands higher, under a heading
+                // with no lines of its own.
+                let top = if screen.kind == Kind::Lyrics { crate::list::STATUS_H + crate::list::HEADING_H + 4.0 } else { 128.0 * 0.8 - 26.0 };
                 let art = if screen.kind == Kind::Info { self.info_art() } else { self.cover().filter(|c| c.1).map(|c| c.0) };
                 match art {
                     Some(id) => list.image(Rect::new(left, top, side, side), id, 1.0),
                     None => list.fill(Rect::new(left, top, side, side), 8.0 * 0.8, style.ink.alpha(0.07)),
                 }
                 let mut y = top + side + 10.0 + 13.5 * 0.8;
+                if screen.kind == Kind::Lyrics {
+                    y = self.draw_lyrics_rows(list, fonts, style, left, top + side + 8.0, width) + 6.0 + 13.5 * 0.8;
+                }
                 let lines: Vec<(String, String)> = if screen.kind == Kind::Info {
                     self.info_leaders()
                 } else {
-                    let t = self.controlled().map(|z| z.transport.clone()).unwrap_or_default();
-                    let mut l = vec![(self.t(Key::InfoSong).to_owned(), crate::model::words(&t.title).to_owned()), (self.t(Key::InfoArtist).to_owned(), crate::model::words(&t.artist).to_owned())];
-                    if let Some(next) = self.next_up() {
-                        l.push((self.t(Key::NextUp).to_owned(), next));
-                    }
-                    l
+                    // The song has rows of its own (`draw_lyrics_rows`).
+                    self.next_up().map(|next| (self.t(Key::NextUp).to_owned(), next)).into_iter().collect()
                 };
                 let dt = TextStyle { size: 11.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim * 0.7) };
                 let dd = TextStyle { size: 13.5 * 0.8, weight: 400, color: style.ink };

@@ -1832,7 +1832,15 @@ impl App {
     pub(crate) fn source_line(&self) -> String {
         let Some(zone) = self.controlled() else { return String::new() };
         let t = &zone.transport;
-        let source = if !t.service_name.is_empty() {
+        let place = if t.source == "queue" && !t.is_external_session && t.track_number > 0 && t.queue_length > 0 { format!("{} / {}", t.track_number, t.queue_length) } else { String::new() };
+        [self.source_name(), place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  \u{b7}  ")
+    }
+
+    /// The service playing, by its own name, or the kind of source.
+    pub(crate) fn source_name(&self) -> String {
+        let Some(zone) = self.controlled() else { return String::new() };
+        let t = &zone.transport;
+        if !t.service_name.is_empty() {
             t.service_name.clone()
         } else {
             let key = match t.source.as_str() {
@@ -1852,9 +1860,17 @@ impl App {
                 _ => Some(Key::SourceUnknown),
             };
             key.map(|k| self.t(k).to_owned()).unwrap_or_default()
-        };
-        let place = if t.source == "queue" && !t.is_external_session && t.track_number > 0 && t.queue_length > 0 { format!("{} / {}", t.track_number, t.queue_length) } else { String::new() };
-        [source, place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  \u{b7}  ")
+        }
+    }
+
+    /// The song and the artist the lyrics page names: those the words are
+    /// looked up for (a station's are the ones its own text names), or the
+    /// room's title and artist when there is no such song.
+    pub(crate) fn lyrics_named(&self) -> (String, String) {
+        match self.lyrics_song() {
+            Some(song) => (song.title, song.artist),
+            None => self.controlled().map(|z| (crate::model::words(&z.transport.title).to_owned(), crate::model::words(&z.transport.artist).to_owned())).unwrap_or_default(),
+        }
     }
 
     /// The station a song comes from, where the page does not say it
@@ -7835,7 +7851,7 @@ impl App {
         }
         // Now Playing's long lines take turns moving, drawn again only
         // while one moves.
-        if self.shows_now() {
+        if self.shows_now() || matches!(self.top(), Screen::List(l) if l.kind == Kind::Lyrics) {
             let runs = self.scroll_runs.borrow().clone();
             if runs.iter().any(Option::is_some) {
                 let before = self.scroll_time.get();
