@@ -10,8 +10,8 @@ You need a Windows or Linux computer, the Y2's USB cable, and a 2.4 GHz Wi-Fi ne
   - https://github.com/Bretteroo/SonoraPocket/releases
 
 - The Innioasis Y2 firmware `y2_v3.2.0_FM-20260813`
-  - https://www.innioasis.com/pages/support-details?type=y-2.
-    - This holds the wifi firmware that only Innioasis is authorized to distribute.
+  - https://www.innioasis.com/pages/support-details?type=y-2
+    - This holds the Wi-Fi and Bluetooth firmware, which Sonora Pocket can't include.
 
 - SP Flash Tool version `5.2032` (Windows or Linux only)
   - https://spflashtools.com/
@@ -27,13 +27,13 @@ Unzip all three to separate folders.
 4. Click Download, then plug in the player.
 5. Progress bars will begin to appear showing you the status of the transfer.  When a green check appears, unplug the player and press its power button.
 
-You're done!
-
 ## 3. Enable Wi-Fi
 
 1. Plug the player into the computer again. It'll show up as a drive.
 2. Copy `system.img` from the **Innioasis firmware folder** into the player's `Firmware` folder.
-3. Wait a few seconds. If all goes as planned, the file will disappear and the Firmware folder along with it.  That means the file has been successfully integrated and Wifi is now enabled on your device.
+3. Wait a few seconds. If all goes as planned, the file will disappear and the Firmware folder along with it.  That means the file has been successfully integrated and Wi-Fi is now enabled on your device.
+
+You're done!
 
 ## Congratulations!
 
@@ -45,14 +45,20 @@ Sonora Pocket will check GitHub weekly for new releases, or you can manually ask
 
 ## Revert to Stock Innioasis Firmware
 
-If you decide that Sonora Pocket is not for you, you can always restore it to back to its factory firmware:
+If you decide that Sonora Pocket is not for you, you can always restore it back to its factory firmware. This wipes the entire device and returns it to its factory state.
 
 1. Turn the player **off**.
 2. Open SP Flash Tool. On the Download tab, for the **Scatter-loading File**, select `MT6582_Android_scatter.txt` from the **Innioasis Y2 Firmware** folder.
-3. Ensure the dropdown menu is set to "Download Only", and that the four rows have their checkboxes checked.
+3. Ensure the dropdown menu is set to "Download Only". Innioasis's scatter file checks many rows on its own: uncheck all of them, then check only these four:
+   - BOOTIMG (`boot.img`)
+   - RECOVERY (`recovery.img`)
+   - ANDROID (`system.img`)
+   - USRDATA (`userdata.img`)
+
+   Never check PRELOADER, UBOOT, MBR, EBR1, EBR2, NVRAM, PROTECT_F, PROTECT_S or SECCFG. They hold the player's boot code, the map of its storage and its own radio calibration; writing them can leave the player unable to start or to be flashed again.
 4. Click Download, then plug in the player.
 5. Progress bars will begin to appear showing you the status of the transfer.  When a green check appears, unplug the player and press its power button.
 
 You're done!
 
-If stock isn't doing it for you, you've got <a href="https://innioasis.app/firmware.html?model=Y2">half a dozen other good options</a> to choose from!
+If stock isn't doing it for you, you've got [half a dozen other good options](https://innioasis.app/firmware.html?model=Y2) to choose from!
