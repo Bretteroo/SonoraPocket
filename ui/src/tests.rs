@@ -682,9 +682,9 @@ mod wifi {
         app.set_wifi(Wifi { needed: true, scanning: true, ..Default::default() });
         assert!(app.connecting_shown(), "the networks are not shown unasked");
         assert!(app.connecting_words().1.is_some(), "OK is offered");
-        // Its logo is made and drawn, with no household.
+        // The wordmark is drawn, with no household.
         app.tick(0.0);
-        assert!(app.images().ids().any(|id| id >> 16 == 0x424f_4f54_0001));
+        assert!(app.images().contains(crate::splash::WORDMARK_ID));
         let mut fonts = Fonts::new();
         let mut draw = DrawList::default();
         app.draw(&mut draw, &mut fonts);
@@ -1640,21 +1640,21 @@ fn doom_says_so_when_it_is_not_on_the_player() {
 }
 
 #[test]
-fn the_screen_comes_on_with_the_name_and_then_leaves_the_app() {
-    let mut app = App::new(Settings::default(), crate::device::TEST);
+fn the_screen_comes_on_with_the_wordmark_which_waits_for_the_speakers_then_rises() {
+    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
     assert!(app.boot.is_some());
-    assert!(app.images().ids().any(|id| id >> 32 == 0x424f_4f54));
+    assert!(app.images().contains(crate::splash::WORDMARK_ID));
     assert_eq!(app.wake_in(), Some(0.0));
-    let mut age = 0.0;
-    while age < crate::boot::LENGTH + 0.2 {
+    for _ in 0..120 {
         app.tick(1.0 / 30.0);
-        age += 1.0 / 30.0;
     }
-    assert!(app.boot.is_none());
-    // The boot's own pictures; the logo the screen that finds the
-    // speakers keeps is another set.
-    let left: Vec<_> = app.images().ids().filter(|id| id >> 16 == 0x424f_4f54_0000).collect();
-    assert!(left.is_empty(), "pictures left behind: {left:x?}");
+    assert!(app.boot.is_some(), "no speakers yet: the wordmark waits");
+    app.event(Event::Online(true));
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    for _ in 0..40 {
+        app.tick(1.0 / 30.0);
+    }
+    assert!(app.boot.is_none(), "risen and gone");
 }
 
 /// The sample house with Porch and Garage moved into an S1 household of

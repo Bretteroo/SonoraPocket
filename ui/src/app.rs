@@ -1050,24 +1050,24 @@ impl App {
         // a buzz in the hand.
         app.sound(Sound::Boot);
         app.host_actions.push(HostAction::Rumble(BOOT_RUMBLE_MS, 0xffff));
-        let style = *app.style();
-        app.boot = Some(crate::boot::Boot::start(&mut app.images, &style));
+        crate::splash::load(&mut app.images);
+        app.boot = Some(crate::boot::Boot::start(&mut app.images));
         app
     }
 
     /// The screen coming on as it is `age` seconds in, from the start, to
     /// look at it.
     pub fn boot_at(&mut self, age: f32) {
-        let style = *self.style();
-        let mut boot = crate::boot::Boot::start(&mut self.images, &style);
+        let mut boot = crate::boot::Boot::start(&mut self.images);
+        let waiting = self.connecting_shown();
         let mut gone = 0.0;
         while gone + 0.05 <= age {
-            if !boot.tick(0.05, &mut self.images, &style) {
+            if !boot.tick(0.05, waiting) {
                 return;
             }
             gone += 0.05;
         }
-        boot.tick(age - gone, &mut self.images, &style);
+        boot.tick(age - gone, waiting);
         self.boot = Some(boot);
     }
 
@@ -1076,9 +1076,7 @@ impl App {
     pub fn skip_boot(&mut self) {
         // The buzz goes with it.
         self.host_actions.retain(|a| !matches!(a, HostAction::Rumble(..)));
-        if let Some(mut boot) = self.boot.take() {
-            let style = *self.style();
-            while boot.tick(1.0, &mut self.images, &style) {}
+        if self.boot.take().is_some() {
             self.dirty = true;
         }
     }
@@ -7704,9 +7702,14 @@ impl App {
         let over = if crate::style::contrast(crate::color::Color::BLACK, accent) >= crate::style::contrast(crate::color::Color::WHITE, accent) { crate::color::Color::BLACK } else { crate::color::Color::WHITE };
         self.row_glyphs.tint(&mut self.images, dim, accent, over);
         crate::flag::load(&mut self.images);
-        // The logo on the screen that finds the speakers, made while that
-        // screen is in front, in the style worn.
-        if self.connecting_shown() || matches!(self.top(), Screen::List(l) if l.kind == Kind::AboutSonora) {
+        if self.connecting_shown() && self.wifi_known && self.wifi.connected.is_some() {
+            let was = self.searching_for;
+            self.searching_for += real_dt;
+            dirty |= was < SEARCH_HINT_AFTER && self.searching_for >= SEARCH_HINT_AFTER;
+        }
+        // The logo on About Sonora, made while that page is in front, in
+        // the style worn.
+        if matches!(self.top(), Screen::List(l) if l.kind == Kind::AboutSonora) {
             let index = self.worn_index();
             if self.logo_for != Some(index) {
                 let style = *self.style();
@@ -7714,20 +7717,18 @@ impl App {
                 self.logo_for = Some(index);
                 dirty = true;
             }
-            if self.connecting_shown() && self.wifi_known && self.wifi.connected.is_some() {
-                let was = self.searching_for;
-                self.searching_for += real_dt;
-                dirty |= was < SEARCH_HINT_AFTER && self.searching_for >= SEARCH_HINT_AFTER;
-            }
         } else if self.logo_for.take().is_some() {
             crate::boot::drop_logo(&mut self.images);
         }
         if let Some(mut boot) = self.boot.take() {
-            let style = *self.style();
-            if boot.tick(real_dt, &mut self.images, &style) {
-                self.boot = Some(boot);
+            if boot.moving() {
+                dirty = true;
             }
-            dirty = true;
+            if boot.tick(real_dt, self.connecting_shown()) {
+                self.boot = Some(boot);
+            } else {
+                dirty = true;
+            }
         }
         self.wheel_run.2 += real_dt;
         self.uptime += real_dt;

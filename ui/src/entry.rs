@@ -197,8 +197,16 @@ impl EntryScreen {
             *at = (*at as i32 + steps).clamp(0, forms.len() as i32 - 1) as usize;
             return;
         }
-        let n = self.cells().len() as i32;
-        self.focus = (self.focus as i32 + steps).rem_euclid(n) as usize;
+        // A step at a time, passing over a Done that cannot be pressed.
+        let cells = self.cells();
+        let n = cells.len() as i32;
+        let way = steps.signum();
+        for _ in 0..steps.abs() {
+            self.focus = (self.focus as i32 + way).rem_euclid(n) as usize;
+            if cells[self.focus] == Cell::Done && !self.can_finish() {
+                self.focus = (self.focus as i32 + way).rem_euclid(n) as usize;
+            }
+        }
     }
 
     /// Go to the first key of the next row, or of this or the last one.
@@ -503,10 +511,7 @@ mod tests {
         let mut e = entry();
         e.purpose = Purpose::RoomName;
         e.turn(-1);
-        assert_eq!(e.focused(), Cell::Done);
-        assert_eq!(e.select(), Outcome::None, "nothing typed, nothing to finish");
-        e.turn(-1);
-        assert_eq!(e.focused(), Cell::Space);
+        assert_eq!(e.focused(), Cell::Space, "nothing typed: Done is passed over");
         e.select();
         e.turn(-1);
         e.select();
@@ -529,9 +534,12 @@ mod tests {
         e.text = "1234567".into();
         assert!(!e.can_finish());
         e.turn(-1);
-        assert_eq!(e.focused(), Cell::Done);
-        assert_eq!(e.select(), Outcome::None, "seven is too few");
+        assert_eq!(e.focused(), Cell::Space, "the wheel passes over a dim Done");
+        e.turn(1);
+        assert_eq!(e.focused(), Cell::Char('q'), "both ways");
         e.text.push('8');
+        e.turn(-1);
+        assert_eq!(e.focused(), Cell::Done);
         assert_eq!(e.select(), Outcome::Done);
     }
 

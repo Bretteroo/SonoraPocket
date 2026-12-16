@@ -248,8 +248,11 @@ impl App {
         let (album, album_lh) = if stage { (TextStyle { size: 15.5 * k, weight: 400, color: dim }, 15.5 * k * 1.3) } else { (TextStyle { size: 13.0 * k, weight: 400, color: faint }, 13.0 * k * 1.3) };
         let source_style = TextStyle { size: if stage { 13.0 * k } else { 12.0 * k }, weight: 400, color: if stage { dim } else { faint } };
         let logo_side = (18.0 * k).round();
-        let titles = if title_lines > 1 { fonts.wrap(&heading, title, w, title_lines) } else { vec![fonts.fit(&heading, title, w).into_owned()] };
-        let titles: Vec<String> = titles.into_iter().filter(|l| !l.is_empty()).collect();
+        // On the stage the title runs on to a second line, which moves
+        // like the lines under it when it is still too long; in the column
+        // it is one line, which moves.
+        let (title_first, title_rest) = if title_lines > 1 { fonts.first_line(&heading, title, w) } else { (heading.clone(), String::new()) };
+        let titles: Vec<String> = [title_first, title_rest.clone()].into_iter().filter(|l| !l.is_empty()).collect();
         let paused = t.state == "PAUSED_PLAYBACK";
         let open = crate::ease::ease(self.format_open);
         let format = if t.is_playing || paused { crate::audio_format::of(t).filter(|_| open > 0.0) } else { None };
@@ -263,10 +266,11 @@ impl App {
         let rating_side = (22.0 * k).round();
 
         // A line too long for its place takes its turn to move, as
-        // CR300's do: the title in the column, the artist and the album.
-        // On the stage the title has two lines instead. New lines, or the
-        // page changing shape, start again from rest.
-        let marquee_lines: [(&str, TextStyle, bool); 3] = [(&heading, title, !stage), (&second, artist, true), (&third, album, true)];
+        // CR300's do: the title, the artist and the album. On the stage the
+        // title's second line is the one that moves. New lines, or the page
+        // changing shape, start again from rest.
+        let title_moving: &str = if stage { &title_rest } else { &heading };
+        let marquee_lines: [(&str, TextStyle, bool); 3] = [(title_moving, title, true), (&second, artist, true), (&third, album, true)];
         let runs: Vec<Option<f32>> = marquee_lines
             .iter()
             .map(|(text, look, moves)| {
@@ -363,8 +367,13 @@ impl App {
             y += source_h;
             let at = list.cmds.len();
             let first = y;
-            for line in &titles {
-                fonts.draw(list, line, x, baseline(y, title_lh, title.size), title);
+            for (n, line) in titles.iter().enumerate() {
+                if n == 0 {
+                    let line = fonts.fit(line, title, w).into_owned();
+                    fonts.draw(list, &line, x, baseline(y, title_lh, title.size), title);
+                } else {
+                    marquee(list, fonts, 0, line, baseline(y, title_lh, title.size), title);
+                }
                 y += title_lh;
             }
             group(list, TITLE, at, x, first);

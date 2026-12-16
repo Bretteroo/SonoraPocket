@@ -214,6 +214,7 @@ fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     profiles(&manifest.join("../devices"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::build(&manifest.join("styles"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
+    styles::wordmark(&manifest, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     let keys_file = manifest.join("strings/keys.txt");
     println!("cargo:rerun-if-changed={}", keys_file.display());
     println!("cargo:rerun-if-env-changed=SONORA_SRC");

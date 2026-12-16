@@ -8,7 +8,7 @@ Y2LINUX_RELEASE is Y2Linux's first-install release, unpacked (the folder
 with MT6582_Android_scatter.txt) or as its zip. The Sonora Pocket release
 is the Y2's in dist/ (scripts/build-release.sh y2).
 
-The package is that release's four images and scatter file, with two
+The package is that release's four images and scatter file, with these
 changes, so one flash with SP Flash Tool leaves a player that starts
 Sonora Pocket:
 
@@ -16,6 +16,10 @@ Sonora Pocket:
   beside it as /usr/bin/reborn.orig (what `sonora-pocket --front sonora`
   does on a player), and /etc/init.d/S91sonora-keys is the watcher that
   brings Sonora Pocket back from Reborn.
+- The boot splash, in BOOTIMG's ramdisk (/sbin/reborn-splash) and in
+  Y2ROOT (/usr/libexec/reborn-splash), is Sonora Pocket's load screen
+  (devices/y2/splash, built by devices/y2/scripts/build-splash.sh), and
+  /etc/init.d/S01sonora-version tells it the app's version.
 - Y2DATA: Sonora Pocket and its runtime are installed in
   /data/apps/sonora, as devices/y2/scripts/install.sh installs them.
 
@@ -29,16 +33,20 @@ itself) is not touched. Build it from the same Y2Linux release a Sonora
 Pocket release bundles (devices/y2/scripts/bundle-system.sh).
 
 The images are changed with debugfs, so nothing needs root, and each is
-checked with e2fsck afterward. Needs e2fsprogs (debugfs, e2fsck).
+checked with e2fsck afterward. Needs e2fsprogs (debugfs, e2fsck). The
+boot image's ramdisk is unpacked, the splash put in it, and packed again
+as it was (gzip, MediaTek's ramdisk header, the boot image's checksum).
 """
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -59,6 +67,7 @@ RESTORE_SCATTER = "MT6582_preserve_data_scatter.txt"
 RESTORE_IMAGES = ["BOOTIMG.img", "Y2ROOT.img"]
 RESTORE_ROWS = {"BOOTIMG": "BOOTIMG.img", "ANDROID": "Y2ROOT.img"}
 ROOT = "/data/apps/sonora"
+SPLASH = TOP / "target" / "y2-splash" / "reborn-splash"
 
 
 def fail(message):
@@ -224,7 +233,9 @@ def main():
         if versions.get("release_version") != platform("release") and not args.untested:
             fail(f"Y2Linux {versions.get('release_version')} is not the release in PLATFORM ({platform('release')}); test on it, move PLATFORM, or pass --untested")
 
-        sonora_in_front(root_img)
+        splash = the_splash()
+        sonora_in_front(root_img, splash)
+        splash_in_boot(package / "BOOTIMG.img", splash)
 
         # The data: Sonora Pocket installed as install.sh lays it out.
         staging = scratch / "sonora"
@@ -254,6 +265,8 @@ def main():
             "whose release publishes the corresponding sources of every package in these images,\n"
             "and this Sonora Pocket release carries them beside this package:\n"
             "https://github.com/SchulzCode/Y2Linux/releases\n"
+            "The boot splash is Y2Linux's (MIT), changed to show Sonora Pocket's load screen;\n"
+            "its source is devices/y2/splash in the Sonora Pocket repository.\n"
         )
         files = sorted(p.name for p in package.iterdir())
         (package / "SHA256SUMS").write_text("".join(f"{sha256(package / f)}  {f}\n" for f in files))
@@ -267,10 +280,10 @@ def main():
         print(f"{zipped} ({zipped.stat().st_size // (1 << 20)} MB)")
 
 
-def sonora_in_front(root_img):
+def sonora_in_front(root_img, splash):
     """The system: Sonora Pocket is the app it starts, Reborn waits beside
     it. ln and unlink leave Reborn's link count as it was: one name added,
-    one taken away."""
+    one taken away. Its boot splash is Sonora Pocket's, told the version."""
     debugfs(root_img, [
         "ln /usr/bin/reborn /usr/bin/reborn.orig",
         "unlink /usr/bin/reborn",
@@ -279,7 +292,89 @@ def sonora_in_front(root_img):
         "sif /usr/bin/reborn gid 0",
         f"write {quoted(str(HERE / 'S91sonora-keys'))} /etc/init.d/S91sonora-keys",
         *owned("/etc/init.d/S91sonora-keys", 0o100755),
+        f"write {quoted(str(HERE / 'S01sonora-version'))} /etc/init.d/S01sonora-version",
+        *owned("/etc/init.d/S01sonora-version", 0o100755),
+        "rm /usr/libexec/reborn-splash",
+        f"write {quoted(str(splash))} /usr/libexec/reborn-splash",
+        *owned("/usr/libexec/reborn-splash", 0o100755),
     ])
+
+
+def the_splash():
+    """The built splash, or a stop that says how to build it."""
+    if not SPLASH.is_file():
+        fail(f"no boot splash at {SPLASH.relative_to(TOP)}: run devices/y2/scripts/build-splash.sh")
+    return SPLASH
+
+
+def splash_in_boot(boot_img, splash):
+    """Put `splash` in the boot image's ramdisk as /sbin/reborn-splash.
+
+    The boot image is Android's, version 0: a page of header, then the
+    kernel, the ramdisk and the second stage, each from a page. The ramdisk
+    is MediaTek's: a 512-byte header (magic, size, name ROOTFS) before a
+    gzipped newc cpio archive. Only the splash's entry changes; the header's
+    sizes and its checksum (SHA-1 of each part and its size, as mkbootimg
+    makes it) follow, and the image is padded to the length it had."""
+    image = bytearray(boot_img.read_bytes())
+    if image[:8] != b"ANDROID!":
+        fail(f"{boot_img.name} is not an Android boot image")
+    kernel_size, _, ramdisk_size, _, second_size, _, _, page, version = struct.unpack_from("<9I", image, 8)
+    if version != 0:
+        fail(f"{boot_img.name} has boot image header version {version}, not 0")
+    pages = lambda n: (n + page - 1) // page * page
+    kernel = bytes(image[page:page + kernel_size])
+    at = page + pages(kernel_size)
+    ramdisk = bytes(image[at:at + ramdisk_size])
+    second = bytes(image[at + pages(ramdisk_size):at + pages(ramdisk_size) + second_size])
+    magic, size = struct.unpack_from("<II", ramdisk, 0)
+    if magic != 0x58881688 or size != len(ramdisk) - 512 or not ramdisk[8:14] == b"ROOTFS":
+        fail(f"{boot_img.name}'s ramdisk has no MediaTek ROOTFS header")
+    archive = cpio_replaced(gzip.decompress(ramdisk[512:]), "sbin/reborn-splash", splash.read_bytes())
+    packed = gzip.compress(archive, compresslevel=9, mtime=0)
+    mtk = bytearray(ramdisk[:512])
+    struct.pack_into("<I", mtk, 4, len(packed))
+    ramdisk = bytes(mtk) + packed
+    checksum = hashlib.sha1()
+    for part in (kernel, ramdisk, second):
+        checksum.update(part)
+        checksum.update(struct.pack("<I", len(part)))
+    header = bytearray(image[:page])
+    struct.pack_into("<I", header, 16, len(ramdisk))
+    header[576:608] = checksum.digest().ljust(32, b"\0")
+    out = bytes(header) + kernel.ljust(pages(len(kernel)), b"\0") + ramdisk.ljust(pages(len(ramdisk)), b"\0") + second.ljust(pages(len(second)), b"\0")
+    boot_img.write_bytes(out.ljust(len(image), b"\0"))
+
+
+def cpio_replaced(archive, name, data):
+    """A newc cpio archive with the file `name`'s contents replaced, every
+    other byte as it was."""
+    out = bytearray()
+    at = 0
+    found = False
+    while True:
+        if archive[at:at + 6] != b"070701":
+            fail("the boot image's ramdisk is not a newc cpio archive")
+        fields = [int(archive[at + 6 + 8 * i:at + 14 + 8 * i], 16) for i in range(13)]
+        size, name_size = fields[6], fields[11]
+        name_end = at + 110 + name_size
+        entry_name = archive[at + 110:name_end - 1].decode()
+        data_at = (name_end + 3) & ~3
+        data_end = (data_at + size + 3) & ~3
+        if entry_name == name:
+            found = True
+            header = bytearray(archive[at:data_at])
+            header[6 + 8 * 6:14 + 8 * 6] = b"%08X" % len(data)
+            out += header + data + b"\0" * (-len(data) % 4)
+        else:
+            out += archive[at:data_end]
+        at = data_end
+        if entry_name == "TRAILER!!!":
+            out += archive[at:]
+            break
+    if not found:
+        fail(f"the boot image's ramdisk has no {name}")
+    return bytes(out)
 
 
 def checked_release(release):
@@ -317,7 +412,9 @@ def restore(args):
             shutil.copyfile(release / file, package / file)
         (package / RESTORE_SCATTER).write_text(restore_scatter((release / SCATTER).read_text()))
         root_img = package / "Y2ROOT.img"
-        sonora_in_front(root_img)
+        splash = the_splash()
+        sonora_in_front(root_img, splash)
+        splash_in_boot(package / "BOOTIMG.img", splash)
         check(root_img)
 
         (package / "README.txt").write_text(

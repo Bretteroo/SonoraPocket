@@ -220,6 +220,22 @@ impl Fonts {
         format!("{kept}{ELLIPSIS}").into()
     }
 
+    /// The words of `text` that fit on a line `max` wide, and the rest.
+    /// A first word wider than the line is kept whole.
+    pub fn first_line(&mut self, text: &str, style: TextStyle, max: f32) -> (String, String) {
+        let mut line = String::new();
+        let mut words = text.split_whitespace();
+        for word in words.by_ref() {
+            let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            if !line.is_empty() && self.width(&candidate, style) > max {
+                let rest: Vec<&str> = std::iter::once(word).chain(words).collect();
+                return (line, rest.join(" "));
+            }
+            line = candidate;
+        }
+        (line, String::new())
+    }
+
     /// Break text into at most `lines` lines no wider than `max`, at
     /// spaces. The last line is cut short if the text does not fit.
     pub fn wrap(&mut self, text: &str, style: TextStyle, max: f32, lines: usize) -> Vec<String> {
@@ -303,6 +319,33 @@ impl Fonts {
             kept += 1;
         }
         list.cmds.truncate(kept);
+    }
+
+    /// One character as `draw` places it: where its coverage goes from the
+    /// pen on the baseline, its coverage, and how far the pen then moves.
+    /// For a program that lays out text itself (a boot splash).
+    pub fn glyph_of(&mut self, ch: char, style: TextStyle) -> (i32, i32, Option<&GlyphBitmap>, f32) {
+        let (size, size_steps) = snap(style.size);
+        let (font, id) = self.resolve(ch, style.weight);
+        let (advance, _) = self.measure(font, id, None, size, style.weight);
+        let key = GlyphKey { font, glyph: id.0, size_steps, weight: style.weight };
+        if !self.cache.contains_key(&key) {
+            let cached = match font {
+                0 => self.primary_glyph(style.weight, id, size),
+                n => rasterize(&self.fallbacks[n as usize - 1], id, size),
+            };
+            self.cache.insert(key, cached);
+        }
+        let cached = &self.cache[&key];
+        (cached.left, cached.top, cached.bitmap.as_ref(), advance)
+    }
+
+    /// The kerning `draw` puts between `a` and `b`.
+    pub fn kern(&mut self, a: char, b: char, style: TextStyle) -> f32 {
+        let (size, _) = snap(style.size);
+        let first = self.resolve(a, style.weight);
+        let (font, id) = self.resolve(b, style.weight);
+        self.measure(font, id, Some(first), size, style.weight).1
     }
 
     /// Draw one line so that its right edge is at `right`.

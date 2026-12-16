@@ -189,28 +189,39 @@ impl App {
             self.draw_locked(list, fonts, style);
         }
         if let Some(boot) = &self.boot {
-            boot.draw(list, fonts, &self.images, style);
+            boot.draw(list, fonts);
+            // The wordmark waits for the speakers: what is happening is said
+            // under it, where the splash's line was.
+            if boot.settled() && self.connecting_shown() {
+                self.draw_connecting_words(list, fonts);
+            }
         }
     }
 
     /// Until speakers are found: the logo as the screen came on with it,
     /// and under it what is happening, with the line that offers OK.
-    fn draw_connecting(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
-        crate::boot::draw_logo(list, fonts, &self.images, style);
+    fn draw_connecting(&self, list: &mut DrawList, fonts: &mut Fonts, _style: &Style) {
+        let frame = crate::splash::Frame { extras: 0.0, ..crate::splash::Frame::handed_over("") };
+        crate::splash::draw(list, fonts, &frame);
+        self.draw_connecting_words(list, fonts);
+    }
+
+    /// What is happening while the speakers are looked for, under the
+    /// wordmark, in the load screen's inks: the line that offers OK in
+    /// the bar's amber.
+    fn draw_connecting_words(&self, list: &mut DrawList, fonts: &mut Fonts) {
         let (line, offer) = self.connecting_words();
-        let text = TextStyle { size: 14.0, weight: 400, color: style.ink.alpha(style.dim) };
-        let cx = screen_w() / 2.0;
-        // Under the rings, the last line near the foot.
-        let lines = fonts.wrap(line, text, screen_w() - 40.0, 2);
-        let count = lines.len() + offer.is_some() as usize;
-        let mut y = screen_h() - 14.0 - 18.0 * count.saturating_sub(1) as f32;
-        for line in &lines {
-            fonts.draw_centered(list, line, cx, y, text);
-            y += 18.0;
+        let text = crate::splash::label_style();
+        let (ox, oy) = crate::splash::origin();
+        let cx = ox + crate::splash::LAYOUT.0 / 2.0;
+        let mut y = oy + crate::splash::LABEL_BASELINE;
+        for line in fonts.wrap(line, text, crate::splash::LAYOUT.0 - 40.0, 2) {
+            fonts.draw_centered(list, &line, cx, y, text);
+            y += 20.0;
         }
         if let Some(offer) = offer {
-            let ask = TextStyle { color: style.accent, ..text };
-            fonts.draw_centered(list, offer, cx, y, ask);
+            let ask = TextStyle { color: crate::splash::bar_color(0.0), ..text };
+            fonts.draw_centered(list, offer, cx, y + 6.0, ask);
         }
     }
 

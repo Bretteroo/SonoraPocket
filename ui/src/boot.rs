@@ -1,30 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The screen coming on, as CR300 shows it (`Boot` in its index.jsx, with
-//! its keyframes in cr300.css): over the style's ground, a ring in the
-//! highlight draws itself round the middle with a second, fainter one
-//! outside it, the name comes up a letter at a time, then the version,
-//! and the whole of it fades away to the app beneath, in step with the
-//! sound the app makes coming on.
+//! The screen coming on (`Boot`): the load screen (`splash`) as a boot
+//! splash leaves it, its wordmark rising away to the app.
 //!
-//! Times and sizes are CR300's, in its 800 by 450 points, placed on the
-//! screen as the moving pictures are (`motion::to_sonora`).
+//! And CR300's logo, as its own screen coming on ends (`Boot` in its
+//! index.jsx, with its keyframes in cr300.css), for About Sonora: a ring in
+//! the highlight round the middle with a second, fainter one outside it,
+//! the name, and the version. Sizes are CR300's, in its 800 by 450 points,
+//! placed on the screen as the moving pictures are (`motion::to_sonora`).
 
 use crate::draw::{DrawList, Rect};
 use crate::image::{Image, ImageId, Images};
 use crate::style::Style;
 use crate::text::{Fonts, TextStyle};
 
-/// How long it lasts, in seconds.
-pub const LENGTH: f32 = 3.4;
-/// When the fade to the app begins, as a part of `LENGTH`.
+/// How long CR300's lasts, in seconds, and when its fade to the app
+/// begins, as a part of that: the logo is drawn as it is then.
+const LENGTH: f32 = 3.4;
 const FADE_FROM: f32 = 0.82;
 
 /// The rings: radius, stroke, start angle in degrees (as rotated in
-/// CR300), delay before drawing and how long drawing takes.
-const RING: Ring = Ring { radius: 150.0, stroke: 2.5, start: -220.0, delay: 0.15 };
-const RING_OUTER: Ring = Ring { radius: 172.0, stroke: 1.0, start: 40.0, delay: 0.4 };
-const RING_TIME: f32 = 1.7;
+/// CR300).
+const RING: Ring = Ring { radius: 150.0, stroke: 2.5, start: -220.0 };
+const RING_OUTER: Ring = Ring { radius: 172.0, stroke: 1.0, start: 40.0 };
 /// The highlight's glow under the first ring: CSS `drop-shadow` with an
 /// 8 point blur, which is a Gaussian of half that deviation.
 const GLOW_SIGMA: f32 = 4.0;
@@ -51,8 +49,6 @@ const MIDDLE: (f32, f32) = (400.0, 225.0);
 /// build_styles.rs): the layout's screen.
 const LAYOUT: (f32, f32) = (480.0, 360.0);
 
-const RING_ID: ImageId = 0x424f_4f54_0000_0000;
-const LETTER_ID: ImageId = 0x424f_4f54_0000_0100;
 /// The same, drawn in full and kept while the screen that finds the
 /// speakers shows them.
 const LOGO_RING_ID: ImageId = 0x424f_4f54_0001_0000;
@@ -72,11 +68,6 @@ pub fn drop_logo(images: &mut Images) {
     for i in 0..LETTERS.len() {
         images.remove(LOGO_LETTER_ID + i as ImageId);
     }
-}
-
-/// The logo, as `make_logo` made it.
-pub fn draw_logo(list: &mut DrawList, fonts: &mut Fonts, images: &Images, style: &Style) {
-    draw_parts(list, fonts, images, style, (LOGO_RING_ID, LOGO_LETTER_ID), LENGTH * FADE_FROM, 1.0, (1.0, 0.0));
 }
 
 /// The logo, as `make_logo` made it, at `zoom` of its size about the
@@ -142,7 +133,6 @@ struct Ring {
     radius: f32,
     stroke: f32,
     start: f32,
-    delay: f32,
 }
 
 /// One letter of the name: where it goes on the layout's screen, and its
@@ -317,57 +307,73 @@ impl Rings {
     }
 }
 
+/// The screen coming on. A player with a boot splash leaves the load
+/// screen (`splash`) up when the app takes over, and the app starts from
+/// that very frame: the bar and the lines under it fade, and then the
+/// wordmark rises off the top of the screen while the black under it fades
+/// to the app. Until speakers are found, the wordmark waits where it is,
+/// with what is happening said under it.
 pub struct Boot {
     age: f32,
-    /// While they are still being drawn, the rings.
-    rings: Option<Rings>,
+    /// How long the wordmark has been rising.
+    rise: Option<f32>,
 }
 
+/// The frame the splash left is held this long, then the bar and the
+/// lines fade over `FADE`.
+const HOLD: f32 = 0.3;
+const FADE: f32 = 0.5;
+/// How long the wordmark takes to rise off the screen.
+const RISE: f32 = 0.9;
+
 impl Boot {
-    /// Coming on, in `style`: the letters are made in its ink.
-    pub fn start(images: &mut Images, style: &Style) -> Boot {
-        make_letters(images, style, LETTER_ID);
-        let mut boot = Boot { age: 0.0, rings: Some(Rings::new(style)) };
-        boot.draw_rings(images, style);
-        boot
+    pub fn start(images: &mut Images) -> Boot {
+        crate::splash::load(images);
+        Boot { age: 0.0, rise: None }
     }
 
-    /// Move on by `dt` seconds. False once it is over, when its pictures
-    /// have been put away.
-    pub fn tick(&mut self, dt: f32, images: &mut Images, style: &Style) -> bool {
+    /// Move on by `dt` seconds; `waiting` while the speakers are still
+    /// being looked for, when the wordmark stays. False once it is over.
+    pub fn tick(&mut self, dt: f32, waiting: bool) -> bool {
         // A slow first frame does not skip the start.
-        self.age += dt.min(0.1);
-        if self.age >= LENGTH {
-            images.remove(RING_ID);
-            for i in 0..LETTERS.len() {
-                images.remove(LETTER_ID + i as ImageId);
+        let dt = dt.min(0.1);
+        self.age += dt;
+        match &mut self.rise {
+            None if self.age >= HOLD + FADE && !waiting => self.rise = Some(0.0),
+            None => {}
+            Some(rise) => {
+                *rise += dt;
+                if *rise >= RISE {
+                    return false;
+                }
             }
-            return false;
         }
-        self.draw_rings(images, style);
         true
     }
 
-    /// The rings as far as they have come, as a picture of the square
-    /// about the middle that holds them; once drawn in full they are left.
-    fn draw_rings(&mut self, images: &mut Images, style: &Style) {
-        let Some(rings) = &mut self.rings else { return };
-        let sweep = |ring: &Ring| bezier(0.3, 0.1, 0.2, 1.0, part(self.age, ring.delay, RING_TIME));
-        let sweeps = [sweep(&RING), sweep(&RING_OUTER)];
-        images.insert(RING_ID, rings.draw(sweeps, style));
-        if sweeps.iter().all(|&s| s >= 1.0) {
-            self.rings = None;
-        }
+    /// Only the wordmark is left, and it has not begun to rise: the
+    /// screen that looks for the speakers says what is happening under it.
+    pub fn settled(&self) -> bool {
+        self.age >= HOLD + FADE && self.rise.is_none()
     }
 
-    /// Over everything else: the ground, the rings, the name and the
-    /// version, as far as they have come.
-    pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, images: &Images, style: &Style) {
-        let (w, h) = crate::screen();
-        let (w, h) = (w as f32, h as f32);
-        let shown = 1.0 - ease(part(self.age, LENGTH * FADE_FROM, LENGTH * (1.0 - FADE_FROM)));
-        list.gradient(Rect::new(0.0, 0.0, w, h), style.ground_top.alpha(shown), style.ground_bottom.alpha(shown));
-        draw_parts(list, fonts, images, style, (RING_ID, LETTER_ID), self.age, shown, (1.0, 0.0));
+    /// True while something on it is moving.
+    pub fn moving(&self) -> bool {
+        !self.settled()
+    }
+
+    /// Over everything else.
+    pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts) {
+        let extras = 1.0 - crate::ease::ease_in_out(part(self.age, HOLD, FADE));
+        let rise = self.rise.map_or(0.0, |r| crate::ease::ease_in_out((r / RISE).clamp(0.0, 1.0)));
+        let mark = crate::splash::wordmark_rect();
+        let frame = crate::splash::Frame {
+            extras,
+            ground: 1.0 - rise,
+            rise: rise * (mark.y + mark.h + 4.0),
+            ..crate::splash::Frame::handed_over(env!("CARGO_PKG_VERSION"))
+        };
+        crate::splash::draw(list, fonts, &frame);
     }
 }
 
@@ -388,21 +394,22 @@ mod tests {
         assert!((erf(0.0)).abs() < 1e-6 && (erf(3.0) - 1.0).abs() < 1e-4 && (erf(-1.0) + erf(1.0)).abs() < 1e-6);
     }
 
-    /// How long the rings take to draw, as they are while they move.
-    /// `cargo test --release -p sonora-ui ring_time -- --ignored --nocapture`
     #[test]
-    #[ignore]
-    fn ring_time() {
+    fn the_wordmark_waits_for_the_speakers_then_rises_and_ends() {
         let mut images = Images::default();
-        let style = crate::style::ALL[0];
-        let mut boot = Boot::start(&mut images, &style);
-        let started = std::time::Instant::now();
-        let mut frames = 0;
-        while boot.rings.is_some() {
-            boot.tick(1.0 / 30.0, &mut images, &style);
-            frames += 1;
+        let mut boot = Boot::start(&mut images);
+        assert!(images.contains(crate::splash::WORDMARK_ID));
+        for _ in 0..40 {
+            assert!(boot.tick(0.1, true), "held while waiting");
         }
-        println!("{:.2} ms a frame over {frames} frames", started.elapsed().as_secs_f64() * 1000.0 / frames as f64);
+        assert!(boot.settled());
+        assert!(boot.tick(0.1, false));
+        assert!(!boot.settled(), "rising");
+        let mut ticks = 0;
+        while boot.tick(0.1, false) {
+            ticks += 1;
+        }
+        assert!(ticks <= 10);
     }
 
     #[test]

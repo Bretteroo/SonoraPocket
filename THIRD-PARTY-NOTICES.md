@@ -34,6 +34,10 @@ Symphonia is used unchanged, at the version `Cargo.lock` names. Its source, unde
 
 The names of the audio formats a soundbar reports on its TV input are looked up by the code the speaker gives (`tv_format` in `ui/src/app.rs`, with the `tvFormat.*` strings from Sonora). The codes are those of `AUDIO_INPUT_FORMATS` in [SoCo](https://github.com/SoCo/SoCo) (master, 18effdc), as Sonora carries them; SoCo is under the MIT license, Copyright (c) Rahim Sonawalla and individual contributors.
 
+## The Y2's boot splash
+
+`devices/y2/splash/splash.c` is Y2Linux's boot splash (`tools/graphics/reborn-splash.c` in https://github.com/SchulzCode/Y2Linux, commit 133fb2e), changed to show Sonora Pocket's load screen. It is under the MIT license, Copyright (c) 2026 Y2Linux contributors, whose text is beside it in `LICENSE-Y2Linux`, and the changes to it are under the same license. The milestone names and their places on the bar in `devices/y2/splash/src/main.rs` are Y2Linux's.
+
 ## On the player
 
 The player binary links the system's libdrm, libgbm, libEGL and libGLESv2 (Mesa and libdrm, MIT) at run time and ships none of them. Where the system image has Noto fonts (SIL Open Font License 1.1), it reads them for scripts Roboto Flex lacks; they are not part of this repository.

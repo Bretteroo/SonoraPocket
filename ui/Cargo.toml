@@ -13,6 +13,6 @@ serde_json = "1"
 zune-jpeg = { version = "0.4", default-features = false, features = ["std"] }
 
 [build-dependencies]
-image = { version = "0.25", default-features = false, features = ["jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 resvg = { version = "0.45", default-features = false }
 serde_json = "1"

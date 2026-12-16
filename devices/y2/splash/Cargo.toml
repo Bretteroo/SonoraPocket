@@ -1,0 +1,14 @@
+[package]
+name = "sonora-pocket-y2-splash"
+description = "Makes the pictures of the Y2's boot splash from Sonora Pocket's load screen, as a C header for splash.c."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "make-splash-art"
+path = "src/main.rs"
+
+[dependencies]
+sonora-ui = { path = "../../../ui" }

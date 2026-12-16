@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Tells the boot splash which Sonora Pocket is installed, so its load screen
+# can show the version before the app is running. The splash watches its
+# directory and draws the version once this lands there. Put in the system
+# by devices/y2/scripts/make-firmware.py as /etc/init.d/S01sonora-version.
+VERSION_FILE=/data/apps/sonora/current/VERSION
+SPLASH=/run/reborn-splash
+case "$1" in
+    start)
+        [ -d "$SPLASH" ] && [ -r "$VERSION_FILE" ] || exit 0
+        read -r version < "$VERSION_FILE" || exit 0
+        # The release, without the build: as the app itself shows it.
+        version=${version%%+*}
+        printf '%s\n' "$version" > "$SPLASH/version.new" && mv "$SPLASH/version.new" "$SPLASH/version"
+        ;;
+esac
+exit 0

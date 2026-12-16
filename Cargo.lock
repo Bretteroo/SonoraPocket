@@ -1982,6 +1982,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sonora-pocket-y2-splash"
+version = "0.1.0"
+dependencies = [
+ "sonora-ui",
+]
+
+[[package]]
 name = "sonora-runtime"
 version = "0.1.0"
 dependencies = [

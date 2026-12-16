@@ -34,6 +34,7 @@ pub mod row_glyph;
 pub mod flag;
 pub mod sample;
 pub mod slider;
+pub mod splash;
 pub mod shape;
 pub mod strings;
 pub mod sound;

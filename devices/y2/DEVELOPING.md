@@ -46,6 +46,8 @@ Y2LINUX_RELEASE=path/to/Y2Linux-…-first-install.zip scripts/build-release.sh y
 
 Besides the update ([docs/DEVELOPING.md](../../docs/DEVELOPING.md)), `dist/` then holds the owners' package, `Sonora-Pocket-Y2-VERSION.zip`. The package is Y2Linux's first-install release with Sonora Pocket installed in its data image and made the app its system image starts (`devices/y2/scripts/make-firmware.py`). It is made only from the Y2Linux release named in `devices/y2/PLATFORM`; `devices/y2/scripts/check-platform.sh` shows what changed in a newer Y2Linux in the parts this app depends on.
 
+Its boot splash is Sonora Pocket's load screen. `devices/y2/scripts/build-splash.sh` (which the release build runs) draws the screen's pictures with the app's own code (`ui/src/splash.rs`, through `devices/y2/splash`, `make-splash-art`) and cross-compiles `devices/y2/splash/splash.c`, Y2Linux's splash (MIT) changed to show them. `make-firmware.py` puts it in place of Reborn's, in the boot image's ramdisk and in the system image, with `/etc/init.d/S01sonora-version`, which tells it the app's version. The app starts from the splash's last frame, so the two read as one. It needs libdrm's headers on the computer that builds it (`libdrm-dev`). The restore package carries the same splash.
+
 ## Bundling a system update
 
 A Sonora Pocket release can carry a Y2Linux release for the player's own updater to install. Most releases do not.

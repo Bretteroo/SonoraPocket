@@ -523,3 +523,44 @@ pub fn flags(manifest: &Path, out: &Path) {
     code += "];\n";
     fs::write(out.join("flags.rs"), code).unwrap();
 }
+
+/// The Sonora Pocket wordmark for the load screen, from the logo in
+/// docs/images: cut to its ink, and scaled to `WORDMARK_W` pixels across
+/// with its colors weighted by how opaque they are, so its edges keep
+/// their color.
+pub fn wordmark(manifest: &Path, out: &Path) {
+    const WORDMARK_W: u32 = 400;
+    let source = manifest.join("../docs/images/sonora-pocket-logo.png");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let logo = image::open(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display())).into_rgba32f();
+    // Cut to what has any ink.
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for (x, y, p) in logo.enumerate_pixels() {
+        if p[3] > 0.0 {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+    }
+    let mut cut = image::imageops::crop_imm(&logo, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image();
+    for p in cut.pixels_mut() {
+        let a = p[3];
+        p[0] *= a;
+        p[1] *= a;
+        p[2] *= a;
+    }
+    let h = ((cut.height() as f32) * WORDMARK_W as f32 / cut.width() as f32).round() as u32;
+    let small = image::imageops::resize(&cut, WORDMARK_W, h, image::imageops::FilterType::Lanczos3);
+    let mut rgba = Vec::with_capacity((WORDMARK_W * h * 4) as usize);
+    for p in small.pixels() {
+        let a = p[3].clamp(0.0, 1.0);
+        let un = |c: f32| if a > 0.0 { (c / a).clamp(0.0, 1.0) } else { 0.0 };
+        for c in [un(p[0]), un(p[1]), un(p[2]), a] {
+            rgba.push((c * 255.0).round() as u8);
+        }
+    }
+    fs::write(out.join("wordmark.rgba"), &rgba).unwrap();
+    fs::write(
+        out.join("wordmark.rs"),
+        format!("// Made by build_styles.rs from docs/images/sonora-pocket-logo.png.\n\npub const W: u32 = {WORDMARK_W};\npub const H: u32 = {h};\npub static RGBA: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/wordmark.rgba\"));\n"),
+    )
+    .unwrap();
+}
