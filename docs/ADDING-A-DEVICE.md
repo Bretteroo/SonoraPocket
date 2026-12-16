@@ -2,6 +2,8 @@
 
 Sonora Pocket runs on a player that has a Linux kernel, a screen it can draw on through DRM with OpenGL ES 2.0 (Mesa), keys or a wheel reported through evdev, ALSA for sound, and Wi-Fi through wpa_supplicant. Sonora's backend runs on the player too, so it also needs about 60 MB of memory to spare and a CPU that python-build-standalone publishes a Python for. A player that lacks one of these needs more than this page describes: a new module in `runtime/`, behind a method of `Device`.
 
+Submissions for new players are welcome, with one condition: the player must have physical controls (a wheel, keys, or both) that reach every action. A player with only a touchscreen is not accepted, since a phone app already does that job.
+
 Everything else is shared: the interface (`ui/`), the backend client (`client/`), updates (`update/`), the main loop and the rest of the program (`runtime/`), Doom (`doom/`), and the build and release scripts (`scripts/`). A new player adds one folder, `devices/<id>/`, and nothing outside it but its name in the workspace's members and in the lists of players in `README.md` and `INSTALL.md`. The Y2's folder, `devices/y2/`, is the example to copy from.
 
 Pick a short lowercase id for the player, such as `x1`. It names its folder, its crate (`sonora-pocket-x1`), its release files (`sonora-pocket-x1-app-VERSION.tar.gz`, `manifest-x1.json`) and the `device` field of its update manifests.

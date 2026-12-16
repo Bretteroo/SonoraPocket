@@ -28,6 +28,8 @@ It runs on these players:
 
 The interface and nearly all of the program are shared; what a player has of its own (its screen size, keys, sound card, backlight, the system's duties for its foreground app) is a small crate under `devices/`. [docs/ADDING-A-DEVICE.md](docs/ADDING-A-DEVICE.md) describes adding one.
 
+The Y2 is the only player supported so far, and submissions for others are welcome. A player has to have physical controls, such as a wheel or keys, that reach every action. One with only a touchscreen won't be accepted: at that point, why wouldn't you just use a phone app?
+
 <br clear="right">
 
 ## What it does
