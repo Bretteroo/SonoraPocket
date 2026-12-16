@@ -141,8 +141,9 @@ impl App {
         self.home.prepare(&view, &style, &mut self.images);
         // The room the wheel rests on is the room in hand: the volume keys
         // and the status line go to it. A turn through the list does not
-        // hand each one over on the way.
-        if self.wheel_run.2 >= SELECT_REST && self.zone(&view.shown).is_some() && view.shown != self.room {
+        // hand each one over on the way, and nothing is handed over while
+        // the speakers are still being looked for.
+        if self.wheel_run.2 >= SELECT_REST && !self.connecting_shown() && self.zone(&view.shown).is_some() && view.shown != self.room {
             self.set_room(view.shown);
             dirty = true;
         }

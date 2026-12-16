@@ -501,4 +501,19 @@ mod tests {
         assert_eq!(kept.rgba[kept.rgba.len() - 1], 0, "transparency is kept when asked");
         assert!(decode_art(b"not a picture", 10, true).is_none());
     }
+
+    #[test]
+    fn a_logo_with_a_doctype_is_drawn() {
+        // As one service's logo comes: an XML declaration and a DOCTYPE
+        // before the drawing.
+        let svg = br##"<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1 Basic//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11-basic.dtd">
+<svg version="1.1" baseProfile="basic" xmlns="http://www.w3.org/2000/svg" x="0px" y="0px" viewBox="0 0 40 40" xml:space="preserve">
+<rect fill="#242424" width="40" height="40"/>
+<polyline fill="#E5A10F" points="12,7 20,7 28,20 20,33 12,33 20,20 12,7 "/>
+</svg>
+"##;
+        let image = decode_art(svg, 32, false).expect("drawn");
+        assert_eq!((image.w, image.h), (32, 32));
+    }
 }

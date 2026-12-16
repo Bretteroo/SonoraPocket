@@ -2438,3 +2438,75 @@ fn a_player_that_joins_wifi_says_connecting_then_searching_and_nothing_twice() {
     app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
     assert_eq!(app.connecting_words().0, "Searching for your Sonos devices...");
 }
+
+#[test]
+fn this_player_stands_in_until_speakers_are_found_and_is_never_remembered_for_it() {
+    // Nothing remembered: the first room.
+    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    app.set_local_player();
+    app.event(Event::Online(true));
+    // The backend has found nothing yet: this player's room is all there is,
+    // and the wheel resting on it while the speakers are looked for does not
+    // make it the room remembered.
+    app.event(Event::Snapshot(Box::default()));
+    assert_eq!(app.room, crate::app::LOCAL_UUID);
+    app.tick(5.0);
+    assert_ne!(app.settings.room, crate::app::LOCAL_UUID);
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    let rooms = list(&app);
+    let first = rooms.entries.iter().find(|e| matches!(e.action, Action::Room(_))).unwrap();
+    assert_eq!(rooms.focused().map(|e| e.title.as_str()), Some(first.title.as_str()));
+    assert_eq!(first.action, Action::Room(app.room.clone()));
+    // A speaker remembered: that one.
+    let mut app = App::new(Settings { room_name: "Study".into(), haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    app.set_local_player();
+    app.event(Event::Online(true));
+    app.event(Event::Snapshot(Box::default()));
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("Study"));
+}
+
+#[test]
+fn now_playing_asks_for_the_services_again_while_the_playing_ones_logo_is_missing() {
+    let mut app = app();
+    let mut state = sample::state();
+    let room = app.room.clone();
+    state.zones.iter_mut().find(|z| z.uuid == room).unwrap().transport.service_id = Some(9);
+    app.event(Event::Snapshot(Box::new(state)));
+    let name = app.zone(&room).unwrap().name.clone();
+    focus(&mut app, &name);
+    keys(&mut app, &[Input::Select]);
+    let services = |app: &mut App| app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path == "/api/services" => Some(token), _ => None });
+    app.tick(0.0);
+    let token = services(&mut app).expect("asked for the logo");
+    // The backend has not learned that service yet.
+    app.event(Event::Reply { token, result: Ok(r#"{"households": [{"household": "", "in_use": [], "available": []}]}"#.into()) });
+    app.tick(1.0);
+    assert!(services(&mut app).is_none(), "not at once");
+    app.tick(5.0);
+    let token = services(&mut app).expect("asked again");
+    app.event(Event::Reply { token, result: Ok(r#"{"households": [{"household": "", "in_use": [{"id": 9, "icon": "/api/services/logo/9"}], "available": []}]}"#.into()) });
+    assert!(app.zone(&room).and_then(|z| app.service_logo(z)).is_some());
+    app.tick(300.0);
+    assert!(services(&mut app).is_none(), "found: no more asks");
+}
+
+#[test]
+fn joining_a_network_before_any_speakers_are_known_asks_the_backend_to_look_now() {
+    use crate::wifi::Wifi;
+    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    app.expect_wifi();
+    app.event(Event::Online(true));
+    app.set_wifi(Wifi::default());
+    assert!(!posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"));
+    app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
+    assert!(posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"), "looked for at once");
+    // With speakers known, a network joined again is left to the backend.
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    app.set_wifi(Wifi::default());
+    app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
+    assert!(!posts(&mut app).iter().any(|(p, _)| p == "/api/refresh"));
+}

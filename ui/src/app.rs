@@ -143,6 +143,10 @@ pub(crate) fn marquee_at(t: f32, runs: &[Option<f32>]) -> Option<(usize, f32)> {
 pub(crate) const STAGE_MOVE: f32 = 0.32;
 /// The size a service's logo is fetched at.
 pub(crate) const LOGO_ART: u32 = 32;
+/// Now Playing asks for the services again this long after a list that
+/// lacked the playing one's logo, doubling each time up to the longest.
+const SERVICES_FIRST_WAIT: f32 = 5.0;
+const SERVICES_LONGEST_WAIT: f32 = 120.0;
 /// How long the search for speakers goes on, with Wi-Fi up, before OK is
 /// offered to choose another network.
 const SEARCH_HINT_AFTER: f32 = 30.0;
@@ -565,6 +569,12 @@ pub struct App {
     local: Option<local_room::Local>,
     /// The last speaker in hand, through which the player's room browses.
     last_speaker: String,
+    /// The room in hand is this player's own, taken only because no
+    /// speakers were known yet: the first speakers found replace it.
+    room_stand_in: bool,
+    /// The rooms list has had its first rows of speakers, and the first
+    /// of them was put under the wheel.
+    home_focused: bool,
     doom_poll: f32,
     doom: Option<doom_page::DoomRun>,
     doom_out: Vec<crate::doom::Message>,
@@ -599,6 +609,10 @@ pub struct App {
     service_account: HashMap<i64, String>,
     /// The request for the services in use, made as Music opens.
     services_token: Option<u64>,
+    /// Seconds since the services were last asked for Now Playing's logo,
+    /// and how long to wait before asking again while it is missing.
+    services_age: f32,
+    services_wait: f32,
     /// TuneIn's place for local radio, and its city; and the read under
     /// way.
     radio_location: (String, String),
@@ -903,6 +917,8 @@ impl App {
             doom_token: None,
             local: None,
             last_speaker: String::new(),
+            room_stand_in: false,
+            home_focused: false,
             doom_poll: 0.0,
             doom: None,
             doom_out: Vec::new(),
@@ -923,6 +939,8 @@ impl App {
             sleep_left: None,
             service_account: HashMap::new(),
             services_token: None,
+            services_age: 0.0,
+            services_wait: SERVICES_FIRST_WAIT,
             radio_location: (String::new(), String::new()),
             radio_location_token: None,
             queue_edit: false,
@@ -1730,10 +1748,14 @@ impl App {
             self.ask_speaker_updates(true);
         }
         self.refresh(|_| false);
-        if first {
+        // The rooms list opens on the room in hand once there are
+        // speakers to choose from.
+        let speakers = self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID);
+        if (first || !self.home_focused) && speakers {
             if let Screen::List(mut rooms) = std::mem::replace(&mut self.stack[0], Screen::Now) {
                 self.focus_room(&mut rooms);
                 self.stack[0] = Screen::List(rooms);
+                self.home_focused = true;
             }
         }
     }
@@ -2042,6 +2064,11 @@ impl App {
         if joined {
             if let Some((_, state)) = self.forgotten.take() {
                 self.apply_snapshot(state);
+            }
+            // A backend that looked before there was a network waits
+            // longer each time before it looks again: ask it now.
+            if self.online && !self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID) {
+                self.post("/api/refresh".to_owned(), String::new());
             }
         }
         if self.wifi.connected.is_none() {
@@ -4043,11 +4070,20 @@ impl App {
     /// Make sure the controlled room exists, falling back to the one
     /// remembered by name, then to the first group.
     fn settle_room(&mut self) {
-        if self.zone(&self.room).is_none() {
-            let by_name = self.state.zones.iter().find(|z| !self.settings.room_name.is_empty() && z.name == self.settings.room_name);
-            let fallback = by_name.map(|z| z.uuid.clone()).or_else(|| self.state.groups.first().map(|g| g.coordinator.clone()));
-            self.room = fallback.unwrap_or_default();
+        let speakers = self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID);
+        if self.zone(&self.room).is_some() && !(self.room_stand_in && speakers) {
+            return;
         }
+        // The speaker in hand last time, else the first room; this player's
+        // own room only while there are no speakers, and only until they
+        // are found.
+        let speaker = |uuid: &str| uuid != LOCAL_UUID;
+        let saved = self.zone(&self.settings.room).map(|z| z.uuid.clone()).filter(|u| speaker(u));
+        let by_name = self.state.zones.iter().find(|z| !self.settings.room_name.is_empty() && z.name == self.settings.room_name).map(|z| z.uuid.clone()).filter(|u| speaker(u));
+        let first_speaker = self.home_groups().0.iter().map(|g| g.coordinator.clone()).find(|u| speaker(u));
+        let fallback = saved.or(by_name).or(first_speaker).or_else(|| self.state.groups.first().map(|g| g.coordinator.clone()));
+        self.room = fallback.unwrap_or_default();
+        self.room_stand_in = !speakers && self.room == LOCAL_UUID;
     }
 
     fn sync_position(&mut self) {
@@ -6276,6 +6312,7 @@ impl App {
             self.last_speaker = uuid.clone();
         }
         self.room = uuid;
+        self.room_stand_in = false;
         self.volume_local = None;
         self.settings.room = self.room.clone();
         self.settings.room_name = self.zone(&self.room).map(|z| z.name.clone()).unwrap_or_default();
@@ -7841,8 +7878,21 @@ impl App {
             }
             dirty = true;
         }
-        // The services, for the logo of the one playing.
-        if self.shows_now() && self.services.is_null() && self.services_token.is_none() && self.have_state {
+        // The services, for the logo of the one playing. The backend
+        // learns them over its first minute or so, so a service missing
+        // from the list is asked for again, less often each time.
+        self.services_age += real_dt;
+        let missing = || self.controlled().is_some_and(|z| z.transport.service_id.is_some() && self.service_logo(z).is_none());
+        let lacking = missing();
+        let due = self.services.is_null() || (lacking && self.services_age >= self.services_wait);
+        if !lacking && !self.services.is_null() {
+            self.services_wait = SERVICES_FIRST_WAIT;
+        }
+        if self.shows_now() && due && self.services_token.is_none() && self.have_state {
+            if !self.services.is_null() {
+                self.services_wait = (self.services_wait * 2.0).min(SERVICES_LONGEST_WAIT);
+            }
+            self.services_age = 0.0;
             let token = self.next_id;
             self.next_id += 1;
             self.services_token = Some(token);
