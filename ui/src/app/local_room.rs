@@ -20,10 +20,6 @@ use super::*;
 
 /// The room's id, which no speaker has.
 pub const LOCAL_UUID: &str = "SONORA_POCKET_PLAYER";
-/// The room's name. Sonora's catalogs have no such string yet, so it is
-/// English in every language until one is added there and named in
-/// keys.txt in place of this.
-const LOCAL_NAME: &str = "This device";
 const LOCAL_GROUP: &str = "SONORA_POCKET_PLAYER:0";
 
 /// What the host is told to do with the player's own output.
@@ -155,7 +151,7 @@ impl App {
         local.playing = false;
         if failed {
             local.url.clear();
-            let detail = self.t(Key::LocalUnknown).to_owned();
+            let detail = self.t(Key::PlayerCannotPlay).to_owned();
             self.local_refused(detail);
         }
         if !self.local_next() {
@@ -207,7 +203,7 @@ impl App {
     /// its own (after each snapshot, which knows nothing of it).
     pub(super) fn place_local(&mut self) {
         let Some(local) = &self.local else { return };
-        let name = LOCAL_NAME.to_owned();
+        let name = self.t(Key::LocalName).to_owned();
         let muted = local.muted;
         let volume = self.settings.local_volume as i32;
         if !self.state.zones.iter().any(|z| z.uuid == LOCAL_UUID) {
@@ -321,7 +317,7 @@ impl App {
             "needs-link" => Key::LocalNeedsLink,
             "service-refused" => Key::LocalServiceRefused,
             "protected" => Key::LocalProtected,
-            _ => Key::LocalUnknown,
+            _ => Key::PlayerCannotPlay,
         };
         strings::fill(self.t(key), &[("service", &answer.service)])
     }

@@ -1,6 +1,7 @@
 # The strings the interface uses, each named for the code and tied to a
 # key in Sonora's catalogs. The text itself is read from the pinned Sonora
-# sources at build time; no translation is kept here.
+# sources at build time. Words only Sonora Pocket shows are the exception:
+# their keys start with pocket. and their translations are in pocket.json.
 #
 #   Name = sonora.key
 
@@ -17,6 +18,8 @@ RoomAndCount = common.groupLabel
 PauseAll = desk.rooms.pauseAll
 Offline = desk.rooms.offline
 Connecting = desk.now.zp.connecting
+ZpBuffering = desk.now.zp.buffering
+ZpStarting = desk.now.zp.starting
 NoSpeakers = splash.empty.title
 NotConnected = splash.notConnected
 NoMusic = common.noMusicSelected
@@ -518,7 +521,6 @@ LocalNeedsQueue = local.cannotPlay.needsQueue
 LocalNeedsLink = local.cannotPlay.needsLink
 LocalServiceRefused = local.cannotPlay.serviceRefused
 LocalProtected = local.cannotPlay.protected
-LocalUnknown = local.cannotPlay.unknown
 LocalCannotDo = local.cannotDo.title
 LocalCannotDoMore = local.cannotDo.detail
 DoomTurn = c3.doom.turn
@@ -661,3 +663,31 @@ UpdateLeadOther = desk.update.lead.other
 UpdateLineOne = desk.update.line.one
 UpdateLineOther = desk.update.line.other
 DevicesGen = c3.set.devicesGen
+
+# Sonora Pocket's own words (strings/pocket.json), for what only it shows.
+LocalName = pocket.thisDevice
+SearchingWords = pocket.searching
+NoNetworkWords = pocket.noNetwork
+JoinNetworkWords = pocket.joinNetwork
+ChangePasswordWords = pocket.changePassword
+ForgetNetworkWords = pocket.forgetNetwork
+ForgetWords = pocket.forget
+ForgetAskWords = pocket.forgetAsk
+ChooseNetworkWords = pocket.chooseNetwork
+OtherNetworkWords = pocket.otherNetwork
+LookingWords = pocket.looking
+AppUpdateWords = pocket.appUpdate
+TurnOffWords = pocket.turnOffText
+NowDimWords = pocket.nowDim
+NowDimSleepWords = pocket.nowDimSleep
+HapticsWords = pocket.haptics
+HapticsLightWords = pocket.hapticsLight
+HapticsStrongWords = pocket.hapticsStrong
+SystemUpdateWords = pocket.systemUpdate
+SystemRestartingWords = pocket.systemRestarting
+SystemUpdateText = pocket.systemUpdateText
+AboutPocket = pocket.aboutTitle
+AboutPocketLicense = pocket.aboutLicense
+AboutPocketTrademark = pocket.aboutTrademark
+PowerTitle = pocket.power
+PlayerCannotPlay = pocket.cannotPlay

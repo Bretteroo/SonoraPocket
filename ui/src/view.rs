@@ -647,7 +647,7 @@ impl App {
                     list.disc(left + r + n as f32 * (r * 2.0 + 4.0), mid, r, style.accent.alpha(0.3 + 0.7 * lift));
                 }
                 let mut y = y + 22.0;
-                for line in fonts.wrap(crate::app::LOOKING_WORDS, dim, width, 4) {
+                for line in fonts.wrap(self.t(Key::LookingWords), dim, width, 4) {
                     fonts.draw(list, &line, left, y, dim);
                     y += 14.5 * 0.8 * 1.36;
                 }

@@ -150,17 +150,6 @@ const SERVICES_LONGEST_WAIT: f32 = 120.0;
 /// How long the search for speakers goes on, with Wi-Fi up, before OK is
 /// offered to choose another network.
 const SEARCH_HINT_AFTER: f32 = 30.0;
-// Words Sonora's catalogs do not have yet.
-const SEARCHING_WORDS: &str = "Searching for your Sonos devices...";
-const NO_NETWORK_WORDS: &str = "No known Wi-Fi network was found.";
-const JOIN_NETWORK_WORDS: &str = "Join This Network";
-const CHANGE_PASSWORD_WORDS: &str = "Change Password";
-const FORGET_NETWORK_WORDS: &str = "Forget This Network";
-const FORGET_WORDS: &str = "Forget";
-const FORGET_ASK_WORDS: &str = "Forget {name}? The player will no longer join it by itself, and its password will have to be typed again.";
-const CHOOSE_NETWORK_WORDS: &str = "Press OK to choose a network.";
-const OTHER_NETWORK_WORDS: &str = "Press OK to choose a different network.";
-pub(crate) const LOOKING_WORDS: &str = "Looking for networks. More appear here as they are found.";
 /// How many times a second the looking dots move.
 const LOOKING_STEPS: f32 = 12.0;
 /// How long the volume bar takes to rise into view, and to sink away.
@@ -226,12 +215,6 @@ pub const COVER_SIZE: u32 = 232;
 pub const THUMB_ART: u32 = 64;
 /// Where this app's source is, as About says.
 const SOURCE: &str = "https://github.com/Bretteroo/SonoraPocket";
-/// Sonora's own words name Sonora; these name this app, until Sonora has
-/// them.
-const APP_UPDATE_WORDS: &str = "Sonora Pocket {version} is available.";
-/// Turn Off shuts the player down, which CR300's words (a dark screen woken
-/// by a key) do not say; these until Sonora has its own.
-const TURN_OFF_WORDS: &str = "The player will shut down. To turn it on again, hold its power button.";
 /// The largest side of a speaker's picture on its About page.
 pub const PLAYER_PICTURE: u32 = 150;
 /// The focused row's picture at the left of a list.
@@ -1401,11 +1384,11 @@ impl App {
             Kind::SaveQueueAsk(_, title) => return strings::fill(self.t(Key::QueueSaveOverAsk), &[("name", title)]),
             Kind::SearchAll(_) if self.all_tokens.is_empty() && self.all_found.iter().all(|(.., items)| items.is_empty()) => return self.t(Key::SearchAllNone).to_owned(),
             Kind::PowerAsk(true) => return self.t(Key::RestartText).to_owned(),
-            Kind::PowerAsk(false) => return TURN_OFF_WORDS.to_owned(),
+            Kind::PowerAsk(false) => return self.t(Key::TurnOffWords).to_owned(),
             Kind::Doom | Kind::DoomLeave => return self.doom_prose(&list.kind),
             Kind::LocalRefused(detail) => return detail.clone(),
             Kind::About => return self.about_prose(),
-            Kind::SystemUpdateAsk => return strings::fill(SYSTEM_UPDATE_TEXT, &[("release", self.system_update.release().unwrap_or(""))]),
+            Kind::SystemUpdateAsk => return strings::fill(self.t(Key::SystemUpdateText), &[("release", self.system_update.release().unwrap_or(""))]),
             Kind::Library(household) => {
                 let error = self.library.get(household).and_then(|l| l.get("index_error")).and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 return if error.is_empty() { String::new() } else { strings::fill(self.t(Key::IndexError), &[("error", &error)]) };
@@ -1414,7 +1397,7 @@ impl App {
             Kind::ShareHow(_) => return self.t(Key::AddShareHow).to_owned(),
             Kind::ShareAdded(_) => return self.t(Key::ShareAdded).to_owned(),
             Kind::ScanAsk(_) => return self.t(Key::ScanAsk).to_owned(),
-            Kind::ForgetNetworkAsk(name) => return strings::fill(FORGET_ASK_WORDS, &[("name", name)]),
+            Kind::ForgetNetworkAsk(name) => return strings::fill(self.t(Key::ForgetAskWords), &[("name", name)]),
             Kind::ShareRemoveAsk(household, id) => {
                 let share = self.library.get(household).and_then(|l| l.get("shares")).and_then(|v| v.as_array()).and_then(|ss| ss.iter().find(|s| s.get("id").and_then(|x| x.as_str()) == Some(id.as_str()))).cloned().unwrap_or_default();
                 let path = share.get("path").and_then(|v| v.as_str()).filter(|p| !p.is_empty()).or(share.get("title").and_then(|v| v.as_str())).unwrap_or("").to_owned();
@@ -2120,12 +2103,12 @@ impl App {
     pub(crate) fn connecting_words(&self) -> (&str, Option<&'static str>) {
         if (self.wifi_known || self.wifi_expected) && self.wifi.connected.is_none() {
             if self.wifi_known && (self.wifi.needed || self.forgotten.is_some()) {
-                return (NO_NETWORK_WORDS, Some(CHOOSE_NETWORK_WORDS));
+                return (self.t(Key::NoNetworkWords), Some(self.t(Key::ChooseNetworkWords)));
             }
             return (self.t(Key::Connecting), None);
         }
-        let offer = (self.wifi_known && self.searching_for >= SEARCH_HINT_AFTER).then_some(OTHER_NETWORK_WORDS);
-        (SEARCHING_WORDS, offer)
+        let offer = (self.wifi_known && self.searching_for >= SEARCH_HINT_AFTER).then_some(self.t(Key::OtherNetworkWords));
+        (self.t(Key::SearchingWords), offer)
     }
 
     /// The host joins Wi-Fi itself and will say how that stands: until it
@@ -2341,9 +2324,37 @@ impl App {
             return [self.t(Key::SourceTv).to_owned(), input, signal];
         }
         let heading = if model::words(&t.title).is_empty() { self.summary(t) } else { t.title.clone() };
-        let second = if t.artist.is_empty() { t.stream_content.as_str() } else { t.artist.as_str() };
+        // The speaker's placeholder for a stream that is starting is not on
+        // air: under a heading it says nothing.
+        let second = if !t.artist.is_empty() { t.artist.as_str() } else if is_placeholder(&t.stream_content) { "" } else { t.stream_content.as_str() };
         let third = if t.album.is_empty() { t.container_title.as_str() } else { t.album.as_str() };
         [heading, model::words(second).to_owned(), model::words(third).to_owned()]
+    }
+
+    /// The name of a haptics strength.
+    fn haptics_label(&self, strength: &str) -> &str {
+        self.t(match strength {
+            "light" => Key::HapticsLightWords,
+            "strong" => Key::HapticsStrongWords,
+            _ => Key::Off,
+        })
+    }
+
+    /// A stream's text as words: the speaker's ZPSTR_ placeholders as the
+    /// sentence Sonora prints for each, and one without its own as its
+    /// name title-cased with an ellipsis. Never the token itself.
+    pub(crate) fn stream_words(&self, text: &str) -> String {
+        let Some(token) = text.trim().strip_prefix("ZPSTR_") else { return text.to_owned() };
+        match token {
+            "CONNECTING" => self.t(Key::Connecting).to_owned(),
+            "BUFFERING" => self.t(Key::ZpBuffering).to_owned(),
+            "STARTING" => self.t(Key::ZpStarting).to_owned(),
+            _ => {
+                let words = token.to_lowercase().replace('_', " ");
+                let mut chars = words.chars();
+                chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str() + "...").unwrap_or_default()
+            }
+        }
     }
 
     pub(crate) fn summary(&self, t: &Transport) -> String {
@@ -2358,7 +2369,9 @@ impl App {
             }
             "external_session" => self.t(Key::SourceExternal).into(),
             "radio" | "service_stream" | "service_radio" | "service_hls" | "http_stream" => {
-                [&t.stream_content, &t.container_title].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_else(|| self.t(Key::SourceRadio).into())
+                // The station's name before the speaker's placeholder.
+                let on_air = (!is_placeholder(&t.stream_content)).then_some(&t.stream_content);
+                [on_air, Some(&t.container_title)].into_iter().flatten().find(|s| !s.is_empty()).cloned().or_else(|| (!t.stream_content.is_empty()).then(|| self.stream_words(&t.stream_content))).unwrap_or_else(|| self.t(Key::SourceRadio).into())
             }
             _ => self.t(Key::NoMusic).into(),
         }
@@ -2950,8 +2963,10 @@ impl App {
                 .say(t(Key::SayTime)),
                 Entry::opens(t(Key::Wifi), Kind::Wifi).value(self.wifi.connected.clone().unwrap_or_default()),
                 Entry::opens(t(Key::AboutSystem), Kind::About).say(t(Key::SayAbout)),
-                Entry::opens(t(Key::AboutSonora), Kind::AboutSonora),
+                Entry::opens(t(Key::AboutPocket), Kind::AboutSonora),
                 Entry::new(crate::doom::TITLE, Action::DoomOpen).say(t(Key::SayDoom)),
+                // A developer's switch, named as developers name it.
+                Entry::new("Debug", Action::Debug).value(self.on_off(self.settings.debug)),
             ],
             // CR300's Controller Settings, as far as this player has them.
             Kind::Controller => vec![
@@ -2969,9 +2984,9 @@ impl App {
                     .value(self.on_off(self.settings.split_rings)).lit(self.settings.split_rings)
                     .say(t(if self.settings.split_rings { Key::SplitRingsOn } else { Key::SplitRingsOff })),
                 Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
-                Entry::opens(HAPTICS_WORDS, Kind::HapticsChoices).value(haptics_label(&self.settings.haptics, t(Key::Off))),
-                Entry::opens(NOW_DIM_WORDS, Kind::NowDimChoices).value(off_or_label(self.settings.now_dim, t(Key::Off))),
-                Entry::opens(NOW_DIM_SLEEP_WORDS, Kind::NowDimSleepChoices).value(off_or_label(self.settings.now_dim_sleep, t(Key::Off))),
+                Entry::opens(t(Key::HapticsWords), Kind::HapticsChoices).value(self.haptics_label(&self.settings.haptics)),
+                Entry::opens(t(Key::NowDimWords), Kind::NowDimChoices).value(off_or_label(self.settings.now_dim, t(Key::Off))),
+                Entry::opens(t(Key::NowDimSleepWords), Kind::NowDimSleepChoices).value(off_or_label(self.settings.now_dim_sleep, t(Key::Off))),
                 slide_row(t(Key::Brightness), Slide::Brightness, self.settings.brightness.to_string()).say(t(Key::SayBrightness)),
                 Entry::opens(t(Key::Style), Kind::Styles).value(style::ALL[self.settings.style % style::ALL.len()].name).say(t(Key::SayStyle)),
                 Entry::opens(t(Key::AdvancedSettings), Kind::ControllerAdvanced).say(t(Key::SayAdvanced)),
@@ -3002,7 +3017,7 @@ impl App {
                 .collect(),
             Kind::HapticsChoices => ["off", "light", "strong"]
                 .into_iter()
-                .map(|h| Entry::new(haptics_label(h, t(Key::Off)), Action::HapticsSet(h.to_owned())).check(h == self.settings.haptics))
+                .map(|h| Entry::new(self.haptics_label(h), Action::HapticsSet(h.to_owned())).check(h == self.settings.haptics))
                 .collect(),
             Kind::NowDimChoices => NOW_DIM.iter().map(|s| Entry::new(off_or_label(*s, t(Key::Off)), Action::NowDimSet(*s)).check(*s == self.settings.now_dim)).collect(),
             Kind::NowDimSleepChoices => NOW_DIM_SLEEP.iter().map(|s| Entry::new(off_or_label(*s, t(Key::Off)), Action::NowDimSleepSet(*s)).check(*s == self.settings.now_dim_sleep)).collect(),
@@ -3094,15 +3109,15 @@ impl App {
                 if self.wifi.connected.as_deref() == Some(name.as_str()) {
                     rows.push(Entry::opens(t(Key::NetDetails), Kind::WifiStatus).with(Action::Open(Kind::WifiStatus, name.clone())));
                 } else {
-                    rows.push(Entry::new(JOIN_NETWORK_WORDS, Action::JoinNetwork(name.clone())));
+                    rows.push(Entry::new(t(Key::JoinNetworkWords), Action::JoinNetwork(name.clone())));
                 }
                 if network.is_none_or(|n| n.security == Security::Password) {
-                    rows.push(Entry::new(CHANGE_PASSWORD_WORDS, Action::NetworkPassword(name.clone())));
+                    rows.push(Entry::new(t(Key::ChangePasswordWords), Action::NetworkPassword(name.clone())));
                 }
-                rows.push(Entry::opens(FORGET_NETWORK_WORDS, Kind::ForgetNetworkAsk(name.clone())).with(Action::Open(Kind::ForgetNetworkAsk(name.clone()), FORGET_NETWORK_WORDS.to_owned())));
+                rows.push(Entry::opens(t(Key::ForgetNetworkWords), Kind::ForgetNetworkAsk(name.clone())).with(Action::Open(Kind::ForgetNetworkAsk(name.clone()), t(Key::ForgetNetworkWords).to_owned())));
                 rows
             }
-            Kind::ForgetNetworkAsk(name) => vec![Entry::new(FORGET_WORDS, Action::ForgetNetwork(name.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
+            Kind::ForgetNetworkAsk(name) => vec![Entry::new(t(Key::ForgetWords), Action::ForgetNetwork(name.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::WifiStatus => {
                 let Some(link) = &self.wifi.link else { return Vec::new() };
                 // Each row is a value with its name under it. The names
@@ -3168,13 +3183,13 @@ impl App {
                 if let Some(release) = self.system_update.release() {
                     let detail = strings::fill(t(Key::VersionOf), &[("version", release)]);
                     match &self.system_update {
-                        SystemUpdate::Working(_, percent) => rows.push(Entry::new(SYSTEM_UPDATE_WORDS, Action::None).detail(detail).value(format!("{percent}%"))),
-                        SystemUpdate::Installing(_) => rows.push(Entry::new(SYSTEM_UPDATE_WORDS, Action::None).detail(SYSTEM_RESTARTING_WORDS)),
+                        SystemUpdate::Working(_, percent) => rows.push(Entry::new(t(Key::SystemUpdateWords), Action::None).detail(detail).value(format!("{percent}%"))),
+                        SystemUpdate::Installing(_) => rows.push(Entry::new(t(Key::SystemUpdateWords), Action::None).detail(t(Key::SystemRestartingWords))),
                         SystemUpdate::Failed(_, why) => {
-                            rows.push(Entry::opens(SYSTEM_UPDATE_WORDS, Kind::SystemUpdateAsk).detail(detail));
+                            rows.push(Entry::opens(t(Key::SystemUpdateWords), Kind::SystemUpdateAsk).detail(detail));
                             rows.push(Entry::new(why.clone(), Action::None).dim());
                         }
-                        _ => rows.push(Entry::opens(SYSTEM_UPDATE_WORDS, Kind::SystemUpdateAsk).detail(detail)),
+                        _ => rows.push(Entry::opens(t(Key::SystemUpdateWords), Kind::SystemUpdateAsk).detail(detail)),
                     }
                 }
                 // Looking again, by hand, whenever nothing is under way.
@@ -4698,7 +4713,7 @@ impl App {
             news.push([t(if total == 1 { Key::UpdateLeadOne } else { Key::UpdateLeadOther }).to_owned(), sections.join("\n\n"), t(Key::UpdateInterrupt).to_owned()].join("\n\n"));
         }
         if let Update::Available(version) = &self.update {
-            news.push(format!("{}\n{SOURCE}", strings::fill(APP_UPDATE_WORDS, &[("version", version)])));
+            news.push(format!("{}\n{SOURCE}", strings::fill(self.t(Key::AppUpdateWords), &[("version", version)])));
         }
         news
     }
@@ -5455,9 +5470,9 @@ impl App {
     /// What About Sonora says under the logo, a line each.
     pub(crate) fn about_sonora_lines(&self) -> Vec<String> {
         let mut lines = vec![format!("Sonora Pocket {} \u{b7} {}", env!("CARGO_PKG_VERSION"), self.device.name)];
-        lines.push(strings::fill(self.t(Key::AboutLicense), &[("license", "AGPL-3.0-only")]));
+        lines.push(strings::fill(self.t(Key::AboutPocketLicense), &[("license", "AGPL-3.0-only")]));
         lines.push(SOURCE.trim_start_matches("https://").to_owned());
-        lines.extend(self.t(Key::AboutTrademark).lines().map(str::to_owned));
+        lines.extend(self.t(Key::AboutPocketTrademark).lines().map(str::to_owned));
         lines
     }
 
@@ -5465,15 +5480,15 @@ impl App {
         // A newer release said beside the version, and where the notices
         // for what the app is made with are, as CR300 has them.
         let newer = match &self.update {
-            Update::Available(version) => format!(" ({})", strings::fill(APP_UPDATE_WORDS, &[("version", version)])),
+            Update::Available(version) => format!(" ({})", strings::fill(self.t(Key::AppUpdateWords), &[("version", version)])),
             _ => String::new(),
         };
         let mut lines = vec![
             format!("Sonora Pocket {} ({}){newer}", env!("CARGO_PKG_VERSION"), self.device.name),
-            strings::fill(self.t(Key::AboutLicense), &[("license", "AGPL-3.0-only")]),
+            strings::fill(self.t(Key::AboutPocketLicense), &[("license", "AGPL-3.0-only")]),
             SOURCE.to_owned(),
             format!("{SOURCE}/blob/main/THIRD-PARTY-NOTICES.md"),
-            self.t(Key::AboutTrademark).to_owned(),
+            self.t(Key::AboutPocketTrademark).to_owned(),
         ];
         for h in &self.state.households {
             let mut players = h.players.clone();
@@ -6532,7 +6547,7 @@ impl App {
                 if self.scene_form.is_some() {
                     self.scene_close();
                 }
-                let title = self.device.name.to_owned();
+                let title = self.t(Key::PowerTitle).to_owned();
                 self.push(Kind::PowerMenu, title, None);
             }
             return;
@@ -7674,6 +7689,10 @@ impl App {
                 self.settings.invert_wheel = !self.settings.invert_wheel;
                 self.changed_settings();
             }
+            Action::Debug => {
+                self.settings.debug = !self.settings.debug;
+                self.changed_settings();
+            }
             Action::Alarm(id, enable) => {
                 let zone = self.browse_room();
                 self.post(format!("/api/alarms/{}", encode(&id)), format!("{{\"zone\":{},\"enabled\":{enable}}}", json_string(&zone)));
@@ -8377,27 +8396,9 @@ const DISPLAY_SLEEP: [u32; 5] = [15, 30, 60, 120, 300];
 /// dimmed before it sleeps, or never (0).
 const NOW_DIM: [u32; 7] = [0, 15, 30, 60, 120, 300, 600];
 const NOW_DIM_SLEEP: [u32; 7] = [0, 60, 300, 600, 1800, 3600, 7200];
-/// Sonora has no words for these two settings yet; until it does they are
-/// English here.
-const NOW_DIM_WORDS: &str = "Dim on Now Playing";
-const HAPTICS_WORDS: &str = "Haptics";
-const HAPTICS_LIGHT_WORDS: &str = "Light";
-const HAPTICS_STRONG_WORDS: &str = "Strong";
 /// One tick of the motor: the length of the stock firmware's key press.
 const TICK_MS: u16 = 60;
 
-/// The name of a haptics strength, `off` being the locale's Off.
-fn haptics_label<'a>(strength: &str, off: &'a str) -> &'a str {
-    match strength {
-        "light" => HAPTICS_LIGHT_WORDS,
-        "strong" => HAPTICS_STRONG_WORDS,
-        _ => off,
-    }
-}
-const SYSTEM_UPDATE_WORDS: &str = "System Update";
-const SYSTEM_RESTARTING_WORDS: &str = "Restarting to install";
-const SYSTEM_UPDATE_TEXT: &str = "This update also brings the player's system to {release}.\nThe player restarts to install it. Afterward it starts its own app in place of Sonora Pocket, and bringing Sonora Pocket back needs a computer: the release notes say how. Your music, settings and Wi-Fi are kept.\nThe player needs its charger, or at least half its battery.";
-const NOW_DIM_SLEEP_WORDS: &str = "Sleep After Dimming";
 
 fn off_or_label(seconds: u32, off: &str) -> String {
     if seconds == 0 { off.to_owned() } else { sleep_label(seconds) }
@@ -8599,4 +8600,10 @@ fn tv_format(code: i64) -> Option<Key> {
         118489148 => Key::TvFormat118489148,
         _ => return None,
     })
+}
+
+/// The speaker's placeholder for a stream that is starting (ZPSTR_CONNECTING
+/// and the like), which is never printed as it is.
+pub(crate) fn is_placeholder(text: &str) -> bool {
+    text.trim().starts_with("ZPSTR_")
 }

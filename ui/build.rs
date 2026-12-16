@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Reads the interface's strings out of the pinned Sonora sources, so the
-//! translations live in one place. `strings/keys.txt` says which keys.
+//! translations live in one place, and adds the few that only Sonora Pocket
+//! shows from `strings/pocket.json`. `strings/keys.txt` says which keys.
 
 #[path = "build_styles.rs"]
 mod styles;
@@ -244,6 +245,19 @@ fn main() {
     }
     for (tag, strings) in theme_catalogs(&theme_file) {
         catalogs.entry(tag).or_default().extend(strings);
+    }
+    // Sonora Pocket's own, every one in every locale Sonora has.
+    let pocket_file = manifest.join("strings/pocket.json");
+    println!("cargo:rerun-if-changed={}", pocket_file.display());
+    let pocket: BTreeMap<String, Catalog> = serde_json::from_str(&fs::read_to_string(&pocket_file).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", pocket_file.display()));
+    let pocket_keys = pocket.get("en-US").expect("pocket.json has en-US").keys().cloned().collect::<Vec<_>>();
+    for (tag, catalog) in catalogs.iter_mut() {
+        let own = pocket.get(tag).unwrap_or_else(|| panic!("pocket.json has no {tag}"));
+        for key in &pocket_keys {
+            assert!(key.starts_with("pocket."), "pocket.json key {key} is not under pocket.");
+            let text = own.get(key).unwrap_or_else(|| panic!("pocket.json {tag} has no {key}"));
+            catalog.insert(key.clone(), text.clone());
+        }
     }
     let reference = catalogs.get("en-US").expect("an en-US catalog").clone();
 

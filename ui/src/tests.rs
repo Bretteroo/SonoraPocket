@@ -1753,6 +1753,7 @@ fn holding_the_power_key_asks_to_turn_off_or_restart_and_cancel_comes_first() {
     let mut app = app();
     keys(&mut app, &[Input::PowerHeld]);
     assert_eq!(list(&app).kind, Kind::PowerMenu);
+    assert_eq!(list(&app).title, "Turn Off or Restart", "says what it is for, not the player's model");
     assert_eq!(titles(&app)[0], app.t(Key::Cancel));
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Rooms);
@@ -2559,4 +2560,29 @@ fn the_chime_sounds_when_the_name_rises_off_the_screen_not_before() {
         heard += chimes(&mut app);
     }
     assert_eq!(heard, 1, "once, as it rises");
+}
+
+#[test]
+fn a_starting_streams_placeholder_is_never_shown_as_it_is() {
+    use crate::model::Transport;
+    let app = app();
+    let starting = Transport { state: "PLAYING".into(), source: "radio".into(), media_uri: "x-rincon-mp3radio://example.com/live".into(), stream_content: "ZPSTR_BUFFERING".into(), ..Default::default() };
+    assert_eq!(app.summary(&starting), "Starting...", "Sonora's words for it, with no station name yet");
+    let named = Transport { container_title: "Harbor FM".into(), ..starting.clone() };
+    assert_eq!(app.summary(&named), "Harbor FM", "the station's name before the placeholder");
+    let song = Transport { title: "Window Seat".into(), ..named.clone() };
+    assert_eq!(app.now_lines(&song)[1], "", "under a song it says nothing");
+    assert_eq!(app.stream_words("ZPSTR_SOMETHING_NEW"), "Something new...");
+}
+
+#[test]
+fn words_only_sonora_pocket_shows_come_in_every_language() {
+    for (n, _) in crate::strings::LOCALES.iter().enumerate() {
+        let about = crate::strings::text(n, Key::AboutPocket);
+        assert!(about.contains("Sonora Pocket"), "{about}");
+        assert!(!crate::strings::text(n, Key::LocalName).is_empty());
+    }
+    let mut app = app();
+    app.settings.locale = "de-DE".into();
+    assert_eq!(app.t(Key::PowerTitle), "Ausschalten oder neu starten");
 }

@@ -510,6 +510,8 @@ pub enum Action {
     AccountSignIn,
     AccountSignOut,
     InvertWheel,
+    /// Show the frames drawn each second, and a moving style's frame time.
+    Debug,
     Alarm(String, bool),
     LineIn(String),
     Host(HostAction),
