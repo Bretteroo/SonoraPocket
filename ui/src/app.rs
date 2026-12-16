@@ -6603,12 +6603,24 @@ impl App {
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Mixer) && self.mixer_input(input) {
             return;
         }
-        // While a group's volume shows, OK opens every room's volume.
-        if input == Input::Select && self.volume_shown > 0.0 && self.volume_of_group() && !matches!(self.top(), Screen::List(l) if l.kind == Kind::Mixer) {
-            self.volume_shown = 0.0;
-            let title = self.t(Key::Volume).to_owned();
-            self.mixer_held = None;
-            return self.push(Kind::Mixer, title, None);
+        // While the volume shows, OK mutes or unmutes the room, or the whole
+        // group, and the bar stays to show it. Every room's volume is still
+        // the Volume row of the room's menu.
+        if input == Input::Select && self.volume_shown > 0.0 && !self.doom_running() && !self.is_local() && !matches!(self.top(), Screen::List(l) if l.kind == Kind::Mixer) {
+            if let Some(zone) = self.controlled() {
+                let (uuid, group) = (zone.uuid.clone(), zone.group_members.len() > 1);
+                let muted = if group { zone.group_muted } else { zone.muted };
+                if let Some(z) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) {
+                    if group {
+                        z.group_muted = !muted;
+                    } else {
+                        z.muted = !muted;
+                    }
+                }
+                self.volume_shown = VOLUME_SHOWN;
+                self.dirty = true;
+                return self.act(Action::Mute { uuid, group, muted: !muted }, Kind::NowMenu);
+            }
         }
         if matches!(self.top(), Screen::Picker(_)) {
             return self.picker_input(input);

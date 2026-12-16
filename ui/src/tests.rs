@@ -2336,9 +2336,9 @@ fn the_volume_page_has_a_bar_a_room_held_with_ok_and_turned_by_the_wheel_as_in_c
     let mut app = app();
     focus(&mut app, "Gym + Loft");
     keys(&mut app, &[Input::Select]);
-    // The group's volume shows after a key; OK then opens every room's.
-    keys(&mut app, &[Input::VolumeUp]);
-    posts(&mut app);
+    // Every room's volume is the Volume row of the group's menu.
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Volume");
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Mixer);
     assert_eq!(titles(&app), ["Group", "Gym", "Loft"]);
@@ -2526,4 +2526,36 @@ fn joining_a_network_before_any_speakers_are_known_asks_the_backend_to_look_now(
         app.tick(0.1);
         assert_eq!(refreshes(&mut app), 0);
     }
+}
+
+#[test]
+fn ok_while_the_volume_shows_mutes_and_unmutes_the_room_or_the_whole_group() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Now));
+    // Without the bar, OK opens the room's menu as before.
+    keys(&mut app, &[Input::VolumeUp]);
+    posts(&mut app);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app), [(format!("{STUDY}/mute"), "{\"muted\":true,\"group\":false}".to_owned())]);
+    assert!(matches!(app.top(), Screen::Now), "nothing opens");
+    assert_eq!(app.volume(), Some((25, true)), "shown muted at once");
+    assert!(app.volume_shown > 0.0, "the bar stays to show it");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app), [(format!("{STUDY}/mute"), "{\"muted\":false,\"group\":false}".to_owned())]);
+    // Once the bar has gone, OK is the menu again.
+    app.tick(2.0);
+    app.tick(2.0);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(posts(&mut app), []);
+    assert_eq!(list(&app).kind, Kind::NowMenu);
+    // A group is muted whole.
+    let mut app = self::app();
+    focus(&mut app, "Gym + Loft");
+    keys(&mut app, &[Input::Select, Input::VolumeDown]);
+    posts(&mut app);
+    keys(&mut app, &[Input::Select]);
+    let sent = posts(&mut app);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].0.ends_with("/mute") && sent[0].1 == "{\"muted\":true,\"group\":true}", "{sent:?}");
 }
