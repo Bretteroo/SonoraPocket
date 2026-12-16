@@ -29,6 +29,9 @@ fn own_sockets() -> &'static str {
 }
 
 const LOOK_EVERY: Duration = Duration::from_secs(3);
+/// For this long after starting or waking, a player not yet on a network
+/// is looked at every second.
+const JOINING: Duration = Duration::from_secs(60);
 const SCAN_EVERY: Duration = Duration::from_secs(10);
 /// Without a connection for this long, the owner is shown the networks.
 /// A wake from sleep needs a few seconds to rejoin.
@@ -304,7 +307,11 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
             let command = if worker.resting {
                 inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
-                inbox.recv_timeout(if worker.watching { Duration::from_secs(1) } else { LOOK_EVERY })
+                // Every second while the page is open, or while the player
+                // is coming onto a network after starting or waking, when
+                // the speakers wait on it.
+                let joining = worker.state.connected.is_none() && worker.offline_since.elapsed() < JOINING;
+                inbox.recv_timeout(if worker.watching || joining { Duration::from_secs(1) } else { LOOK_EVERY })
             };
             match command {
                 Ok(Command::Scan) => {
