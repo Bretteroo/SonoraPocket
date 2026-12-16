@@ -2,7 +2,7 @@
 resolver = "2"
 # Shared: the interface, the backend client, updates, the desktop
 # simulator, and the runtime for Linux players. Each player has its own
-# crate under devices/ (docs/ADDING-A-DEVICE.md).
+# crate under devices/ (docs/DEVELOPING.md).
 members = ["ui", "client", "update", "sim", "runtime", "devices/y2", "devices/y2/splash"]
 # The runtime and the players link the players' graphics libraries, so
 # plain `cargo build` and `cargo test` leave them out.

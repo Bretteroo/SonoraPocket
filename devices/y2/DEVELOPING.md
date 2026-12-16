@@ -1,6 +1,6 @@
 # Working on Sonora Pocket with a Y2
 
-For owners, [INSTALL.md](INSTALL.md) is the whole install. This page is for working on the app with a Y2: reaching the player over SSH, installing builds by hand and over Wi-Fi, and the owners' package. Building and releases are in [docs/DEVELOPING.md](../../docs/DEVELOPING.md). The owners' package also needs e2fsprogs.
+For owners, [INSTALL.md](INSTALL.md) is the whole install. This page is for working on the app with a Y2: reaching the player over SSH, installing builds by hand and over Wi-Fi, and the owners' package. Setting up, building, and a signing key for builds of your own are in [docs/DEVELOPING.md](../../docs/DEVELOPING.md). The owners' package also needs e2fsprogs.
 
 ## SSH to the player
 

@@ -26,7 +26,7 @@ It runs on these players:
 
 - Innioasis Y2, under [Y2Linux](https://github.com/SchulzCode/Y2Linux), in place of that system's own music player (`devices/y2/`).
 
-The interface and nearly all of the program are shared; what a player has of its own (its screen size, keys, sound card, backlight, the system's duties for its foreground app) is a small crate under `devices/`. [docs/ADDING-A-DEVICE.md](docs/ADDING-A-DEVICE.md) describes adding one.
+The interface and nearly all of the program are shared; what a player has of its own (its screen size, keys, sound card, backlight, the system's duties for its foreground app) is a small crate under `devices/`. [docs/DEVELOPING.md](docs/DEVELOPING.md) is the guide to bringing Sonora Pocket to another player and sending that work back.
 
 The Y2 is the only player supported so far, and submissions for others are welcome. A player has to have physical controls, such as a wheel or keys, that reach every action. One with only a touchscreen won't be accepted: at that point, why wouldn't you just use a phone app?
 
@@ -70,7 +70,7 @@ The players pictured here are 3D renderings, with screens taken from the simulat
 
 ## Installing
 
-[INSTALL.md](INSTALL.md) lists each player's install guide; on the Y2 it takes a stock player to Sonora Pocket in three steps. [docs/DEVELOPING.md](docs/DEVELOPING.md) covers building and releases, and each player's `DEVELOPING.md` (the Y2's is [devices/y2/DEVELOPING.md](devices/y2/DEVELOPING.md)) covers reaching it and installing builds by hand.
+[INSTALL.md](INSTALL.md) lists each player's install guide; on the Y2 it takes a stock player to Sonora Pocket in three steps. To bring Sonora Pocket to a player it doesn't run on yet, see [docs/DEVELOPING.md](docs/DEVELOPING.md). Each supported player's own `DEVELOPING.md` (the Y2's is [devices/y2/DEVELOPING.md](devices/y2/DEVELOPING.md)) covers reaching that player and installing builds on it by hand.
 
 ## What is here
 

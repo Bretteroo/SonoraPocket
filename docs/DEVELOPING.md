@@ -1,10 +1,22 @@
-# Working on Sonora Pocket
+# Bringing Sonora Pocket to another player
 
-For owners, each player's `INSTALL.md` is the whole install. This page is for working on the app: building it, making releases, and how updates reach players. What is particular to a player (reaching it, installing builds by hand, what to look at when something goes wrong) is in its own `DEVELOPING.md`; the Y2's is [devices/y2/DEVELOPING.md](../devices/y2/DEVELOPING.md).
+This page is for someone who has a pocket music player that Sonora Pocket doesn't run on yet and wants to change that. It covers what a player needs, how to get Sonora Pocket running on yours, and how to send that work back so that it ships with the project. The Innioasis Y2 is the one player supported so far, and its folder, `devices/y2/`, is the worked example throughout.
 
-It needs a Linux computer on x86-64 with `git`, `curl`, `node` 18 or newer, `python3` with `pip`, `openssl` 3, `tar`, `unzip` and `xxd`.
+Owners of a supported player don't need any of this: their player's `INSTALL.md` is the whole install.
 
-## Building
+## What a player needs
+
+- Physical controls that reach every action: a wheel, keys, or both. A player with only a touchscreen is not accepted, since a phone app already does that job.
+- A Linux system you can put your own program on, with a screen it can draw on through DRM with OpenGL ES 2.0 (Mesa), the controls reported through evdev, ALSA for sound, and Wi-Fi through wpa_supplicant.
+- About 60 MB of memory to spare and a CPU that [python-build-standalone](https://github.com/astral-sh/python-build-standalone) publishes a Python for, because Sonora's backend runs on the player too.
+
+A player that lacks one of the second group can still be brought in, with more work than this page describes: a new module in `runtime/`, behind a method of `Device`. Open an issue first so we can agree on its shape.
+
+Before you start, open an issue that names the player and the system it runs. It keeps two people from doing the same work, and it is the place to ask questions as you go.
+
+## Set up
+
+You need a Linux computer on x86-64 with `git`, `curl`, `node` 18 or newer, `python3` with `pip`, `openssl` 3, `tar`, `unzip` and `xxd`.
 
 ```
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
@@ -16,36 +28,107 @@ cargo test
 cargo run -p sonora-sim
 ```
 
-`cargo test` and `cargo run` cover the shared crates and the simulator, which need no player. For a player, add its Rust target and its cross toolchain and libraries, as its `device.env` describes. For the Y2:
+`fetch-sonora.sh` copies in the parts of Sonora that Pocket is built from: the backend, the translations, and the styles. `cargo run -p sonora-sim` then opens the simulator: the whole interface in a desktop window, with a made-up household, sending nothing anywhere. Up and Down turn the wheel, Enter selects, Escape goes back. Most of a port can be checked there before anything runs on the player.
+
+## How a player fits in
+
+Nearly everything is shared: the interface (`ui/`), the backend client (`client/`), updates (`update/`), the main loop and the rest of the program (`runtime/`), Doom (`doom/`), and the build and release scripts (`scripts/`). A new player adds one folder, `devices/<id>/`, and nothing outside it but its name in the workspace's members and in the lists of players in `README.md` and `INSTALL.md`.
+
+Pick a short lowercase id for the player, such as `x1`. It names its folder, its crate (`sonora-pocket-x1`), its release files (`sonora-pocket-x1-app-VERSION.tar.gz`, `manifest-x1.json`) and the `device` field of its update manifests.
+
+### 1. The screen
+
+Make `devices/x1/device.env` (step 3) and give it at least the player's id, its name as owners know it, and its screen's width and height in pixels:
 
 ```
-rustup target add armv7-unknown-linux-gnueabihf
-devices/y2/scripts/setup-host.sh # fetches the toolchain, copies libraries from a player; prints two export lines to run
-scripts/build-device.sh y2
+DEVICE=x1
+NAME="Maker X1"
+SCREEN_WIDTH=480
+SCREEN_HEIGHT=360
 ```
 
-The program is `target/<the player's Rust target>/release/sonora-pocket`, and Doom is `target/doom/<player>/sonora-doom`.
+`ui/build.rs` reads these from every `devices/*/device.env` into the list of players (`sonora_ui::device::ALL`), so the interface and the simulator know the player without being changed. The interface lays itself out for the screen it is given, and the moving pictures are worked out for its size and shape. The still backdrops are not yet: `ui/build_styles.rs` draws them at 480x360 when `ui` is built, and they are stretched to fill another screen. A player whose screen is not 4:3 needs them drawn for its shape first. Check every screen in the simulator before anything runs on the player:
 
-## Releases
+```
+cargo run -p sonora-sim -- --device x1
+cargo run -p sonora-sim -- --device x1 --snapshot out.png --keys s,d --style city-lights
+```
 
-Players install over-the-air updates only if they are signed by the key their app was built with, so a build of your own needs a key of your own:
+### 2. The crate
+
+`devices/x1/Cargo.toml` is a package named `sonora-pocket-x1` whose binary is named `sonora-pocket`, depending on `sonora-runtime` and `sonora-ui` (copy the Y2's). Add `"devices/x1"` to `members` in the top `Cargo.toml`, not to `default-members`: a player's crate links the player's own libraries and is only cross-built. Its `build.rs` gives the program `-Wl,--allow-shlib-undefined`, as the Y2's does, when the player's Mesa leans on libraries that are not in the copy of its libraries kept for linking.
+
+`src/main.rs` implements `sonora_runtime::device::Device` and calls `sonora_runtime::run`. What each method is for is written beside it in `runtime/src/device.rs`. In short:
+
+- `profile`: the player's `Profile`, `sonora_ui::device::by_id("x1")`.
+- `install_root`: the folder the app is installed in, with `versions/`, `runtimes/`, `current` and the rest that `update/` keeps there.
+- `keys`: the names of the player's input devices (as in `/sys/class/input/*/device/name`) and what each key code means. A wheel is two codes, `Forward` and `Back`; a player without one can give the same meaning to two buttons.
+- `sound`: the ALSA device to play the player's own sound on, and anything to switch on around a stream (an amplifier, the speaker or headphone path).
+- `panel`, optional: brightness, the backlight, and the battery's charge.
+- `network`, optional: whether the player is online, and how to switch Wi-Fi on if its system keeps a switch.
+- `platform`, optional: the duties the player's system gives its foreground app, if it gives any: questions before sleep and after waking, a record that the first frame is up, shutdown, asking to sleep. Without one, the app takes none of these duties and never asks for sleep.
+- `system`, optional: the system's release and the number of its contract with its foreground app, where it publishes them. Updates written against another contract are not offered. Give `devices/x1/PLATFORM` an `api` line with the number the app was written against, as the Y2's does.
+- `other_app`, optional: the system's own app, when Sonora Pocket takes its place, so that a Settings row can put it back in front.
+- `splash`, `scratch`, `motion_threads`, `command`: a boot splash to dismiss, a folder for sockets and the frame Doom shares, how many cores draw the moving pictures, and any flags of the player's own (the Y2's `--watch-keys` and `--front`).
+
+### 3. The build facts
+
+Besides the screen, `devices/x1/device.env` is read by `scripts/build-device.sh`, `build-doom.sh` and `build-release.sh`. It names the crate, the Rust target and any flags for the player's CPU, the cross compiler's prefix and where the toolchain and the player's libraries are on your computer, and the Python build and wheel platforms for the runtime archive. It may define `after_release`, which runs after a release is built (the Y2 makes its owners' package there).
+
+`devices/x1/requirements.txt` pins the backend's Python packages with their hashes for the player's CPU. A player with the same CPU as another can copy that player's.
+
+Then cross-build it:
+
+```
+rustup target add <the Rust target>
+scripts/build-device.sh x1
+```
+
+The program is `target/<the Rust target>/release/sonora-pocket`, and Doom is `target/doom/x1/sonora-doom`.
+
+### 4. Getting it on the player
+
+How a build reaches the player, and how the player's system starts it, is the player's own. Put those scripts in `devices/x1/scripts/`. The Y2's are the example: `dev-run.sh` runs a build on the player in place of the system's own app and puts that app back afterward, and `install.sh` puts a release on the player.
+
+A first run on the player goes best in this order:
+
+1. The backend alone. Check that the runtime archive's Python starts and that Sonora's backend finds your speakers, and note how much memory it takes.
+2. The program itself. Look first: turn the wheel and open every page before you play or change anything on your speakers.
+3. Sound: the clicks, then the player's own room, "This device".
+4. Sleep and waking, if the player's system has them. The speakers should be back within a few seconds of the screen coming on.
+
+## Updates on your player
+
+Players install over-the-air updates only if they are signed by the key their app was built with. The project's key signs the published releases, so to try updates on your own player you need a key of your own:
 
 ```
 mkdir -p ~/.config/sonora-pocket
 (umask 077; openssl genpkey -algorithm ed25519 -out ~/.config/sonora-pocket/release-key.pem)
 openssl pkey -in ~/.config/sonora-pocket/release-key.pem -pubout -outform DER | tail -c 32 | xxd -p -c 64 > update/release-key.pub
+scripts/build-release.sh x1
 ```
 
-Keep the `.pem` file private and backed up. Then, for each player:
+Keep the `.pem` file private, and leave the change to `update/release-key.pub` out of what you submit. `dist/` then holds your player's update: `manifest-x1.json`, the app archive `sonora-pocket-x1-app-VERSION.tar.gz`, and the runtime archive (Python and the backend's packages for the player's CPU). To point a player at them, put the address of the manifest in `update-url` in the app's folder on the player; Settings, Online Updates then installs from there.
 
-```
-scripts/build-release.sh y2
-```
+What an update checks, so that you know what your player's files have to say:
 
-`dist/` then holds that player's update: `manifest-y2.json`, the app archive `sonora-pocket-y2-app-VERSION.tar.gz` (with `app/BACKEND`, a fingerprint of the backend's files, so a new build that leaves the backend alone keeps the one already running), and the runtime archive (Python and the backend's packages for the player's CPU). Building one player's release leaves the others' in `dist/` alone, so one published release carries every player's files. A player may add more after its release is built; the Y2 adds its owners' package (see its `DEVELOPING.md`).
+- Each player reads its own manifest, `manifest-<id>.json`, and refuses one that names another player.
+- An update is installed only if its manifest is signed and each download matches it.
+- The manifest carries the number of the contract with the player's system that the version was written against (the `api` line of the player's `PLATFORM` file, or 0 for a player without one). A player whose system has another number is not offered it.
+- The version before stays on the player. If the new one fails to start three times, the player goes back to it.
 
-## Updates
+## Sending it back
 
-Settings, Online Updates installs a newer release over Wi-Fi. Each player reads its own manifest, `manifest-<id>.json`, from the latest published release, and refuses one that names another player. An update is installed only if its manifest is signed by the release key and each download matches it. The manifest also carries the number of the contract with the player's system that the version was written against (the `api` line of the player's `PLATFORM` file, or 0 for a player without one), and a player whose system has another number is not offered it. It may also name a system release to bundle (`system`: its name, sequence, manifest address and the manifest's SHA-256, from the player's `SYSTEM-UPDATE` file), signed with the rest; a player offers that on its Updates page once the version that names it runs, if its own system is older, and installs it only when the owner chooses (`SystemUpdater` in `runtime/src/device.rs`).
+Open a pull request against `main`. It is ready when:
 
-The version before stays on the player, and if the new one fails to start three times, the player goes back to it. To use another update address, put the address of a manifest in `update-url` in the app's folder on the player.
+- Everything about the player is in `devices/x1/`. Nothing in `ui/`, `client/`, `update/`, `runtime/`, `doom/` or `scripts/` names your player. Where the shared code had no place for something your player needs, the pull request adds a method to `Device` with a default that leaves other players as they were.
+- `cargo test` passes, and `scripts/build-device.sh` still builds the players already there.
+- `devices/x1/INSTALL.md` takes an owner from a stock player to Sonora Pocket, with no SSH and no building. The Y2's is the model. Your player is added to the top `INSTALL.md` and to the list in `README.md`.
+- `devices/x1/DEVELOPING.md` says what the next person working on this player needs: how to reach it, how to install a build by hand, and what to look at when something goes wrong.
+- `devices/x1/requirements.txt` pins the backend's packages with hashes, and `device.env` names where every download comes from.
+- Every file starts with `SPDX-License-Identifier: AGPL-3.0-only`, and the work is your own. Measure other software if you need to; don't copy its code, art, or layouts. Anything third-party that ships with your player is listed in `THIRD-PARTY-NOTICES.md` with a compatible license. Firmware the project may not redistribute stays out of the repository: have owners fetch it from its maker, as the Y2's install guide does for its radio firmware.
+- No real household details anywhere: no room names, speaker ids, serial numbers, network addresses, or people's names. Use made-up ones.
+
+In the pull request, say what you tested on the player and how, and include photos or a short video of it running. We may not have your player on hand, so what you show is what we review. Say too whether you can test release candidates on it later; a player stays on the supported list while someone can.
+
+Once it is merged, the project builds and signs your player's files with each release, and players of that kind update themselves like any other.

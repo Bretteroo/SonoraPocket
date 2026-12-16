@@ -8,7 +8,7 @@
 //!
 //! The layout is worked out from the screen's width and height, and was
 //! made for 480 by 360. A screen much smaller or of another shape may
-//! need its own spacing; see docs/ADDING-A-DEVICE.md.
+//! need its own spacing; see docs/DEVELOPING.md.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 

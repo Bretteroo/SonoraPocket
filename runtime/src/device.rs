@@ -6,7 +6,7 @@
 //! Everything has a plain default where one makes sense, so a new player
 //! can start with its profile, its keys and its install folder, and grow
 //! the rest (sleep, Bluetooth, another app to switch to) as it is learned.
-//! docs/ADDING-A-DEVICE.md walks through it.
+//! docs/DEVELOPING.md walks through it.
 
 use std::ffi::CString;
 use std::io;
