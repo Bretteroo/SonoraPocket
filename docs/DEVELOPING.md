@@ -165,6 +165,8 @@ Open a pull request against `main`. It is ready when:
 - Every file starts with `SPDX-License-Identifier: AGPL-3.0-only`, and the work is your own. Measure other software if you need to; don't copy its code, art, or layouts. Anything third-party that ships with your player is listed in `THIRD-PARTY-NOTICES.md` with a compatible license. Firmware the project may not redistribute stays out of the repository: have owners fetch it from its maker, as the Y2's install guide does for its radio firmware.
 - No real household details anywhere: no room names, speaker ids, serial numbers, network addresses, or people's names. Use made-up ones.
 
+What you send stays yours. You keep the copyright on your work and license it to the project, and to everyone who receives it, under AGPL-3.0-only, the same license as the rest. There is nothing to sign. Opening the pull request says that the work is yours to give on those terms.
+
 In the pull request, say what you tested on the player and how, and include photos or a short video of it running. We may not have your player on hand, so what you show is what we review. Say too whether you can test release candidates on it later; a player stays on the supported list while someone can.
 
 Once it is merged, the project builds and signs your player's files with each release, and players of that kind update themselves like any other.
