@@ -65,7 +65,7 @@ impl App {
     }
 }
 
-fn cover_rect(stage: bool) -> Rect {
+pub(super) fn cover_rect(stage: bool) -> Rect {
     if stage {
         Rect::new(STAGE_COVER_AT.0, STAGE_COVER_AT.1, STAGE_COVER, STAGE_COVER)
     } else {
@@ -132,8 +132,17 @@ impl App {
         let t = zone.transport.clone();
         let on_stage = matches!(self.top(), Screen::Now);
         let Some((to_stage, age)) = self.stage_move else {
-            // At rest in one place or the other.
-            self.draw_cover(list, style, cover_rect(on_stage), &t);
+            // At rest in one place or the other, or coming back from the
+            // lyrics page.
+            let rect = match self.cover_fly {
+                Some((false, age)) if !on_stage => super::fly(super::lyrics_cover(), cover_rect(false), age),
+                _ => cover_rect(on_stage),
+            };
+            let from = list.cmds.len();
+            self.draw_cover(list, style, rect, &t);
+            if !on_stage {
+                self.cover_cmds.set(Some((from, list.cmds.len())));
+            }
             let words = self.draw_words(list, fonts, style, &t, on_stage);
             self.draw_seek(list, fonts, style, words.seek, &t);
             if on_stage {

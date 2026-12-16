@@ -821,6 +821,14 @@ pub struct App {
     /// Now Playing moving to the whole screen (true) or to beside its menu,
     /// and how long it has been moving.
     pub(crate) stage_move: Option<(bool, f32)>,
+    /// The cover moving between its place beside Now Playing's menu and
+    /// its place on the lyrics page (true: to the lyrics page), and for
+    /// how long it has (CR300's artFly, at STAGE_MOVE's pace).
+    pub(crate) cover_fly: Option<(bool, f32)>,
+    /// Where in this frame's drawing the song's cover is, and where it was
+    /// in the last frame's, so the page fading out does not show a second.
+    pub(crate) cover_cmds: std::cell::Cell<Option<(usize, usize)>>,
+    pub(crate) last_cover: std::cell::Cell<Option<(usize, usize)>>,
     /// The menu was in front at the last turn of the page.
     menu_was: bool,
     /// The menu's rows as last drawn, which slide away after it closes.
@@ -1048,6 +1056,9 @@ impl App {
             came_in: f32::MAX,
             last_top: (1, false),
             stage_move: None,
+            cover_fly: None,
+            cover_cmds: Default::default(),
+            last_cover: Default::default(),
             menu_was: false,
             menu_rows: Default::default(),
             format_open: 0.0,
@@ -6400,6 +6411,10 @@ impl App {
     // ---- input ----
 
     fn push(&mut self, kind: Kind, title: String, subject: Option<Box<Item>>) {
+        // The cover goes from beside the menu to its place by the words.
+        if kind == Kind::Lyrics && self.settings.lyrics_agreed && matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu) {
+            self.cover_fly = Some((true, 0.0));
+        }
         let mut list = self.new_list(kind, title);
         if subject.is_some() {
             list.subject = subject;
@@ -6563,7 +6578,12 @@ impl App {
             self.sleep_for = None;
         }
         if self.stack.len() > 1 {
+            let lyrics = self.settings.lyrics_agreed && matches!(self.top(), Screen::List(l) if l.kind == Kind::Lyrics);
             self.stack.pop();
+            // And back again.
+            if lyrics && matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu) {
+                self.cover_fly = Some((false, 0.0));
+            }
         }
         // Back out of a kind's styles: the screen goes back to the one kept.
         if self.tried.is_some() && !matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::StyleGroup(_))) {
@@ -7977,6 +7997,11 @@ impl App {
         self.note_top();
         if self.came_in < COME_IN_ALL {
             self.came_in += real_dt;
+            dirty = true;
+        }
+        if let Some((to, age)) = self.cover_fly {
+            let age = age + real_dt;
+            self.cover_fly = (age < STAGE_MOVE).then_some((to, age));
             dirty = true;
         }
         // Now Playing moving between its two places.

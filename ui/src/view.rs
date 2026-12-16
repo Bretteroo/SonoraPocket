@@ -445,6 +445,7 @@ impl App {
     /// page is laid over the new one and fades from it (CR300's copy of
     /// the screen): over 140 ms going in, 80 ms coming back.
     fn turn_page(&self, list: &mut DrawList) {
+        let old_cover = self.last_cover.replace(self.cover_cmds.take());
         let key = match self.top() {
             Screen::List(l) => format!("{:?}|{}", l.kind, l.title),
             Screen::Now => "now".to_owned(),
@@ -457,7 +458,13 @@ impl App {
         let depth = self.stack.len();
         let mut last = self.last_frame.borrow_mut();
         if last.0 != key || last.1 != depth {
-            let was = std::mem::take(&mut last.2);
+            let mut was = std::mem::take(&mut last.2);
+            // A cover moving between the two pages is the new page's alone.
+            if let (Some(_), Some((from, to))) = (self.cover_fly, old_cover) {
+                if from <= to && to <= was.len() {
+                    was.drain(from..to);
+                }
+            }
             let game = matches!(self.top(), Screen::Game) || last.0 == "game";
             // Between Now Playing and its menu, Now Playing moves instead.
             if !was.is_empty() && !last.0.is_empty() && !game && self.stage_move.is_none() {
@@ -547,9 +554,22 @@ impl App {
         }
     }
 
-    /// The column at a list's left: the page's own panel, or the row on
-    /// the line, its picture large with its name and what is under it in
-    /// full (CR300's preview). A row with no picture leaves it clear.
+}
+
+/// Where the lyrics page's cover stands: higher than Info's, under a
+/// heading with no lines of its own.
+pub(crate) fn lyrics_cover() -> Rect {
+    Rect::new(21.0, crate::list::STATUS_H + crate::list::HEADING_H + 4.0, 112.0 * 0.8, 112.0 * 0.8)
+}
+
+/// A cover on its way between two pages, `age` seconds after it set off.
+pub(crate) fn fly(from: Rect, to: Rect, age: f32) -> Rect {
+    let e = crate::ease::bezier((age / crate::app::STAGE_MOVE).clamp(0.0, 1.0), 0.3, 0.7, 0.2, 1.0);
+    let mix = |a: f32, b: f32| a + (b - a) * e;
+    Rect::new(mix(from.x, to.x), mix(from.y, to.y), mix(from.w, to.w), mix(from.h, to.h))
+}
+
+impl App {
     /// The lyrics page's rows under its cover (CR300): the song, its
     /// artist, and the service with its small logo before its name. The
     /// names are dim and the values in ink; an empty row is left out, and a
@@ -625,6 +645,9 @@ impl App {
         y
     }
 
+    /// The column at a list's left: the page's own panel, or the row on
+    /// the line, its picture large with its name and what is under it in
+    /// full (CR300's preview). A row with no picture leaves it clear.
     fn draw_side(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, screen: &crate::list::ListScreen) {
         let (left, width) = (21.0, SIDE_LIST_AT - 21.0 - 12.0);
         let dim = TextStyle { size: 14.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
@@ -812,11 +835,21 @@ impl App {
                 let side = 112.0 * 0.8;
                 // The lyrics page's column stands higher, under a heading
                 // with no lines of its own.
-                let top = if screen.kind == Kind::Lyrics { crate::list::STATUS_H + crate::list::HEADING_H + 4.0 } else { 128.0 * 0.8 - 26.0 };
+                let top = if screen.kind == Kind::Lyrics { lyrics_cover().y } else { 128.0 * 0.8 - 26.0 };
                 let art = if screen.kind == Kind::Info { self.info_art() } else { self.cover().filter(|c| c.1).map(|c| c.0) };
+                // Opening from Now Playing's menu, the cover comes from
+                // its place there.
+                let at = match (screen.kind == Kind::Lyrics, self.cover_fly) {
+                    (true, Some((true, age))) => fly(now::cover_rect(false), lyrics_cover(), age),
+                    _ => Rect::new(left, top, side, side),
+                };
+                let from = list.cmds.len();
                 match art {
-                    Some(id) => list.image(Rect::new(left, top, side, side), id, 1.0),
-                    None => list.fill(Rect::new(left, top, side, side), 8.0 * 0.8, style.ink.alpha(0.07)),
+                    Some(id) => list.image(at, id, 1.0),
+                    None => list.fill(at, 8.0 * 0.8, style.ink.alpha(0.07)),
+                }
+                if screen.kind == Kind::Lyrics {
+                    self.cover_cmds.set(Some((from, list.cmds.len())));
                 }
                 let mut y = top + side + 10.0 + 13.5 * 0.8;
                 if screen.kind == Kind::Lyrics {
