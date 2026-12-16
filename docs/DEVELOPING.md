@@ -54,7 +54,7 @@ cargo run -p sonora-sim -- --snapshot frame.png --keys s,s,d --style city-lights
 
 ## How a player fits in
 
-Nearly everything is shared: the interface (`ui/`), the backend client (`client/`), updates (`update/`), the main loop and the rest of the program (`runtime/`), Doom (`doom/`), and the build and release scripts (`scripts/`). A new player adds one folder, `devices/<id>/`, and nothing outside it but its name in the workspace's members and in the lists of players in `README.md` and `INSTALL.md`.
+Nearly everything is shared: the interface (`ui/`), the backend client (`client/`), updates (`update/`), the main loop and the rest of the program (`runtime/`), Doom (`doom/`), and the build and release scripts (`scripts/`). A new player adds one folder, `devices/<id>/`, and nothing outside it but its name in the workspace's members and in the two lists of players in `README.md` (the players it runs on, and their install guides).
 
 Pick a short lowercase id for the player, such as `x1`. It names its folder, its crate (`sonora-pocket-x1`), its release files (`sonora-pocket-x1-app-VERSION.tar.gz`, `manifest-x1.json`) and the `device` field of its update manifests.
 
@@ -159,7 +159,7 @@ Open a pull request against `main`. It is ready when:
 
 - Everything about the player is in `devices/x1/`. Nothing in `ui/`, `client/`, `update/`, `runtime/`, `doom/` or `scripts/` names your player. Where the shared code had no place for something your player needs, the pull request adds a method to `Device` with a default that leaves other players as they were.
 - `cargo test` passes, and `scripts/build-device.sh` still builds the players already there.
-- `devices/x1/INSTALL.md` takes an owner from a stock player to Sonora Pocket, with no SSH and no building. The Y2's is the model. Your player is added to the top `INSTALL.md` and to the list in `README.md`.
+- `devices/x1/INSTALL.md` takes an owner from a stock player to Sonora Pocket, with no SSH and no building. The Y2's is the model. Your player is added to both lists in `README.md`: the players it runs on, and under Installing.
 - `devices/x1/DEVELOPING.md` says what the next person working on this player needs: how to reach it, how to install a build by hand, and what to look at when something goes wrong.
 - `devices/x1/requirements.txt` pins the backend's packages with hashes, and `device.env` names where every download comes from.
 - Every file starts with `SPDX-License-Identifier: AGPL-3.0-only`, and the work is your own. Measure other software if you need to; don't copy its code, art, or layouts. Anything third-party that ships with your player is listed in `THIRD-PARTY-NOTICES.md` with a compatible license. Firmware the project may not redistribute stays out of the repository: have owners fetch it from its maker, as the Y2's install guide does for its radio firmware.

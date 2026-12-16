@@ -61,7 +61,11 @@ The players pictured here are 3D renderings, with screens taken from the simulat
 
 ## Installing
 
-[INSTALL.md](INSTALL.md) lists each player's install guide; on the Y2 it takes a stock player to Sonora Pocket in three steps. To bring Sonora Pocket to a player it doesn't run on yet, see [docs/DEVELOPING.md](docs/DEVELOPING.md). Each supported player's own `DEVELOPING.md` (the Y2's is [devices/y2/DEVELOPING.md](devices/y2/DEVELOPING.md)) covers reaching that player and installing builds on it by hand.
+Each player has its own steps:
+
+- Innioasis Y2: [devices/y2/INSTALL.md](devices/y2/INSTALL.md), which takes a stock player to Sonora Pocket in three steps.
+
+To bring Sonora Pocket to a player it doesn't run on yet, see [docs/DEVELOPING.md](docs/DEVELOPING.md). Each supported player's own `DEVELOPING.md` (the Y2's is [devices/y2/DEVELOPING.md](devices/y2/DEVELOPING.md)) covers reaching that player and installing builds on it by hand.
 
 ## Updates
 
