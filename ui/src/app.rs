@@ -145,7 +145,6 @@ pub(crate) const LOGO_ART: u32 = 32;
 const SEARCH_HINT_AFTER: f32 = 30.0;
 // Words Sonora's catalogs do not have yet.
 const SEARCHING_WORDS: &str = "Searching for your Sonos devices...";
-const CONNECTED_SEARCHING_WORDS: &str = "Connected to Wi-Fi. Searching for your Sonos devices...";
 const NO_NETWORK_WORDS: &str = "No known Wi-Fi network was found.";
 const JOIN_NETWORK_WORDS: &str = "Join This Network";
 const CHANGE_PASSWORD_WORDS: &str = "Change Password";
@@ -751,6 +750,8 @@ pub struct App {
     /// The host has said something about Wi-Fi: it is the one that joins
     /// networks.
     wifi_known: bool,
+    /// The host joins Wi-Fi itself, so the network comes before the speakers.
+    wifi_expected: bool,
     /// How long the screen that finds the speakers has been searching with
     /// Wi-Fi up.
     searching_for: f32,
@@ -999,6 +1000,7 @@ impl App {
             other_app: None,
             wifi: Wifi::default(),
             wifi_known: false,
+            wifi_expected: false,
             searching_for: 0.0,
             logo_for: None,
             wifi_requests: Vec::new(),
@@ -2085,15 +2087,24 @@ impl App {
 
     /// What that screen says: a line, and the line under it that offers
     /// OK, if any.
+    /// Two steps on a player that joins Wi-Fi itself: connecting, then
+    /// looking for the speakers once it is on a network.
     pub(crate) fn connecting_words(&self) -> (&str, Option<&'static str>) {
-        if self.wifi_known && self.wifi.connected.is_none() {
-            if self.wifi.needed || self.forgotten.is_some() {
+        if (self.wifi_known || self.wifi_expected) && self.wifi.connected.is_none() {
+            if self.wifi_known && (self.wifi.needed || self.forgotten.is_some()) {
                 return (NO_NETWORK_WORDS, Some(CHOOSE_NETWORK_WORDS));
             }
             return (self.t(Key::Connecting), None);
         }
         let offer = (self.wifi_known && self.searching_for >= SEARCH_HINT_AFTER).then_some(OTHER_NETWORK_WORDS);
-        (if self.wifi_known { CONNECTED_SEARCHING_WORDS } else { SEARCHING_WORDS }, offer)
+        (SEARCHING_WORDS, offer)
+    }
+
+    /// The host joins Wi-Fi itself and will say how that stands: until it
+    /// does, the player is taken to be connecting.
+    pub fn expect_wifi(&mut self) {
+        self.wifi_expected = true;
+        self.dirty = true;
     }
 
     /// The keys while that screen is in front: OK opens the networks once

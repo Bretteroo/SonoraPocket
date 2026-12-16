@@ -704,7 +704,7 @@ mod wifi {
         assert_eq!(app.take_wifi_requests(), [Request::Join { name: "Cafe Open".into(), password: Some(String::new()) }]);
         assert!(app.connecting_shown());
         app.set_wifi(Wifi { connected: Some("Cafe Open".into()), networks: networks(), ..Default::default() });
-        assert_eq!(app.connecting_words(), ("Connected to Wi-Fi. Searching for your Sonos devices...", None));
+        assert_eq!(app.connecting_words(), ("Searching for your Sonos devices...", None));
         // The speakers found, the logo goes.
         app.event(Event::Snapshot(Box::new(crate::sample::state())));
         app.tick(0.0);
@@ -2423,4 +2423,18 @@ fn the_screen_stays_on_while_the_speakers_are_looked_for() {
     app.event(Event::Online(true));
     app.event(Event::Snapshot(Box::new(sample::state())));
     assert_eq!(app.shade(3600.0), Shade::Dark, "the sleep timer again once they are found");
+}
+
+#[test]
+fn a_player_that_joins_wifi_says_connecting_then_searching_and_nothing_twice() {
+    use crate::wifi::Wifi;
+    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    assert_eq!(app.connecting_words().0, "Searching for your Sonos devices...", "a host with no Wi-Fi of its own");
+    app.expect_wifi();
+    assert_eq!(app.connecting_words().0, app.t(Key::Connecting), "before the radio has said anything");
+    app.set_wifi(Wifi::default());
+    assert_eq!(app.connecting_words().0, app.t(Key::Connecting));
+    app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
+    assert_eq!(app.connecting_words().0, "Searching for your Sonos devices...");
 }

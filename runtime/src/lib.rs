@@ -344,6 +344,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
 
     // Wi-Fi, where there is a supplicant to ask.
     let wifi = device.network().filter(|n| !flag("--demo") && std::path::Path::new(n.supplicant()).parent().is_some_and(|d| d.exists())).map(|n| wifi::start(n, device.scratch(), wake));
+    if wifi.is_some() {
+        app.expect_wifi();
+    }
     if flag("--wifi") {
         app.open_wifi();
     }
