@@ -2,7 +2,7 @@
 
 //! The app driven end to end: input and backend events in, requests out.
 
-use crate::app::{App, Screen, Settings, SystemUpdate, Update};
+use crate::app::{App, Screen, Settings, Shade, SystemUpdate, Update};
 use crate::draw::DrawList;
 use crate::drum::Mark;
 use crate::gpu::Tessellator;
@@ -15,7 +15,9 @@ use crate::text::Fonts;
 use crate::strings::Key;
 
 fn app() -> App {
-    let mut app = App::new(Settings { room_name: "Study".into(), ..Default::default() }, crate::device::TEST);
+    // The motor's ticks are left out, so that a test sees only what the
+    // keys themselves ask for.
+    let mut app = App::new(Settings { room_name: "Study".into(), haptics: "off".into(), ..Default::default() }, crate::device::TEST);
     app.skip_boot();
     app.event(Event::Online(true));
     app.event(Event::Snapshot(Box::new(sample::state())));
@@ -2096,7 +2098,7 @@ fn a_soundbar_on_tv_says_its_input_and_format_and_never_its_own_id() {
 fn the_player_buzzes_as_the_screen_comes_on_with_its_chime() {
     let mut app = App::new(Settings::default(), crate::device::TEST);
     assert!(app.boot.is_some());
-    assert_eq!(app.take_host_actions(), [HostAction::Rumble(400)]);
+    assert_eq!(app.take_host_actions(), [HostAction::Rumble(400, 0xffff)]);
 }
 
 #[test]
@@ -2374,4 +2376,51 @@ fn turn_off_says_the_player_shuts_down_and_how_to_start_it() {
     focus(&mut app, "Turn Off Controller");
     keys(&mut app, &[Input::Select]);
     assert_eq!(app.prose(list(&app)), "The player will shut down. To turn it on again, hold its power button.");
+}
+
+#[test]
+fn long_lines_on_now_playing_move_one_at_a_time_after_a_wait() {
+    use crate::app::marquee_at;
+    // The title fits; the artist travels 80 px, the album 40.
+    let runs = [None, Some(80.0), Some(40.0)];
+    assert_eq!(marquee_at(1.0, &runs), None, "all at rest at first");
+    let (line, s) = marquee_at(3.1, &runs).unwrap();
+    assert_eq!(line, 1, "the first long line goes first");
+    assert!((s - 0.1).abs() < 1e-4);
+    // The artist's turn is 0.3 s whole and 2 s moving; then a wait.
+    assert_eq!(marquee_at(5.4, &runs), None);
+    assert_eq!(marquee_at(8.4, &runs).map(|m| m.0), Some(2), "then the next");
+    assert_eq!(marquee_at(1.0e3, &[None, None, None]), None, "lines that fit never move");
+}
+
+#[test]
+fn a_button_ticks_the_motor_at_the_strength_chosen_and_the_wheel_does_not() {
+    let mut app = app();
+    app.settings.haptics = "light".into();
+    keys(&mut app, &[Input::WheelClockwise]);
+    assert!(app.take_host_actions().is_empty(), "the wheel is quiet");
+    keys(&mut app, &[Input::Back]);
+    assert_eq!(app.take_host_actions(), [HostAction::Rumble(60, 0x2000)]);
+    app.settings.haptics = "strong".into();
+    keys(&mut app, &[Input::Back]);
+    assert_eq!(app.take_host_actions(), [HostAction::Rumble(60, 0xffff)]);
+    app.settings.haptics = "off".into();
+    keys(&mut app, &[Input::Back]);
+    assert!(app.take_host_actions().is_empty());
+}
+
+#[test]
+fn haptics_are_light_until_chosen_otherwise() {
+    assert_eq!(Settings::default().haptics, "light");
+}
+
+#[test]
+fn the_screen_stays_on_while_the_speakers_are_looked_for() {
+    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    assert!(app.connecting_shown());
+    assert_eq!(app.shade(3600.0), Shade::Lit);
+    app.event(Event::Online(true));
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    assert_eq!(app.shade(3600.0), Shade::Dark, "the sleep timer again once they are found");
 }

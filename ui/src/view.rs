@@ -619,6 +619,25 @@ impl App {
                 }
                 return;
             }
+            // The page goes on looking for as long as it is open: three
+            // dots pulse in turn beside saying so.
+            Kind::Wifi => {
+                let y = 122.0 * 0.8;
+                let r = 3.0;
+                let mid = y - dim.size * 0.35;
+                for n in 0..3 {
+                    // Each dot brightens in its third of a second-long beat.
+                    let phase = (self.looking_time - n as f32 / 3.0).rem_euclid(1.0);
+                    let lift = (1.0 - (phase * 3.0 - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+                    list.disc(left + r + n as f32 * (r * 2.0 + 4.0), mid, r, style.accent.alpha(0.3 + 0.7 * lift));
+                }
+                let mut y = y + 22.0;
+                for line in fonts.wrap(crate::app::LOOKING_WORDS, dim, width, 4) {
+                    fonts.draw(list, &line, left, y, dim);
+                    y += 14.5 * 0.8 * 1.36;
+                }
+                return;
+            }
             // What to do, and what the rooms chosen will play.
             Kind::Grouping => {
                 let mut y = 122.0 * 0.8;

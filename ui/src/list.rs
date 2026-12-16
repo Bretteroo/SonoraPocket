@@ -121,6 +121,8 @@ pub enum Kind {
     DisplaySleepChoices,
     /// How long Now Playing waits before it dims.
     NowDimChoices,
+    /// Off, Light or Strong for the tick on each button press.
+    HapticsChoices,
     /// How long Now Playing stays dimmed before the screen sleeps.
     NowDimSleepChoices,
     /// Which of the controller's sounds are made, and how loud.
@@ -374,6 +376,7 @@ pub enum Action {
     /// Put the screen to sleep after this many seconds.
     DisplaySleepSet(u32),
     NowDimSet(u32),
+    HapticsSet(String),
     NowDimSleepSet(u32),
     /// Go back without doing anything.
     Cancel,
@@ -534,8 +537,9 @@ pub enum HostAction {
     SwitchApp,
     /// Light the screen, as a key press would.
     Wake,
-    /// Buzz the player's vibration motor for this many milliseconds.
-    Rumble(u16),
+    /// Buzz the player's vibration motor for this many milliseconds, this
+    /// hard (a force-feedback rumble magnitude, up to 0xffff).
+    Rumble(u16, u16),
     /// Start the Doom program, and stop it.
     DoomStart,
     DoomStop,

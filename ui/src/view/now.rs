@@ -11,6 +11,7 @@
 use super::*;
 use crate::model::Transport;
 use crate::image::ImageId;
+use crate::app::{MARQUEE_GAP, MARQUEE_PREPARE, MARQUEE_SPEED};
 
 /// The stage: the cover's side and corner, and how far from the screen's
 /// right edge the words stop.
@@ -261,6 +262,40 @@ impl App {
         let rating_icons: Vec<ImageId> = self.rating_buttons().iter().filter_map(|b| self.rating_icon(b)).collect();
         let rating_side = (22.0 * k).round();
 
+        // A line too long for its place takes its turn to move, as
+        // CR300's do: the title in the column, the artist and the album.
+        // On the stage the title has two lines instead. New lines, or the
+        // page changing shape, start again from rest.
+        let marquee_lines: [(&str, TextStyle, bool); 3] = [(&heading, title, !stage), (&second, artist, true), (&third, album, true)];
+        let runs: Vec<Option<f32>> = marquee_lines
+            .iter()
+            .map(|(text, look, moves)| {
+                let tw = fonts.width(text, *look);
+                (*moves && tw > w).then(|| tw + (MARQUEE_GAP * w).round())
+            })
+            .collect();
+        let lines = format!("{stage}\n{heading}\n{second}\n{third}");
+        if *self.scroll_lines.borrow() != lines {
+            *self.scroll_lines.borrow_mut() = lines;
+            self.scroll_time.set(0.0);
+        }
+        let moving = crate::app::marquee_at(self.scroll_time.get(), &runs);
+        *self.scroll_runs.borrow_mut() = runs.clone();
+        // Line `n`, at rest cut short, or whole and on its way.
+        let marquee = |list: &mut DrawList, fonts: &mut Fonts, n: usize, text: &str, baseline: f32, look: TextStyle| match (runs[n], moving) {
+            (Some(distance), Some((at, s))) if at == n => {
+                let p = ((s - MARQUEE_PREPARE).max(0.0) * MARQUEE_SPEED).min(distance);
+                fonts.draw_clipped(list, text, x - p, baseline, look, x, x + w);
+                if p > 0.0 {
+                    fonts.draw_clipped(list, text, x - p + distance, baseline, look, x, x + w);
+                }
+            }
+            _ => {
+                let line = fonts.fit(text, look, w).into_owned();
+                fonts.draw(list, &line, x, baseline, look);
+            }
+        };
+
         let mut parts: [Option<Part>; PARTS] = [None; PARTS];
         // A line centered in a box `lh` high whose top is `top`.
         let baseline = |top: f32, lh: f32, size: f32| top + lh / 2.0 + size * BASELINE_SHIFT;
@@ -336,16 +371,14 @@ impl App {
             y += 10.0 * k;
             if !second.is_empty() {
                 let at = list.cmds.len();
-                let line = fonts.fit(&second, artist, w).into_owned();
-                fonts.draw(list, &line, x, baseline(y, artist_lh, artist.size), artist);
+                marquee(list, fonts, 1, &second, baseline(y, artist_lh, artist.size), artist);
                 group(list, ARTIST, at, x, y);
                 y += artist_lh;
             }
             if !third.is_empty() {
                 y += 5.0 * k;
                 let at = list.cmds.len();
-                let line = fonts.fit(&third, album, w).into_owned();
-                fonts.draw(list, &line, x, baseline(y, album_lh, album.size), album);
+                marquee(list, fonts, 2, &third, baseline(y, album_lh, album.size), album);
                 group(list, ALBUM, at, x, y);
                 y += album_lh;
             }
@@ -396,23 +429,21 @@ impl App {
             let mut y = cover.y + cover.h + 14.0 * k;
             let at = list.cmds.len();
             let first = y;
-            for line in &titles {
-                fonts.draw(list, line, x, baseline(y, title_lh, title.size), title);
+            if !heading.is_empty() {
+                marquee(list, fonts, 0, &heading, baseline(y, title_lh, title.size), title);
                 y += title_lh;
             }
             group(list, TITLE, at, x, first);
             y += 3.0 * k;
             if !second.is_empty() {
                 let at = list.cmds.len();
-                let line = fonts.fit(&second, artist, w).into_owned();
-                fonts.draw(list, &line, x, baseline(y, artist_lh, artist.size), artist);
+                marquee(list, fonts, 1, &second, baseline(y, artist_lh, artist.size), artist);
                 group(list, ARTIST, at, x, y);
                 y += artist_lh;
             }
             if !third.is_empty() {
                 let at = list.cmds.len();
-                let line = fonts.fit(&third, album, w).into_owned();
-                fonts.draw(list, &line, x, baseline(y, album_lh, album.size), album);
+                marquee(list, fonts, 2, &third, baseline(y, album_lh, album.size), album);
                 group(list, ALBUM, at, x, y);
                 y += album_lh;
             }

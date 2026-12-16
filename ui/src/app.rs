@@ -103,6 +103,38 @@ fn trim_to_glyph(image: &crate::image::Image) -> Option<crate::image::Image> {
 const GROUP_WAIT: f32 = 15.0;
 /// How long the player buzzes as the screen comes on with its chime.
 const BOOT_RUMBLE_MS: u16 = 400;
+/// Now Playing's long lines take turns, as CR300's do (Sonora's marquee):
+/// a wait, then one line drops its ellipsis and slides left in one pass.
+const MARQUEE_WAIT: f32 = 3.0;
+/// How long a line shows whole before it moves.
+pub(crate) const MARQUEE_PREPARE: f32 = 0.3;
+/// Pixels a second.
+pub(crate) const MARQUEE_SPEED: f32 = 40.0;
+/// The copy that follows a line in comes this share of the box behind it.
+pub(crate) const MARQUEE_GAP: f32 = 0.4;
+
+/// Which line is moving `t` seconds after the lines came, and for how long
+/// it has been; `runs` has, a line each, how far the line travels if it is
+/// too long to fit, in the order they are drawn.
+pub(crate) fn marquee_at(t: f32, runs: &[Option<f32>]) -> Option<(usize, f32)> {
+    let turns: Vec<(usize, f32)> = runs.iter().enumerate().filter_map(|(i, d)| d.map(|d| (i, MARQUEE_PREPARE + d / MARQUEE_SPEED))).collect();
+    let period: f32 = turns.iter().map(|(_, d)| MARQUEE_WAIT + d).sum();
+    if turns.is_empty() || period <= 0.0 {
+        return None;
+    }
+    let mut t = t % period;
+    for (i, d) in turns {
+        if t < MARQUEE_WAIT {
+            return None;
+        }
+        t -= MARQUEE_WAIT;
+        if t < d {
+            return Some((i, t));
+        }
+        t -= d;
+    }
+    None
+}
 /// How long Now Playing takes to move between the whole screen and its
 /// place beside its menu (CR300's STAGE_MOVE).
 pub(crate) const STAGE_MOVE: f32 = 0.32;
@@ -122,6 +154,9 @@ const FORGET_WORDS: &str = "Forget";
 const FORGET_ASK_WORDS: &str = "Forget {name}? The player will no longer join it by itself, and its password will have to be typed again.";
 const CHOOSE_NETWORK_WORDS: &str = "Press OK to choose a network.";
 const OTHER_NETWORK_WORDS: &str = "Press OK to choose a different network.";
+pub(crate) const LOOKING_WORDS: &str = "Looking for networks. More appear here as they are found.";
+/// How many times a second the looking dots move.
+const LOOKING_STEPS: f32 = 12.0;
 /// How long the volume bar takes to rise into view, and to sink away.
 const VOLUME_RISE: f32 = 0.25;
 /// How long the app's own idea of the volume outranks the backend's.
@@ -321,6 +356,8 @@ pub struct Settings {
     pub doom_volume: u8,
     /// The level of what plays on the player itself, 0 to 100.
     pub local_volume: u8,
+    /// The tick on each button press: "off", "light" or "strong".
+    pub haptics: String,
 }
 
 impl Default for Settings {
@@ -347,6 +384,7 @@ impl Default for Settings {
             alarm_clock_off: Vec::new(),
             doom_volume: 70,
             local_volume: 40,
+            haptics: "light".to_owned(),
         }
     }
 }
@@ -609,6 +647,8 @@ pub struct App {
     /// How long the language page's flag has been moving, for its sway
     /// and the light across its folds.
     pub(crate) flag_time: f32,
+    /// Seconds the networks' page has been looking, for its dots.
+    pub(crate) looking_time: f32,
     say_on: (u64, usize),
     /// The screen is dimmed, left alone: nothing moves on it (the ring's
     /// halo, the style's picture, the playing bars) until it is lit again.
@@ -755,6 +795,11 @@ pub struct App {
     /// Frames the page turned from waits, whole, before it fades: the new
     /// page is drawn first (CR300 waits two).
     pub(crate) ghost_wait: std::cell::Cell<u8>,
+    /// Now Playing's lines as last drawn, the seconds since they came, and
+    /// how far each one too long for its place travels when it moves.
+    pub(crate) scroll_lines: std::cell::RefCell<String>,
+    pub(crate) scroll_time: std::cell::Cell<f32>,
+    pub(crate) scroll_runs: std::cell::RefCell<Vec<Option<f32>>>,
     pub(crate) last_frame: std::cell::RefCell<(String, usize, Vec<crate::draw::Cmd>)>,
     /// Seconds since Now Playing came in from Home, while its lines come in.
     pub(crate) came_in: f32,
@@ -890,6 +935,7 @@ impl App {
             spin_dim: 0.0,
             say_age: 0.0,
             flag_time: 0.0,
+            looking_time: 0.0,
             dimmed: false,
             say_on: (0, 0),
             letter_tokens: HashMap::new(),
@@ -975,6 +1021,9 @@ impl App {
             beat: 0.0,
             ghost: Default::default(),
             ghost_wait: Default::default(),
+            scroll_lines: Default::default(),
+            scroll_time: Default::default(),
+            scroll_runs: Default::default(),
             last_frame: Default::default(),
             came_in: f32::MAX,
             last_top: (1, false),
@@ -1000,7 +1049,7 @@ impl App {
         // Coming on: the sound, the name drawn over the screen with it, and
         // a buzz in the hand.
         app.sound(Sound::Boot);
-        app.host_actions.push(HostAction::Rumble(BOOT_RUMBLE_MS));
+        app.host_actions.push(HostAction::Rumble(BOOT_RUMBLE_MS, 0xffff));
         let style = *app.style();
         app.boot = Some(crate::boot::Boot::start(&mut app.images, &style));
         app
@@ -1026,7 +1075,7 @@ impl App {
     /// once (a snapshot) or a test.
     pub fn skip_boot(&mut self) {
         // The buzz goes with it.
-        self.host_actions.retain(|a| !matches!(a, HostAction::Rumble(_)));
+        self.host_actions.retain(|a| !matches!(a, HostAction::Rumble(..)));
         if let Some(mut boot) = self.boot.take() {
             let style = *self.style();
             while boot.tick(1.0, &mut self.images, &style) {}
@@ -1037,12 +1086,18 @@ impl App {
     // ---- what the host reads and sets ----
 
     /// What the screen should be after `idle` seconds with no key pressed.
-    /// Lyrics keep it lit at its brightness. Now Playing, if the owner has
+    /// Lyrics, and the screen that looks for the speakers, keep it lit at
+    /// its brightness. Now Playing, if the owner has
     /// asked, dims it and keeps it on, then lets it sleep later or never.
     /// Anywhere else, and on Now Playing otherwise, the display sleep timer
     /// decides.
     pub fn shade(&self, idle: f32) -> Shade {
         let timer = |seconds: u32| if seconds > 0 && idle >= seconds as f32 { Shade::Dark } else { Shade::Lit };
+        // Still looking for the speakers: the screen stays on to say how
+        // that goes.
+        if self.connecting_shown() {
+            return Shade::Lit;
+        }
         match self.top() {
             Screen::List(l) if l.kind == Kind::Lyrics => Shade::Lit,
             Screen::Now if self.settings.now_dim > 0 => {
@@ -2892,6 +2947,7 @@ impl App {
                     .value(self.on_off(self.settings.split_rings)).lit(self.settings.split_rings)
                     .say(t(if self.settings.split_rings { Key::SplitRingsOn } else { Key::SplitRingsOff })),
                 Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
+                Entry::opens(HAPTICS_WORDS, Kind::HapticsChoices).value(haptics_label(&self.settings.haptics, t(Key::Off))),
                 Entry::opens(NOW_DIM_WORDS, Kind::NowDimChoices).value(off_or_label(self.settings.now_dim, t(Key::Off))),
                 Entry::opens(NOW_DIM_SLEEP_WORDS, Kind::NowDimSleepChoices).value(off_or_label(self.settings.now_dim_sleep, t(Key::Off))),
                 slide_row(t(Key::Brightness), Slide::Brightness, self.settings.brightness.to_string()).say(t(Key::SayBrightness)),
@@ -2921,6 +2977,10 @@ impl App {
             Kind::FolderSorts => ["songName", "songNumber", "fileName"]
                 .into_iter()
                 .map(|mode| Entry::new(t(folder_sort_key(mode)), Action::FolderSort(mode.to_owned())).check(mode == self.settings.folder_sort))
+                .collect(),
+            Kind::HapticsChoices => ["off", "light", "strong"]
+                .into_iter()
+                .map(|h| Entry::new(haptics_label(h, t(Key::Off)), Action::HapticsSet(h.to_owned())).check(h == self.settings.haptics))
                 .collect(),
             Kind::NowDimChoices => NOW_DIM.iter().map(|s| Entry::new(off_or_label(*s, t(Key::Off)), Action::NowDimSet(*s)).check(*s == self.settings.now_dim)).collect(),
             Kind::NowDimSleepChoices => NOW_DIM_SLEEP.iter().map(|s| Entry::new(off_or_label(*s, t(Key::Off)), Action::NowDimSleepSet(*s)).check(*s == self.settings.now_dim_sleep)).collect(),
@@ -6387,8 +6447,26 @@ impl App {
     }
 
     pub fn input(&mut self, input: Input) {
+        // A button press ticks the motor; the wheel's steps and the game's
+        // keys do not, and the power key has its own work.
+        let button = !matches!(input, Input::WheelClockwise | Input::WheelCounterclockwise | Input::Power | Input::PowerHeld | Input::Pad(..));
+        if button && !matches!(self.top(), Screen::Game) {
+            self.tick_motor();
+        }
         self.input_here(input);
         self.note_top();
+    }
+
+    /// One tick of the motor at the strength chosen, if any.
+    fn tick_motor(&mut self) {
+        // Light is the lowest rung of the motor's supply; Strong is its
+        // full voltage, as the stock firmware drives it.
+        let strength = match self.settings.haptics.as_str() {
+            "light" => 0x2000,
+            "strong" => 0xffff,
+            _ => return,
+        };
+        self.host_actions.push(HostAction::Rumble(TICK_MS, strength));
     }
 
     /// Note a page turned to Now Playing from Home, so its lines come in
@@ -7522,6 +7600,12 @@ impl App {
             Action::DoomOpen => self.doom_open(),
             Action::DoomFetch => self.doom_fetch(),
             Action::DoomLeave(yes) => self.doom_leave(yes),
+            Action::HapticsSet(strength) => {
+                self.settings.haptics = strength;
+                self.changed_settings();
+                self.tick_motor();
+                self.pop();
+            }
             Action::NowDimSet(seconds) => {
                 self.settings.now_dim = seconds;
                 self.changed_settings();
@@ -7589,6 +7673,24 @@ impl App {
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Languages) {
             self.flag_time = (self.flag_time + real_dt) % (4.6 * 2.6 * 10.0);
             dirty = true;
+        }
+        // The dots that say the networks' page is still looking pulse in
+        // turn, drawn again at each step.
+        if matches!(self.top(), Screen::List(l) if l.kind == Kind::Wifi) {
+            let step = |t: f32| (t * LOOKING_STEPS) as u32;
+            let before = self.looking_time;
+            self.looking_time = (before + real_dt) % 60.0;
+            dirty |= step(before) != step(self.looking_time);
+        }
+        // Now Playing's long lines take turns moving, drawn again only
+        // while one moves.
+        if self.shows_now() {
+            let runs = self.scroll_runs.borrow().clone();
+            if runs.iter().any(Option::is_some) {
+                let before = self.scroll_time.get();
+                self.scroll_time.set(before + real_dt);
+                dirty |= marquee_at(before, &runs).is_some() || marquee_at(before + real_dt, &runs).is_some();
+            }
         }
         // The clock's dot fades in over 400 ms, as CR300's does.
         if self.ring_age < 0.4 && matches!(self.top(), Screen::Clock) {
@@ -8198,6 +8300,20 @@ const NOW_DIM_SLEEP: [u32; 7] = [0, 60, 300, 600, 1800, 3600, 7200];
 /// Sonora has no words for these two settings yet; until it does they are
 /// English here.
 const NOW_DIM_WORDS: &str = "Dim on Now Playing";
+const HAPTICS_WORDS: &str = "Haptics";
+const HAPTICS_LIGHT_WORDS: &str = "Light";
+const HAPTICS_STRONG_WORDS: &str = "Strong";
+/// One tick of the motor: the length of the stock firmware's key press.
+const TICK_MS: u16 = 60;
+
+/// The name of a haptics strength, `off` being the locale's Off.
+fn haptics_label<'a>(strength: &str, off: &'a str) -> &'a str {
+    match strength {
+        "light" => HAPTICS_LIGHT_WORDS,
+        "strong" => HAPTICS_STRONG_WORDS,
+        _ => off,
+    }
+}
 const SYSTEM_UPDATE_WORDS: &str = "System Update";
 const SYSTEM_RESTARTING_WORDS: &str = "Restarting to install";
 const SYSTEM_UPDATE_TEXT: &str = "This update also brings the player's system to {release}.\nThe player restarts to install it. Afterward it starts its own app in place of Sonora Pocket, and bringing Sonora Pocket back needs a computer: the release notes say how. Your music, settings and Wi-Fi are kept.\nThe player needs its charger, or at least half its battery.";

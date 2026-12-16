@@ -282,6 +282,29 @@ impl Fonts {
         pen
     }
 
+    /// Draw one line with its left edge at `x`, showing only what falls
+    /// between `left` and `right`: a glyph across an edge is drawn as faint
+    /// as it is hidden, which reads as the line being cut there.
+    pub fn draw_clipped(&mut self, list: &mut DrawList, text: &str, x: f32, baseline: f32, style: TextStyle, left: f32, right: f32) {
+        let from = list.cmds.len();
+        self.draw(list, text, x, baseline, style);
+        let mut kept = from;
+        for i in from..list.cmds.len() {
+            let Cmd::Glyph { x: gx, y: gy, key, color } = list.cmds[i].clone() else { continue };
+            let w = self.bitmap(key).map_or(0.0, |b| b.w as f32).max(1.0);
+            let (g0, g1) = (gx as f32, gx as f32 + w);
+            // A pixel of slack for ink that starts a little before its pen.
+            let inside = (g1.min(right + 1.0) - g0.max(left - 1.0)).max(0.0) / w;
+            if inside <= 0.0 {
+                continue;
+            }
+            let k = if inside >= 1.0 { 1.0 } else { inside * inside };
+            list.cmds[kept] = Cmd::Glyph { x: gx, y: gy, key, color: color.fade(k) };
+            kept += 1;
+        }
+        list.cmds.truncate(kept);
+    }
+
     /// Draw one line so that its right edge is at `right`.
     pub fn draw_right(&mut self, list: &mut DrawList, text: &str, right: f32, baseline: f32, style: TextStyle) -> f32 {
         let w = self.width(text, style);

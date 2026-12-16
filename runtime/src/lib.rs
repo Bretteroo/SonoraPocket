@@ -698,9 +698,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                     None => {}
                 },
                 HostAction::Wake => screen.on(&mut app, platform_ref()),
-                HostAction::Rumble(ms) => {
+                HostAction::Rumble(ms, strength) => {
                     if let Some(motor) = device.haptics() {
-                        haptics::rumble(motor, ms);
+                        haptics::rumble(motor, ms, strength);
                     }
                 }
                 HostAction::DoomStart => match doom::Doom::start(&root.join("data"), &scratch, app.doom_gain()) {

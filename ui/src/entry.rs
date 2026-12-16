@@ -175,7 +175,15 @@ impl EntryScreen {
     /// Whether the key that finishes can be pressed: a search, or a share's
     /// user name or password, may finish empty; a name may not.
     pub fn can_finish(&self) -> bool {
+        if self.text.chars().count() < self.shortest() {
+            return false;
+        }
         matches!(self.purpose, Purpose::Search | Purpose::ShareUser | Purpose::SharePass) || !self.text.trim().is_empty()
+    }
+
+    /// The fewest characters Done takes: a WPA password has 8 or more.
+    fn shortest(&self) -> usize {
+        if self.purpose == Purpose::WifiPassword { 8 } else { 0 }
     }
 
     fn secret(&self) -> bool {
@@ -333,13 +341,22 @@ impl EntryScreen {
                 shown = masked.as_str();
             }
             // Show the end of a text too long for the line.
-            while fonts.width(shown, typed) > field.w - 30.0 {
+            // Room at the line's end for how many have been typed of the
+            // fewest it takes, until there are enough.
+            let short = self.text.chars().count() < self.shortest();
+            let count = format!("{}/{}", self.text.chars().count(), self.shortest());
+            let count_style = TextStyle { size: 15.0, weight: 400, color: style.ink.alpha(0.5) };
+            let room = if short { fonts.width(&count, count_style) + 14.0 } else { 0.0 };
+            while fonts.width(shown, typed) > field.w - 30.0 - room {
                 let mut chars = shown.chars();
                 chars.next();
                 shown = chars.as_str();
             }
             let text_w = fonts.draw(list, shown, field.x + 12.0, baseline, typed);
             list.fill(Rect::new(field.x + 13.0 + text_w, field.y + 9.0, 2.0, 22.0), 1.0, style.accent);
+            if short {
+                fonts.draw_right(list, &count, field.x + field.w - 12.0, baseline - 2.0, count_style);
+            }
         }
 
         let keys = self.layout(w, h);
@@ -484,6 +501,7 @@ mod tests {
     #[test]
     fn the_bar_switches_to_figures_types_a_space_and_finishes() {
         let mut e = entry();
+        e.purpose = Purpose::RoomName;
         e.turn(-1);
         assert_eq!(e.focused(), Cell::Done);
         assert_eq!(e.select(), Outcome::None, "nothing typed, nothing to finish");
@@ -503,6 +521,18 @@ mod tests {
         e.turn(-3);
         assert_eq!(e.focused(), Cell::Back);
         assert_eq!(e.select(), Outcome::Leave);
+    }
+
+    #[test]
+    fn a_wifi_password_finishes_only_at_eight_characters() {
+        let mut e = entry();
+        e.text = "1234567".into();
+        assert!(!e.can_finish());
+        e.turn(-1);
+        assert_eq!(e.focused(), Cell::Done);
+        assert_eq!(e.select(), Outcome::None, "seven is too few");
+        e.text.push('8');
+        assert_eq!(e.select(), Outcome::Done);
     }
 
     #[test]

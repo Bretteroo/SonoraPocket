@@ -42,7 +42,7 @@ pub const STATE: &str = r#"{
      "transport": {"state": "PLAYING", "is_playing": true, "source": "grouped", "media_uri": "x-rincon:RINCON_SAMPLE02"}},
     {"uuid": "RINCON_SAMPLE04", "name": "Porch", "host": "192.0.2.14", "online": true, "volume": 22, "is_coordinator": true,
      "group_members": ["RINCON_SAMPLE04"], "group_volume": 22,
-     "transport": {"state": "PLAYING", "is_playing": true, "source": "service_track", "title": "Last Light (Reprise)", "artist": "Mira Vale", "album": "Neon Orchard",
+     "transport": {"state": "PLAYING", "is_playing": true, "source": "service_track", "title": "Last Light (Reprise)", "artist": "Mira Vale and the Orchard Street Chamber Ensemble", "album": "Neon Orchard",
        "rel_time": "0:02:03", "track_duration": "0:05:10", "track_number": 1, "queue_length": 3, "media_uri": "x-rincon-queue:RINCON_SAMPLE04#0",
        "play_mode": "REPEAT_ALL", "can_pause": true, "can_seek": true, "can_next": true, "can_previous": true, "can_shuffle": true, "can_repeat": true, "can_crossfade": true}},
     {"uuid": "RINCON_SAMPLE05", "name": "Study", "host": "192.0.2.15", "online": true, "volume": 23, "is_coordinator": true,
