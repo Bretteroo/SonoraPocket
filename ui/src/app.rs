@@ -775,8 +775,6 @@ pub struct App {
     /// How long the screen that finds the speakers has been searching with
     /// Wi-Fi up.
     searching_for: f32,
-    /// The style the logo on that screen was made in, while it is made.
-    logo_for: Option<usize>,
     wifi_requests: Vec<wifi::Request>,
     /// The Wi-Fi screen on the stack was put there unasked, at this depth.
     wifi_shown: Option<usize>,
@@ -1027,7 +1025,6 @@ impl App {
             wifi_expected: false,
             search_asked: false,
             searching_for: 0.0,
-            logo_for: None,
             wifi_requests: Vec::new(),
             wifi_shown: None,
             toast_left: 0.0,
@@ -1073,9 +1070,8 @@ impl App {
         let rooms = app.new_list(Kind::Rooms, String::new());
         app.stack.push(Screen::List(rooms));
         app.wear();
-        // Coming on: the sound, the name drawn over the screen with it, and
-        // a buzz in the hand.
-        app.sound(Sound::Boot);
+        // Coming on: a buzz in the hand, and the name over the screen. Its
+        // sound comes when the name rises off the screen.
         app.host_actions.push(HostAction::Rumble(BOOT_RUMBLE_MS, 0xffff));
         crate::splash::load(&mut app.images);
         app.boot = Some(crate::boot::Boot::start(&mut app.images));
@@ -7775,24 +7771,16 @@ impl App {
             self.searching_for += real_dt;
             dirty |= was < SEARCH_HINT_AFTER && self.searching_for >= SEARCH_HINT_AFTER;
         }
-        // The logo on About Sonora, made while that page is in front, in
-        // the style worn.
-        if matches!(self.top(), Screen::List(l) if l.kind == Kind::AboutSonora) {
-            let index = self.worn_index();
-            if self.logo_for != Some(index) {
-                let style = *self.style();
-                crate::boot::make_logo(&mut self.images, &style);
-                self.logo_for = Some(index);
-                dirty = true;
-            }
-        } else if self.logo_for.take().is_some() {
-            crate::boot::drop_logo(&mut self.images);
-        }
         if let Some(mut boot) = self.boot.take() {
             if boot.moving() {
                 dirty = true;
             }
-            if boot.tick(real_dt, self.connecting_shown()) {
+            let rising = boot.rising();
+            let going = boot.tick(real_dt, self.connecting_shown());
+            if !rising && boot.rising() {
+                self.sound(Sound::Boot);
+            }
+            if going {
                 self.boot = Some(boot);
             } else {
                 dirty = true;

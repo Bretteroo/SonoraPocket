@@ -218,53 +218,6 @@ pub fn build(dir: &Path, out: &Path) {
     fs::write(out.join("styles.rs"), code).unwrap();
 }
 
-/// The letters of the name as CR300 writes them when it comes on
-/// (`NAME_LETTERS` in its glyphs.jsx), each drawn at the layout's size and
-/// cut to the part it covers: `boot_letters.rs` lists where each goes and
-/// names a file of its coverage, one byte a pixel.
-pub fn boot_letters(source: &Path, out: &Path) {
-    let file = source.join("app/themes/cr300/glyphs.jsx");
-    println!("cargo:rerun-if-changed={}", file.display());
-    let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    let start = text.find("export const NAME_LETTERS = [").unwrap_or_else(|| panic!("{} has no NAME_LETTERS", file.display()));
-    let list = &text[start..];
-    let list = &list[..list.find("]").expect("the end of NAME_LETTERS")];
-    let paths: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
-    assert_eq!(paths.len(), 6, "{}: NAME_LETTERS should hold six letters", file.display());
-    // The layout's screen is the middle 600 by 450 of Sonora's 800 by 450,
-    // at four fifths the size (see src/motion/mod.rs).
-    let scale = H as f32 / 450.0;
-    let left = (800.0 - W as f32 / scale) / 2.0;
-    let mut code = String::from("// Made by build_styles.rs from CR300's glyphs.jsx.\n\npub const LETTERS: &[Letter] = &[\n");
-    for (i, d) in paths.iter().enumerate() {
-        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" width="800" height="450"><path d="{d}" fill="#fff"/></svg>"##);
-        let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("letter {i}: {e}"));
-        let mut pixmap = Pixmap::new(W, H).unwrap();
-        resvg::render(&tree, Transform::from_row(scale, 0.0, 0.0, scale, -left * scale, 0.0), &mut pixmap.as_mut());
-        let alpha: Vec<u8> = pixmap.pixels().iter().map(|p| p.alpha()).collect();
-        let (mut x0, mut y0, mut x1, mut y1) = (W, H, 0, 0);
-        for y in 0..H {
-            for x in 0..W {
-                if alpha[(y * W + x) as usize] > 0 {
-                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-                }
-            }
-        }
-        assert!(x1 > x0 && y1 > y0, "letter {i} draws nothing");
-        // A pixel of room each side, so the edge eases out when scaled.
-        let (x0, y0, x1, y1) = (x0.saturating_sub(1), y0.saturating_sub(1), (x1 + 1).min(W), (y1 + 1).min(H));
-        let mut cut = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
-        for y in y0..y1 {
-            cut.extend_from_slice(&alpha[(y * W + x0) as usize..(y * W + x1) as usize]);
-        }
-        let name = format!("boot-letter-{i}.a");
-        fs::write(out.join(&name), cut).unwrap();
-        writeln!(code, "    Letter {{ x: {x0}, y: {y0}, w: {}, h: {}, coverage: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}\")) }},", x1 - x0, y1 - y0).unwrap();
-    }
-    code += "];\n";
-    fs::write(out.join("boot_letters.rs"), code).unwrap();
-}
-
 /// CR300's glyphs that the home ring draws (`glyphs.jsx`: a 24-unit grid of
 /// plain shapes, stroked 1.8 with round ends unless marked solid), each at
 /// the sizes it is drawn at on the layout's screen: `glyphs.rs` lists

@@ -22,8 +22,10 @@ pub(crate) fn screen_h() -> f32 {
 }
 /// About Sonora's logo: its size against the start-up screen's, how far
 /// down it is moved, and where the words under it begin.
-const ABOUT_LOGO: f32 = 0.45;
-const ABOUT_LOGO_DY: f32 = 10.0;
+/// The Sonora Pocket wordmark on About Sonora: its width, and its middle
+/// from the top.
+const ABOUT_LOGO_W: f32 = 300.0;
+const ABOUT_LOGO_MIDDLE: f32 = 105.0;
 const ABOUT_TEXT_TOP: f32 = 190.0;
 const STATUS_PAD: f32 = 14.0;
 const STATUS_TEXT: f32 = 12.0;
@@ -228,7 +230,9 @@ impl App {
     /// About Sonora: the logo with its version, and under it the app, its
     /// license, where its source is, and the trademark note.
     fn draw_about_sonora(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
-        crate::boot::draw_logo_at(list, fonts, &self.images, style, ABOUT_LOGO, ABOUT_LOGO_DY);
+        let (w, h) = crate::splash::WORDMARK;
+        let lh = (ABOUT_LOGO_W * h as f32 / w as f32).round();
+        list.image(Rect::new(((screen_w() - ABOUT_LOGO_W) / 2.0).round(), (ABOUT_LOGO_MIDDLE - lh / 2.0).round(), ABOUT_LOGO_W, lh), crate::splash::WORDMARK_ID, 1.0);
         let cx = screen_w() / 2.0;
         let lines = self.about_sonora_lines();
         let mut y = ABOUT_TEXT_TOP;

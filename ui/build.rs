@@ -226,7 +226,6 @@ fn main() {
         panic!("no Sonora sources at {}. Run scripts/fetch-sonora.sh with the path of a Sonora checkout.", source.display());
     }
     println!("cargo:rerun-if-changed={}", source.join("PIN").display());
-    styles::boot_letters(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::glyphs(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::row_glyphs(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::room_icons(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));

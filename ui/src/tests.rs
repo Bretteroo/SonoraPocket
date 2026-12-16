@@ -2559,3 +2559,23 @@ fn ok_while_the_volume_shows_mutes_and_unmutes_the_room_or_the_whole_group() {
     assert_eq!(sent.len(), 1);
     assert!(sent[0].0.ends_with("/mute") && sent[0].1 == "{\"muted\":true,\"group\":true}", "{sent:?}");
 }
+
+#[test]
+fn the_chime_sounds_when_the_name_rises_off_the_screen_not_before() {
+    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    let chimes = |app: &mut App| app.take_sounds().iter().filter(|s| matches!(s, crate::sound::Sound::Boot)).count();
+    assert_eq!(chimes(&mut app), 0, "not on coming on");
+    // The name waits while the speakers are looked for.
+    for _ in 0..30 {
+        app.tick(0.1);
+    }
+    assert_eq!(chimes(&mut app), 0, "not while the name waits");
+    app.event(Event::Online(true));
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    let mut heard = 0;
+    for _ in 0..30 {
+        app.tick(0.1);
+        heard += chimes(&mut app);
+    }
+    assert_eq!(heard, 1, "once, as it rises");
+}
