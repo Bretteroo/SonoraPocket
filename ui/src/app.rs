@@ -8197,7 +8197,17 @@ impl App {
         // speaker's copy is fetched from the service again on every
         // request, and is slow to come or not there at all.
         if !t.provider_art_uri.is_empty() {
-            paths.push(art_path(&t.provider_art_uri, 256));
+            // The size it is drawn at and the service it is from, so that
+            // the backend can ask the service for a larger copy of a cover
+            // it names smaller than that.
+            let mut path = art_path(&t.provider_art_uri, 256);
+            if path.starts_with("/api/art?") {
+                path.push_str(&format!("&d={COVER_SIZE}&zone={}", encode(&zone.uuid)));
+                if let Some(sid) = t.service_id {
+                    path.push_str(&format!("&sid={sid}"));
+                }
+            }
+            paths.push(path);
         }
         if t.album_art_uri.starts_with('/') {
             paths.push(art_path(&format!("http://{}:1400{}", zone.host, t.album_art_uri), 256));

@@ -241,11 +241,12 @@ fn run_fetch(base: &str, request: Request, out: &Out) {
     }
 }
 
-/// The picture at an `/api/art` path, `size` pixels square at most. A
-/// provider's own picture is fetched from the provider, as Sonora's pages
-/// fetch it in the browser (the backend is not a general proxy and refuses
-/// it); the speakers' pictures, and the ones the backend keeps, come
-/// through the backend, which holds on to them.
+/// The picture at an `/api/art` path, `size` pixels square at most. It
+/// comes through the backend, which shrinks it to the size asked for, keeps
+/// it, and asks a service for a larger copy of a cover it names too small.
+/// A provider's picture the backend will not fetch (it fetches only the
+/// ones it knows, the playing songs' among them) is fetched from the
+/// provider, as Sonora's pages fetch it in the browser.
 fn art(base: &str, path: &str, size: u32, kept: &Mutex<Vec<(String, Arc<Image>)>>) -> Option<Image> {
     let key = format!("{size} {path}");
     if let Some((_, image)) = kept.lock().unwrap().iter().find(|(k, _)| *k == key) {
@@ -255,7 +256,7 @@ fn art(base: &str, path: &str, size: u32, kept: &Mutex<Vec<(String, Arc<Image>)>
     // drawn opaque.
     let opaque = !(path.starts_with("/api/players/") || path.starts_with("/api/products/") || path.starts_with("/api/services/logo/"));
     let image = match provider_url(path) {
-        Some(url) => fetch_art(&url, size, opaque).or_else(|| fetch_art(&format!("{base}{path}"), size, opaque)),
+        Some(url) => fetch_art(&format!("{base}{path}"), size, opaque).or_else(|| fetch_art(&url, size, opaque)),
         None => fetch_art(&format!("{base}{path}"), size, opaque),
     }?;
     let mut kept = kept.lock().unwrap();
