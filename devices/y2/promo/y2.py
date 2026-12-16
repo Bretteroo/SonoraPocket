@@ -16,11 +16,14 @@ bottom edge is a guess.
                    edge (lying back, seen from below its bottom edge)
   --screen FILE    the 480x360 picture on the screen
   --screens LIST   with trio or pair: one picture per player
-  --color NAME     black, silver, teal, pink, yellow, red, purple or blue
+  --color NAME     black, silver, teal, pink, yellow, light-yellow, red, purple
+                   or blue
   --colors LIST    with trio or pair: one color per player
   --out FILE       the PNG to write (transparent around the player)
   --size WxH       the picture's size in pixels
   --samples N      Cycles samples (default 160)
+  --glare N        with front: bands of light mirrored across the glass, N
+                   times as bright (1 is light)
   --save FILE      also save the scene as a .blend, pictures packed in
 
 In the scene, each player is an empty named Y2 (Y2.001, ...) with its parts
@@ -63,7 +66,8 @@ COLORS = {
     'silver': ((0.520, 0.530, 0.540), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
     'teal':   ((0.230, 0.560, 0.500), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
     'pink':   ((0.760, 0.470, 0.500), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
-    'yellow': ((0.820, 0.640, 0.200), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
+    'yellow': ((0.850, 0.580, 0.080), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
+    'light-yellow': ((0.880, 0.770, 0.300), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
     'red':    ((0.560, 0.070, 0.070), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
     'purple': ((0.400, 0.330, 0.620), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
     'blue':   ((0.170, 0.330, 0.620), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
@@ -165,6 +169,65 @@ def lights(key=-0.32):
     area('Rim left', (-0.30, 0.10, 0.05), c, 0.05, 2.6, size_y=0.6)
     area('Rim right', (0.30, 0.12, 0.10), c, 0.05, 3.4, size_y=0.6)
     area('Top', (0.0, -0.05, 0.38), c, 0.30, 1.2)
+
+
+def glare(strength, cam_y=-0.9):
+    """Two soft bands of light behind the camera, placed where the glass
+    of a player seen straight on mirrors them: a broad one and a thin one
+    beside it, running up to the right across the screen."""
+    y = -1.25
+    # A point on the glass is mirrored from this many times as far out.
+    out = 1 + y / cam_y
+    m = bpy.data.materials.new('Glare')
+    m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    coord = nt.nodes.new('ShaderNodeTexCoord')
+    sep = nt.nodes.new('ShaderNodeSeparateXYZ')
+    nt.links.new(coord.outputs['UV'], sep.inputs[0])
+    soft = []
+    for axis, edge in (('X', 0.5), ('Y', 0.25)):
+        # 1 in the middle, falling to nothing at the edges.
+        tent = nt.nodes.new('ShaderNodeMath')
+        tent.operation = 'PINGPONG'
+        tent.inputs[1].default_value = 0.5
+        nt.links.new(sep.outputs[axis], tent.inputs[0])
+        ramp = nt.nodes.new('ShaderNodeMapRange')
+        ramp.interpolation_type = 'SMOOTHERSTEP'
+        ramp.inputs['From Max'].default_value = edge
+        nt.links.new(tent.outputs[0], ramp.inputs['Value'])
+        soft.append(ramp)
+    both = nt.nodes.new('ShaderNodeMath')
+    both.operation = 'MULTIPLY'
+    nt.links.new(soft[0].outputs['Result'], both.inputs[0])
+    nt.links.new(soft[1].outputs['Result'], both.inputs[1])
+    scale = nt.nodes.new('ShaderNodeMath')
+    scale.operation = 'MULTIPLY'
+    scale.inputs[1].default_value = 4.0 * strength
+    nt.links.new(both.outputs[0], scale.inputs[0])
+    emit = nt.nodes.new('ShaderNodeEmission')
+    nt.links.new(scale.outputs[0], emit.inputs['Strength'])
+    done = nt.nodes.new('ShaderNodeOutputMaterial')
+    nt.links.new(emit.outputs[0], done.inputs['Surface'])
+
+    turn = math.radians(58)
+    along = Vector((math.cos(turn), 0, math.sin(turn)))
+    across = Vector((-math.sin(turn), 0, math.cos(turn)))
+    middle = Vector((0, y, mm(GLASS_Z) * out))
+    for name, offset, width in (('Glare', -3.0, 17.0), ('Glare thin', 10.5, 3.2)):
+        c = middle + across * mm(offset) * out
+        a, b = along * 0.30, across * mm(width) * out / 2
+        bm = bmesh.new()
+        uv = bm.loops.layers.uv.new('UVMap')
+        face = bm.faces.new([bm.verts.new(c + v) for v in (-a - b, a - b, a + b, -a + b)])
+        for loop, st in zip(face.loops, ((0, 0), (0, 1), (1, 1), (1, 0))):
+            loop[uv].uv = st
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        ob = link(bpy.data.objects.new(name, me))
+        ob.data.materials.append(m)
+        ob.visible_camera = False
 
 
 # --- materials -----------------------------------------------------------
@@ -475,6 +538,8 @@ def main():
     scene = reset(w, h, int(a.get('samples', 160)))
     lights({'hero': 0.32, 'trio': 0.0, 'pair': 0.0}.get(shot, -0.32))
     SHOTS[shot](a)
+    if 'glare' in a:
+        glare(float(a['glare']))
     if 'save' in a:
         bpy.ops.file.pack_all()
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(a['save']), compress=True)

@@ -19,11 +19,14 @@ run() { "$blender" -b -P "$here/y2.py" -- "$@" 2>&1 | grep -E "Error|Traceback|S
 run --shot hero --screen "$shots/np.png" --out "$out/hero.png" --save "$here/y2.blend"
 run --shot hero --screen "$shots/boot.png" --out "$out/hero-logo.png"
 run --shot trio --screens "$shots/home-city-lights.png,$shots/home.png,$shots/np-dune.png" --colors silver,black,teal --out "$out/trio.png"
-run --shot front --screen "$shots/menu2.png" --out "$out/front-menu.png" --size 800x1200
+run --shot front --screen "$shots/menu2.png" --color teal --out "$out/front-menu.png" --size 800x1200
 run --shot front --screen "$shots/out.png" --color silver --out "$out/front-output.png" --size 800x1200
 run --shot front --screen "$shots/group.png" --color teal --out "$out/front-group.png" --size 800x1200
-for style in basic-black city-lights dune long-play northern-lights paper-white halftone poolside; do
+# One body color each, so that with the three above the README shows all
+# nine the player is sold in.
+for pair in basic-black:black city-lights:purple dune:yellow long-play:red northern-lights:blue paper-white:pink halftone:silver poolside:light-yellow; do
+    style=${pair%%:*} color=${pair#*:}
     file=$shots/home-$style.png
     [ "$style" = basic-black ] && file=$shots/home.png
-    run --shot front --screen "$file" --out "$out/style-$style.png" --size 640x960
+    run --shot front --screen "$file" --color "$color" --out "$out/style-$style.png" --size 640x960
 done

@@ -49,9 +49,9 @@ The Y2 is the only player supported so far, and submissions for others are welco
 - Updates over Wi-Fi, signed, with a fallback to the version before.
 
 <p align="center">
-  <img src="docs/images/y2-now-playing.webp" alt="Now Playing: a cover, the song's title and artist, and a progress bar" height="330">
+  <img src="docs/images/y2-now-playing.webp" alt="Now Playing on a black player: a cover, the song's title and artist, and a progress bar" height="330">
   &nbsp;&nbsp;
-  <img src="docs/images/y2-menu.webp" alt="A room's menu in the Northern Lights style: Volume, Mute, Shuffle, Repeat, Crossfade, and Alarms & Timers" height="330">
+  <img src="docs/images/y2-menu.webp" alt="A room's menu in the Northern Lights style on a teal player: Volume, Mute, Shuffle, Repeat, Crossfade, and Alarms & Timers" height="330">
   &nbsp;&nbsp;
   <img src="docs/images/y2-output.webp" alt="The Output page on a silver player: Headphone Jack, Speaker, and Bluetooth headphones" height="330">
 </p>
@@ -63,7 +63,7 @@ Not there yet: hidden Wi-Fi networks, scripts that need text shaping (Arabic, He
 All 48 of CR300's styles, drawn again for a 480x360 screen. Twenty-four of them move.
 
 <p align="center">
-  <img src="docs/images/y2-styles.webp" alt="Six players showing the same rooms in six styles: City Lights, Dune, Long Play, Northern Lights, Paper White, and Poolside" width="900">
+  <img src="docs/images/y2-styles.webp" alt="Six players, in purple, yellow, red, blue, pink and light yellow, showing the same rooms in six styles: City Lights, Dune, Long Play, Northern Lights, Paper White, and Poolside" width="900">
 </p>
 
 The players pictured here are 3D renderings, with screens taken from the simulator and a made-up household on them. The model and its scripts are in [devices/y2/promo/](devices/y2/promo/).
