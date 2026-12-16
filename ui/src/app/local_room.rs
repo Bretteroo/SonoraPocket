@@ -87,10 +87,68 @@ pub(crate) struct Local {
     url: String,
     playing: bool,
     muted: bool,
+    /// Shuffle and repeat, as a speaker's play mode names them.
+    mode: String,
+    /// The order the list plays in while shuffled: its indexes, the track
+    /// shuffle began on first.
+    order: Vec<usize>,
+    /// Draws the shuffled order.
+    seed: u64,
     /// When the sleep timer pauses the room, in the app's UTC seconds.
     sleep_at: Option<i64>,
     tokens: HashMap<u64, Ask>,
     out: Vec<LocalOut>,
+}
+
+impl Local {
+    fn shuffled(&self) -> bool {
+        self.mode.starts_with("SHUFFLE")
+    }
+
+    /// 0 off, 1 the whole list, 2 one track, as `Transport::repeat`.
+    fn repeat(&self) -> u8 {
+        match self.mode.as_str() {
+            "REPEAT_ALL" | "SHUFFLE" => 1,
+            "REPEAT_ONE" | "SHUFFLE_REPEAT_ONE" => 2,
+            _ => 0,
+        }
+    }
+
+    /// Draw a new order for the list, the track playing first.
+    fn reshuffle(&mut self) {
+        let mut rest: Vec<usize> = (0..self.queue.len()).filter(|i| Some(*i) != self.index).collect();
+        // Fisher-Yates with xorshift: no two draws need be alike, only
+        // unpredictable enough to listen to.
+        let mut x = self.seed | 1;
+        for i in (1..rest.len()).rev() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            rest.swap(i, (x % (i as u64 + 1)) as usize);
+        }
+        self.seed = x;
+        self.order = self.index.filter(|i| *i < self.queue.len()).into_iter().chain(rest).collect();
+    }
+
+    /// The track `by` places along (1 the next, -1 the one before) in the
+    /// order the list plays in, or none at its end. `asked` is a key press:
+    /// repeat one then moves on as it does on a speaker.
+    fn step(&self, by: i32, asked: bool) -> Option<usize> {
+        let count = self.queue.len();
+        let index = self.index?;
+        if count == 0 {
+            return None;
+        }
+        if self.repeat() == 2 && !asked {
+            return Some(index);
+        }
+        let order: Vec<usize> = if self.shuffled() && self.order.len() == count { self.order.clone() } else { (0..count).collect() };
+        let at = order.iter().position(|i| *i == index)? as i32 + by;
+        if (0..count as i32).contains(&at) {
+            return Some(order[at as usize]);
+        }
+        (self.repeat() != 0).then(|| order[at.rem_euclid(count as i32) as usize])
+    }
 }
 
 fn seconds(value: &serde_json::Value) -> f32 {
@@ -154,7 +212,7 @@ impl App {
             let detail = self.t(Key::PlayerCannotPlay).to_owned();
             self.local_refused(detail);
         }
-        if !self.local_next() {
+        if !self.local_next(false) {
             if let Some(local) = &mut self.local {
                 local.out.push(LocalOut::Stop);
             }
@@ -235,8 +293,10 @@ impl App {
         let loaded = !local.url.is_empty();
         let count = local.queue.len();
         let index = local.index;
-        let can_next = local.station || index.is_some_and(|i| i + 1 < count);
-        let can_previous = index.is_some_and(|i| i > 0);
+        let station = local.station;
+        let mode = local.mode.clone();
+        let can_next = station || local.step(1, true).is_some();
+        let can_previous = local.step(-1, true).is_some();
         let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == LOCAL_UUID) else { return };
         let t = &mut zone.transport;
         let state = match (loaded, playing) {
@@ -250,6 +310,10 @@ impl App {
         t.can_pause = true;
         t.can_next = can_next;
         t.can_previous = can_previous;
+        // A list can be shuffled and repeated; a station cannot.
+        t.can_shuffle = !station && count > 0;
+        t.can_repeat = !station && count > 0;
+        t.play_mode = if station || mode.is_empty() { "NORMAL".to_owned() } else { mode };
         t.queue_length = count as u32;
         t.track_number = index.map_or(0, |i| i as u32 + 1);
         t.media_uri = if count > 0 { format!("x-rincon-queue:{LOCAL_UUID}#0") } else { String::new() };
@@ -336,8 +400,13 @@ impl App {
             local.session = answer.session.clone();
         }
         if let Some(queue) = answer.queue.clone() {
+            let fresh = queue.len() != local.queue.len();
             local.queue = queue;
             local.station = false;
+            if fresh && local.shuffled() {
+                local.index = answer.index.and_then(|i| usize::try_from(i).ok());
+                local.reshuffle();
+            }
         } else if answer.index.is_none() && !answer.session.is_empty() && local.queue.is_empty() {
             local.station = true;
         }
@@ -351,6 +420,7 @@ impl App {
         let listed = local.index.and_then(|i| local.queue.get(i)).cloned();
         let track = answer.track.clone().unwrap_or_default();
         let station = local.station;
+        let listed_any = !local.queue.is_empty();
         let zone = self.local_zone();
         let t = &mut zone.transport;
         let pick = |a: &str, b: &str, c: &str| [a, b, c].into_iter().find(|s| !s.is_empty()).unwrap_or("").to_owned();
@@ -365,7 +435,18 @@ impl App {
         let length = seconds(&track.duration);
         t.track_duration = if length > 0.0 { clock(length) } else { String::new() };
         t.track_uri = answer.url;
-        t.source = if station { "service_radio" } else { "local" }.to_owned();
+        // Named as a speaker names what it plays, for the source line: the
+        // service by its own name, a list as a queue with its place, and a
+        // stream with no length as radio.
+        t.service_name = answer.service.clone();
+        t.source = if station || (!listed_any && length <= 0.0) {
+            "radio"
+        } else if listed_any {
+            "queue"
+        } else {
+            "service_track"
+        }
+        .to_owned();
         self.local_mark(Some(0.0));
         self.refresh(|_| false);
     }
@@ -387,6 +468,9 @@ impl App {
         if let Some(i) = answer.index {
             local.index = usize::try_from(i).ok();
         }
+        if local.shuffled() && local.order.len() != local.queue.len() {
+            local.reshuffle();
+        }
         let start = local.url.is_empty() && !local.queue.is_empty();
         self.local_mark(None);
         self.refresh(|k| *k == Kind::Queue);
@@ -406,14 +490,16 @@ impl App {
         self.local_ask(path, Ask::Stream);
     }
 
-    /// On to the next track, if there is one to go to.
-    fn local_next(&mut self) -> bool {
+    /// On to the next track, if there is one to go to: in the shuffled
+    /// order while shuffled, round again with repeat, and the same track
+    /// again with repeat one when it ends by itself (Next still moves on).
+    fn local_next(&mut self, asked: bool) -> bool {
         let Some(local) = &self.local else { return false };
         if local.session.is_empty() {
             return false;
         }
-        if let Some(i) = local.index.filter(|i| i + 1 < local.queue.len()) {
-            self.local_jump(i + 1);
+        if let Some(i) = local.step(1, asked) {
+            self.local_jump(i);
             return true;
         }
         if local.station {
@@ -440,12 +526,23 @@ impl App {
                 self.local_mark(None);
             }
             "transport/next" => {
-                self.local_next();
+                self.local_next(true);
             }
             "transport/previous" => {
-                if let Some(i) = local.index.filter(|i| *i > 0) {
-                    self.local_jump(i - 1);
+                if let Some(i) = local.step(-1, true) {
+                    self.local_jump(i);
                 }
+            }
+            "playmode" => {
+                let mode = value.get("mode").and_then(|v| v.as_str()).unwrap_or("NORMAL").to_owned();
+                let was = local.shuffled();
+                local.mode = mode;
+                if local.shuffled() && !was {
+                    local.seed = local.seed.wrapping_add(self.now_utc as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+                    local.reshuffle();
+                }
+                self.local_mark(None);
+                self.refresh(|_| false);
             }
             "seek" => {
                 if let Some(n) = value.get("track").and_then(|v| v.as_u64()).filter(|n| *n > 0) {
@@ -659,5 +756,74 @@ mod tests {
         app.input(Input::Select);
         assert!(app.volume().is_some_and(|(_, muted)| !muted));
         assert!(matches!(app.take_local_out().as_slice(), [LocalOut::Gain(g)] if *g > 0.0));
+    }
+
+    #[test]
+    fn a_stream_from_a_service_is_named_by_its_service_and_never_as_unknown() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-sonosapi-stream:s1?sid=321","title":"Reggae"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/k1","service":"Harbor Radio","track":{"title":"Reggae","duration":0}}"#);
+        assert_eq!(app.source_line(), "Harbor Radio");
+        app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.com/live","title":"Live"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/k2","track":{"title":"Live","duration":0}}"#);
+        assert_eq!(app.source_line(), app.t(Key::SourceRadio), "a stream with no service is radio");
+    }
+
+    fn album(app: &mut App, tracks: usize) {
+        app.local_command("source", r#"{"uri":"x-rincon-cpcontainer:album","title":"Album"}"#);
+        let queue: Vec<String> = (0..tracks).map(|i| format!(r#"{{"title":"T{i}"}}"#)).collect();
+        answer(app, &format!(r#"{{"url":"/api/stream/audio/a","session":"s1","index":0,"queue":[{}],"track":{{"title":"T0","duration":100}}}}"#, queue.join(",")));
+        app.take_local_out();
+    }
+
+    fn jumped(app: &mut App) -> Option<usize> {
+        app.take_requests().into_iter().find_map(|r| match r {
+            Request::Get { path, .. } => path.split("index=").nth(1).and_then(|n| n.parse().ok()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn repeat_goes_round_the_list_and_repeat_one_plays_the_track_again_until_next() {
+        let mut app = app();
+        album(&mut app, 3);
+        assert!(app.controlled().unwrap().transport.can_repeat);
+        app.local.as_mut().unwrap().index = Some(2);
+        app.local_ended(false);
+        assert_eq!(jumped(&mut app), None, "the end of the list, with no repeat");
+        app.local_command("playmode", r#"{"mode":"REPEAT_ALL"}"#);
+        app.local.as_mut().unwrap().index = Some(2);
+        app.local_ended(false);
+        assert_eq!(jumped(&mut app), Some(0), "round again");
+        app.local_command("playmode", r#"{"mode":"REPEAT_ONE"}"#);
+        app.local.as_mut().unwrap().index = Some(1);
+        app.local_ended(false);
+        assert_eq!(jumped(&mut app), Some(1), "the same track again");
+        app.local_command("transport/next", "{}");
+        assert_eq!(jumped(&mut app), Some(2), "Next still moves on");
+        assert_eq!(app.controlled().unwrap().transport.repeat(), 2);
+    }
+
+    #[test]
+    fn shuffle_plays_every_track_once_starting_from_the_one_playing() {
+        let mut app = app();
+        album(&mut app, 8);
+        app.local.as_mut().unwrap().index = Some(3);
+        app.local_command("playmode", r#"{"mode":"SHUFFLE_NOREPEAT"}"#);
+        assert!(app.controlled().unwrap().transport.shuffle());
+        let mut heard = vec![3];
+        loop {
+            app.local_ended(false);
+            let Some(next) = jumped(&mut app) else { break };
+            heard.push(next);
+            app.local.as_mut().unwrap().index = Some(next);
+        }
+        let mut sorted = heard.clone();
+        sorted.sort();
+        assert_eq!(sorted, (0..8).collect::<Vec<_>>(), "each once: {heard:?}");
+        assert_ne!(heard, (3..8).chain(0..3).collect::<Vec<_>>(), "not in order");
+        // Previous goes back the way it came.
+        app.local_command("transport/previous", "{}");
+        assert_eq!(jumped(&mut app), Some(heard[6]));
     }
 }
