@@ -14,8 +14,9 @@ from PIL import Image, ImageDraw
 
 SIZE = 1024          # the finished mask, one side
 OVER = 4             # drawn this many times larger, then reduced
-REACH = 0.63         # how far out the marks sit, as a share of the radius
-UNIT = 0.070         # half the height of a mark, as a share of the radius
+REACH = 0.665        # how far out the side marks sit, as a share of the radius
+REACH_UP = 0.60      # and the top and bottom ones
+UNIT = 0.059         # half the height of a mark, as a share of the radius
 
 
 def main():
@@ -24,7 +25,7 @@ def main():
     d = ImageDraw.Draw(img)
     r = n / 2
     u = UNIT * r
-    w = max(1, round(u * 0.22))
+    w = max(1, round(u * 0.20))
 
     def tri(cx, cy, facing):
         """A filled triangle one unit tall each way, pointing left or right."""
@@ -44,7 +45,7 @@ def main():
         bar(cx + side * u * 2.0, cy)
 
     # Play, pause and stop at the bottom.
-    cx, cy = r, r + REACH * r
+    cx, cy = r, r + REACH_UP * r
     tri(cx - u * 3.4, cy, 1)
     bar(cx - u * 2.15, cy)
     bar(cx - u * 1.35, cy)
@@ -53,7 +54,7 @@ def main():
 
     # Back and menu at the top: an arrow that turns back on itself, and
     # four small squares, one of them on its corner.
-    cx, cy = r, r - REACH * r
+    cx, cy = r, r - REACH_UP * r
     left, right = cx - u * 3.5, cx - u * 1.3
     top, bottom = cy - u * 0.55, cy + u * 0.95
     bend = (bottom - top) / 2

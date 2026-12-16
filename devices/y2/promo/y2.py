@@ -22,8 +22,8 @@ bottom edge is a guess.
   --out FILE       the PNG to write (transparent around the player)
   --size WxH       the picture's size in pixels
   --samples N      Cycles samples (default 160)
-  --glare N        with front: bands of light mirrored across the glass, N
-                   times as bright (1 is light)
+  --glare N        how bright the light mirrored in each glass is (default
+                   0.25; 0 for none)
   --save FILE      also save the scene as a .blend, pictures packed in
 
 In the scene, each player is an empty named Y2 (Y2.001, ...) with its parts
@@ -50,7 +50,9 @@ def mm(v):
 # The body, in millimeters. Width along X, height along Z, depth along Y.
 WIDTH, HEIGHT, DEPTH = 61.0, 100.0, 10.0
 CORNER = 7.6          # radius of the body's corners, seen from the front
-ROUND = 2.7           # how far the front and back edges are rounded over
+ROUND = 3.0           # how far the front edge is rounded over
+ROUND_BACK = 5.6      # and the back edge: seen edge on, the case is nearly a pill
+SEAM = 0.22           # where the flat front meets the rounding, back from the front
 GLASS_W, GLASS_H = 51.9, 40.2
 GLASS_R = 3.0
 GLASS_Z = 25.7        # the glass's center, up from the body's
@@ -60,17 +62,19 @@ WHEEL_R = 18.9
 BUTTON_R = 6.8
 FRONT = -DEPTH / 2
 
-# Body, wheel, the wheel's marks.
+# Body, wheel, the wheel's marks: measured from the maker's own pictures of
+# each color, whose names are the maker's too (its blue is a turquoise).
+WHITE, GRAY = (0.560, 0.560, 0.574), (0.090, 0.092, 0.102)
 COLORS = {
-    'black':  ((0.105, 0.110, 0.120), (0.012, 0.012, 0.013), (0.42, 0.42, 0.43)),
-    'silver': ((0.520, 0.530, 0.540), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
-    'teal':   ((0.230, 0.560, 0.500), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
-    'pink':   ((0.760, 0.470, 0.500), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
-    'yellow': ((0.850, 0.580, 0.080), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
-    'light-yellow': ((0.880, 0.770, 0.300), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
-    'red':    ((0.560, 0.070, 0.070), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
-    'purple': ((0.400, 0.330, 0.620), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
-    'blue':   ((0.170, 0.330, 0.620), (0.430, 0.430, 0.425), (0.10, 0.10, 0.11)),
+    'black':  ((0.105, 0.110, 0.125), (0.008, 0.008, 0.010), (0.170, 0.185, 0.215)),
+    'silver': ((0.550, 0.565, 0.630), WHITE, GRAY),
+    'teal':   ((0.380, 0.535, 0.555), WHITE, GRAY),
+    'pink':   ((0.650, 0.470, 0.555), WHITE, GRAY),
+    'yellow': ((0.800, 0.460, 0.010), WHITE, GRAY),
+    'light-yellow': ((0.875, 0.705, 0.118), WHITE, GRAY),
+    'red':    ((0.700, 0.033, 0.030), WHITE, GRAY),
+    'purple': ((0.700, 0.425, 0.680), WHITE, GRAY),
+    'blue':   ((0.085, 0.650, 0.590), WHITE, GRAY),
 }
 
 
@@ -158,76 +162,199 @@ def camera(loc, target, lens=85):
     return ob
 
 
-def lights(key=-0.32):
-    """A broad key from above (to the left unless told where: a player
-    turned toward the key mirrors it in its glass), a weak fill from below,
-    and two strips behind the player that draw a line of light along its
-    rounded edges."""
+def players():
+    return [ob for ob in bpy.context.scene.objects if ob.type == 'EMPTY' and ob.name.startswith('Y2')]
+
+
+def glass_of(player):
+    return [ob for ob in player.children if ob.name.split('.')[0] in ('Y2 Glass', 'Y2 Screen')]
+
+
+def mirrored(player, cam, z=GLASS_Z):
+    """A point on a player's front, `z` millimeters up it (the middle of
+    the glass unless told), which way a ray from the camera leaves there,
+    and how far the camera's image in the front is behind it."""
+    m = player.matrix_world
+    at = m @ Vector((0, mm(FRONT), mm(z)))
+    normal = (m.to_3x3() @ Vector((0, -1, 0))).normalized()
+    eye = cam.matrix_world.translation
+    image = eye - 2 * (eye - at).dot(normal) * normal
+    return at, (at - image).normalized(), (at - image).length
+
+
+def lights(glare_strength):
+    """Light from the upper left, as the maker's own pictures have it: a
+    key and a strip along the left edge, a sheet of light before each
+    player that lays a sheen across its case, and glare on each glass."""
+    bpy.context.view_layer.update()
+    cam = bpy.context.scene.camera
     c = (0, 0, 0)
-    area('Key', (key, -0.42, 0.40), c, 0.45, 3.2, color=(1.0, 0.97, 0.93))
-    area('Fill', (0.12, -0.50, -0.30), c, 0.5, 0.9, color=(0.92, 0.95, 1.0))
-    area('Rim left', (-0.30, 0.10, 0.05), c, 0.05, 2.6, size_y=0.6)
-    area('Rim right', (0.30, 0.12, 0.10), c, 0.05, 3.4, size_y=0.6)
-    area('Top', (0.0, -0.05, 0.38), c, 0.30, 1.2)
+    key = area('Key', (-0.40, -0.42, 0.36), c, 0.45, 2.0, color=(1.0, 0.98, 0.95))
+    area('Fill', (0.12, -0.50, -0.30), c, 0.5, 0.4, color=(0.92, 0.95, 1.0))
+    area('Rim left', (-0.34, -0.03, 0.04), c, 0.06, 1.5, size_y=0.6)
+    area('Rim right', (0.30, 0.12, 0.10), c, 0.05, 0.4, size_y=0.6)
+    area('Top', (0.0, -0.05, 0.38), c, 0.30, 0.4)
+
+    # The glass takes its light from the glare alone: the studio would lie
+    # over the picture as a haze, and the key as a hard white square.
+    unlit = bpy.data.collections.new('Glass')
+    for p in players():
+        for ob in glass_of(p):
+            unlit.objects.link(ob)
+    for item in unlit.collection_objects:
+        item.light_linking.link_state = 'EXCLUDE'
+    key.light_linking.receiver_collection = unlit
+
+    studio().light_linking.receiver_collection = unlit
+    for p in players():
+        card(p, cam)
+        if glare_strength > 0:
+            glare(p, cam, glare_strength)
 
 
-def glare(strength, cam_y=-0.9):
-    """Two soft bands of light behind the camera, placed where the glass
-    of a player seen straight on mirrors them: a broad one and a thin one
-    beside it, running up to the right across the screen."""
-    y = -1.25
-    # A point on the glass is mirrored from this many times as far out.
-    out = 1 + y / cam_y
-    m = bpy.data.materials.new('Glare')
+def emitter(name, strength_from, clear=False):
+    """A material that only gives light, as bright as the node tree built
+    by `strength_from` says. A clear one lets rays through as well, so it
+    hides nothing from a surface it does not light."""
+    m = bpy.data.materials.new(name)
     m.use_nodes = True
     nt = m.node_tree
     nt.nodes.clear()
-    coord = nt.nodes.new('ShaderNodeTexCoord')
-    sep = nt.nodes.new('ShaderNodeSeparateXYZ')
-    nt.links.new(coord.outputs['UV'], sep.inputs[0])
-    soft = []
-    for axis, edge in (('X', 0.5), ('Y', 0.25)):
-        # 1 in the middle, falling to nothing at the edges.
-        tent = nt.nodes.new('ShaderNodeMath')
-        tent.operation = 'PINGPONG'
-        tent.inputs[1].default_value = 0.5
-        nt.links.new(sep.outputs[axis], tent.inputs[0])
-        ramp = nt.nodes.new('ShaderNodeMapRange')
-        ramp.interpolation_type = 'SMOOTHERSTEP'
-        ramp.inputs['From Max'].default_value = edge
-        nt.links.new(tent.outputs[0], ramp.inputs['Value'])
-        soft.append(ramp)
-    both = nt.nodes.new('ShaderNodeMath')
-    both.operation = 'MULTIPLY'
-    nt.links.new(soft[0].outputs['Result'], both.inputs[0])
-    nt.links.new(soft[1].outputs['Result'], both.inputs[1])
-    scale = nt.nodes.new('ShaderNodeMath')
-    scale.operation = 'MULTIPLY'
-    scale.inputs[1].default_value = 4.0 * strength
-    nt.links.new(both.outputs[0], scale.inputs[0])
     emit = nt.nodes.new('ShaderNodeEmission')
-    nt.links.new(scale.outputs[0], emit.inputs['Strength'])
+    nt.links.new(strength_from(nt), emit.inputs['Strength'])
+    last = emit.outputs[0]
+    if clear:
+        through = nt.nodes.new('ShaderNodeBsdfTransparent')
+        add = nt.nodes.new('ShaderNodeAddShader')
+        nt.links.new(last, add.inputs[0])
+        nt.links.new(through.outputs[0], add.inputs[1])
+        last = add.outputs[0]
     done = nt.nodes.new('ShaderNodeOutputMaterial')
-    nt.links.new(emit.outputs[0], done.inputs['Surface'])
+    nt.links.new(last, done.inputs['Surface'])
+    return m
 
-    turn = math.radians(58)
-    along = Vector((math.cos(turn), 0, math.sin(turn)))
-    across = Vector((-math.sin(turn), 0, math.cos(turn)))
-    middle = Vector((0, y, mm(GLASS_Z) * out))
-    for name, offset, width in (('Glare', -3.0, 17.0), ('Glare thin', 10.5, 3.2)):
-        c = middle + across * mm(offset) * out
-        a, b = along * 0.30, across * mm(width) * out / 2
-        bm = bmesh.new()
-        uv = bm.loops.layers.uv.new('UVMap')
-        face = bm.faces.new([bm.verts.new(c + v) for v in (-a - b, a - b, a + b, -a + b)])
-        for loop, st in zip(face.loops, ((0, 0), (0, 1), (1, 1), (1, 0))):
-            loop[uv].uv = st
-        me = bpy.data.meshes.new(name)
-        bm.to_mesh(me)
-        bm.free()
-        ob = link(bpy.data.objects.new(name, me))
-        ob.data.materials.append(m)
-        ob.visible_camera = False
+
+def studio():
+    """A dim shell around the front of the scene, so that nothing a
+    player mirrors is quite black."""
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=24, radius=1.7)
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if v.co.y > 0.45], context='VERTS')
+    me = bpy.data.meshes.new('Studio')
+    bm.to_mesh(me)
+    bm.free()
+
+    def strength(nt):
+        value = nt.nodes.new('ShaderNodeValue')
+        value.outputs[0].default_value = 0.2
+        return value.outputs[0]
+
+    ob = link(bpy.data.objects.new('Studio', me))
+    ob.data.materials.append(emitter('Studio', strength))
+    ob.visible_camera = False
+    ob.visible_shadow = False
+    return ob
+
+
+def card(player, cam):
+    """A sheet of light close in front of one player, where its face
+    mirrors it to the camera: bright up and to the left, dark down and to
+    the right, with the slope between lying across the face as a sheen. It
+    has to be close, since the metal is too rough to show a slope in
+    anything far off. The edges of the case see the far parts of it, which
+    lights the left and top edges and leaves the others dark. The camera
+    looks through it, and it lights this player's case and nothing else."""
+    at, out, eye = mirrored(player, cam, WHEEL_Z / 2)
+    near = 0.12
+    c = at + out * near
+    axes = cam.matrix_world.to_3x3()
+    slope = axes @ Vector((-0.80, 0.60, 0))
+    slope = (slope - slope.dot(out) * out).normalized()
+    side = out.cross(slope).normalized()
+
+    def strength(nt):
+        geo = nt.nodes.new('ShaderNodeNewGeometry')
+        off = nt.nodes.new('ShaderNodeVectorMath')
+        off.operation = 'SUBTRACT'
+        off.inputs[1].default_value = c
+        nt.links.new(geo.outputs['Position'], off.inputs[0])
+        dot = nt.nodes.new('ShaderNodeVectorMath')
+        dot.operation = 'DOT_PRODUCT'
+        dot.inputs[1].default_value = slope
+        nt.links.new(off.outputs[0], dot.inputs[0])
+        ramp = nt.nodes.new('ShaderNodeMapRange')
+        ramp.interpolation_type = 'SMOOTHSTEP'
+        for name, v in (('From Min', -0.060), ('From Max', 0.060), ('To Min', 0.10), ('To Max', 1.32)):
+            ramp.inputs[name].default_value = v
+        nt.links.new(dot.outputs['Value'], ramp.inputs['Value'])
+        return ramp.outputs['Result']
+
+    bm = bmesh.new()
+    bm.faces.new([bm.verts.new(c + v) for v in (-slope * 0.4 - side * 0.4, slope * 0.4 - side * 0.4, slope * 0.4 + side * 0.4, -slope * 0.4 + side * 0.4)])
+    me = bpy.data.meshes.new('Card')
+    bm.to_mesh(me)
+    bm.free()
+    ob = link(bpy.data.objects.new('Card', me))
+    ob.data.materials.append(emitter('Card', strength, clear=True))
+    ob.visible_camera = False
+    ob.visible_shadow = False
+    own = bpy.data.collections.new('Card on ' + player.name)
+    for part in player.children:
+        if part not in glass_of(player) and not part.hide_render:
+            own.objects.link(part)
+    ob.light_linking.receiver_collection = own
+
+
+def glare(player, cam, strength):
+    """One broad light placed where this player's glass mirrors it to the
+    camera, as the maker's pictures have it: it lies faintly over the upper
+    left of the glass and stops at a straight edge that runs from the top,
+    right of the middle, down to the left. It lights that glass and nothing
+    else."""
+    at, out, eye = mirrored(player, cam)
+    far = 1.25
+    # A point on the glass is mirrored from this many times as far out.
+    spread = (eye + far) / eye
+
+    def fading(nt):
+        # Full at the edge, less the farther from it.
+        coord = nt.nodes.new('ShaderNodeTexCoord')
+        sep = nt.nodes.new('ShaderNodeSeparateXYZ')
+        nt.links.new(coord.outputs['UV'], sep.inputs[0])
+        ramp = nt.nodes.new('ShaderNodeMapRange')
+        ramp.inputs['To Min'].default_value = 4.0 * strength
+        ramp.inputs['To Max'].default_value = 1.2 * strength
+        nt.links.new(sep.outputs['X'], ramp.inputs['Value'])
+        return ramp.outputs['Result']
+
+    only = bpy.data.collections.new('Glare on ' + player.name)
+    for ob in glass_of(player):
+        only.objects.link(ob)
+    turn = math.radians(52)
+    axes = player.matrix_world.to_3x3()
+    along = (axes @ Vector((math.cos(turn), 0, math.sin(turn)))).normalized()
+    across = (axes @ Vector((-math.sin(turn), 0, math.cos(turn)))).normalized()
+    # Square to the ray, so the light is seen face on.
+    along = (along - along.dot(out) * out).normalized()
+    across = (across - across.dot(out) * out).normalized()
+    # Where the edge meets the top of the glass.
+    top = axes @ Vector((mm(0.12 * GLASS_W), 0, mm(GLASS_H / 2)))
+    c = at + out * far + top * spread
+    a, b = along * 0.40, across * mm(60) * spread
+    bm = bmesh.new()
+    uv = bm.loops.layers.uv.new('UVMap')
+    face = bm.faces.new([bm.verts.new(c + v) for v in (-a, a, a + b, -a + b)])
+    for loop, st in zip(face.loops, ((0, 0), (0, 1), (1, 1), (1, 0))):
+        loop[uv].uv = st
+    me = bpy.data.meshes.new('Glare')
+    bm.to_mesh(me)
+    bm.free()
+    ob = link(bpy.data.objects.new('Glare', me))
+    # Clear, or the case would mirror it as a black shape.
+    ob.data.materials.append(emitter('Glare', fading, clear=True))
+    ob.visible_camera = False
+    ob.visible_shadow = False
+    ob.light_linking.receiver_collection = only
 
 
 # --- materials -----------------------------------------------------------
@@ -244,20 +371,58 @@ def principled(name, base, rough, metallic=0.0, coat=0.0):
     return m
 
 
-def body_material(color):
+def body_material(color, seam=False):
     """Bead-blasted, anodized aluminum: metal with a fine grain in its
     roughness."""
     m = principled('Y2 Body', color, 0.40, metallic=1.0)
     nt = m.node_tree
     p = nt.nodes['Principled BSDF']
     noise = nt.nodes.new('ShaderNodeTexNoise')
-    noise.inputs['Scale'].default_value = 9000
+    noise.inputs['Scale'].default_value = 4000
     noise.inputs['Detail'].default_value = 2
     ramp = nt.nodes.new('ShaderNodeMapRange')
-    ramp.inputs['To Min'].default_value = 0.34
-    ramp.inputs['To Max'].default_value = 0.48
+    ramp.inputs['To Min'].default_value = 0.20
+    ramp.inputs['To Max'].default_value = 0.30
     nt.links.new(noise.outputs['Fac'], ramp.inputs['Value'])
     nt.links.new(ramp.outputs['Result'], p.inputs['Roughness'])
+    # The grain of the blasted surface, as specks a little lighter and
+    # darker than the color. (Roughening the surface itself to make it
+    # scatters the light so widely that the sheen across the case goes.)
+    grain = nt.nodes.new('ShaderNodeTexNoise')
+    grain.inputs['Scale'].default_value = 3000
+    grain.inputs['Detail'].default_value = 2
+    grain.inputs['Roughness'].default_value = 0.7
+    speck = nt.nodes.new('ShaderNodeMapRange')
+    speck.inputs['From Min'].default_value = 0.3
+    speck.inputs['From Max'].default_value = 0.7
+    speck.inputs['To Min'].default_value = 0.86
+    speck.inputs['To Max'].default_value = 1.14
+    # In the object's own meters: left to itself the noise is stretched
+    # over the part, and far too fine to see.
+    where = nt.nodes.new('ShaderNodeTexCoord')
+    nt.links.new(where.outputs['Object'], grain.inputs['Vector'])
+    nt.links.new(where.outputs['Object'], noise.inputs['Vector'])
+    nt.links.new(grain.outputs['Fac'], speck.inputs['Value'])
+    tint = nt.nodes.new('ShaderNodeVectorMath')
+    tint.operation = 'SCALE'
+    tint.inputs[0].default_value = color
+    nt.links.new(speck.outputs['Result'], tint.inputs['Scale'])
+    nt.links.new(tint.outputs['Vector'], p.inputs['Base Color'])
+    if seam:
+        # A thin dark line around the side, where the plate meets the shell.
+        sep = nt.nodes.new('ShaderNodeSeparateXYZ')
+        nt.links.new(where.outputs['Object'], sep.inputs[0])
+        near = nt.nodes.new('ShaderNodeMath')
+        near.operation = 'COMPARE'
+        near.inputs[1].default_value = mm(FRONT + SEAM)
+        near.inputs[2].default_value = mm(0.07)
+        nt.links.new(sep.outputs['Y'], near.inputs[0])
+        dark = nt.nodes.new('ShaderNodeMix')
+        dark.data_type = 'RGBA'
+        dark.inputs['B'].default_value = (0.004, 0.004, 0.005, 1)
+        nt.links.new(near.outputs[0], dark.inputs['Factor'])
+        nt.links.new(tint.outputs['Vector'], dark.inputs['A'])
+        nt.links.new(dark.outputs['Result'], p.inputs['Base Color'])
     return m
 
 
@@ -266,6 +431,9 @@ def wheel_material(color, marks, image):
     m = principled('Y2 Wheel', color, 0.46)
     nt = m.node_tree
     p = nt.nodes['Principled BSDF']
+    if max(color) < 0.05:
+        # A black wheel mirrors enough of the studio to turn gray.
+        p.inputs['Specular IOR Level'].default_value = 0.2
     coord = nt.nodes.new('ShaderNodeTexCoord')
     sep = nt.nodes.new('ShaderNodeSeparateXYZ')
     comb = nt.nodes.new('ShaderNodeCombineXYZ')
@@ -319,8 +487,9 @@ def rounded_outline(w, h, r, steps=14):
     return pts
 
 
-def slab(name, w, h, r, front, back, bevel=0.0, segments=3, steps=14):
-    """A rounded rectangle from y=front to y=back, its edges rounded over."""
+def slab(name, w, h, r, front, back, bevel=0.0, segments=3, steps=14, back_bevel=None):
+    """A rounded rectangle from y=front to y=back, its edges rounded over,
+    the back edge by `back_bevel` if that is given."""
     bm = bmesh.new()
     outline = rounded_outline(w, h, r, steps)
     near = [bm.verts.new((mm(x), mm(front), mm(z))) for x, z in outline]
@@ -336,7 +505,13 @@ def slab(name, w, h, r, front, back, bevel=0.0, segments=3, steps=14):
     bm.to_mesh(me)
     bm.free()
     ob = bpy.data.objects.new(name, me)
-    finish(ob, bevel, segments)
+    if back_bevel is None:
+        finish(ob, bevel, segments)
+    else:
+        n = len(outline)
+        ob.vertex_groups.new(name='Front').add(list(range(n)), 1.0, 'REPLACE')
+        ob.vertex_groups.new(name='Back').add(list(range(n, 2 * n)), 1.0, 'REPLACE')
+        finish(ob, bevel, segments, {'Front': bevel, 'Back': back_bevel})
     return ob
 
 
@@ -368,18 +543,30 @@ def lathe(name, profile, bevel=0.0, segments=3, around=96):
     return ob
 
 
-def finish(ob, bevel, segments):
+def finish(ob, bevel, segments, groups=None):
+    """Rounds the object's sharp edges over by `bevel`, or the edges in
+    each of `groups` (vertex group to width) by that group's width."""
     for p in ob.data.polygons:
         p.use_smooth = True
-    if bevel:
-        b = ob.modifiers.new('Bevel', 'BEVEL')
-        b.width = mm(bevel)
+    for group, width in (groups or {None: bevel}).items():
+        if not width:
+            continue
+        b = ob.modifiers.new('Bevel ' + group if group else 'Bevel', 'BEVEL')
+        b.width = mm(width)
         b.segments = segments
-        b.limit_method = 'ANGLE'
-        b.angle_limit = math.radians(40)
-        b.harden_normals = True
+        if group:
+            b.limit_method = 'VGROUP'
+            b.vertex_group = group
+            # The flat faces beside the turn count for more than the turn
+            # does, so they stay flat right up to it.
+            b.face_strength_mode = 'FSTR_AFFECTED'
+        else:
+            b.limit_method = 'ANGLE'
+            b.angle_limit = math.radians(40)
+        b.harden_normals = not group
     w = ob.modifiers.new('Normals', 'WEIGHTED_NORMAL')
     w.keep_sharp = True
+    w.use_face_influence = bool(groups)
 
 
 def cut(ob, cutter):
@@ -424,8 +611,9 @@ def player(color='black', screen=None):
     root = link(bpy.data.objects.new('Y2', None))
     root.empty_display_size = mm(20)
 
-    body = link(slab('Y2 Body', WIDTH, HEIGHT, CORNER, FRONT, -FRONT, bevel=ROUND, segments=10, steps=20), root)
-    body.data.materials.append(body_material(body_color))
+    body = link(slab('Y2 Body', WIDTH, HEIGHT, CORNER, FRONT, -FRONT, bevel=ROUND, segments=16, steps=20, back_bevel=ROUND_BACK), root)
+    body.data.materials.append(body_material(body_color, seam=True))
+    plain = body_material(body_color)
 
     # The glass sits in a pocket, level with the front.
     pocket = slab('Y2 Glass pocket', GLASS_W + 0.2, GLASS_H + 0.2, GLASS_R + 0.1, FRONT - 1, FRONT + 1.0)
@@ -450,14 +638,15 @@ def player(color='black', screen=None):
     dish = [(0, FRONT + 0.38)] + [(BUTTON_R * t, FRONT + 0.38 - 0.28 * t * t) for t in (0.25, 0.5, 0.75, 0.93)] + [(BUTTON_R, FRONT + 0.06), (BUTTON_R, FRONT + 0.9), (0, FRONT + 0.9)]
     button = link(lathe('Y2 Button', dish, bevel=0.2), root)
     button.location.z = mm(WHEEL_Z)
-    button.data.materials.append(body_material(body_color) if color == 'black' else principled('Y2 Button', body_color, 0.42))
+    button.data.materials.append(plain)
 
     # Two keys on the right edge: a long one and a short one below it.
     for name, z, length in (('Y2 Key long', 28.6, 18.2), ('Y2 Key short', 8.2, 8.5)):
         key = link(slab(name, 2.7, length, 1.3, 0, 1.4, bevel=0.35), root)
         key.rotation_euler = (0, 0, math.radians(-90))
-        key.location = (mm(WIDTH / 2 - 0.9), 0, mm(z))
-        key.data.materials.append(body.data.materials[0])
+        # On the narrow band between the two roundings.
+        key.location = (mm(WIDTH / 2 - 0.9), mm(-1.3), mm(z))
+        key.data.materials.append(plain)
 
     # Along the bottom edge: the headphone jack, USB-C, and the speaker.
     def down(ob, x):
@@ -504,12 +693,12 @@ def several(a, count):
 
 def shot_trio(a):
     left, middle, right = several(a, 3)
-    left.location = (mm(-56), mm(22), mm(-3))
+    left.location = (mm(-56), mm(22), mm(-0.6))
     left.rotation_euler = (math.radians(-6), 0, math.radians(-24))
-    right.location = (mm(56), mm(22), mm(-3))
+    right.location = (mm(56), mm(22), mm(-0.6))
     right.rotation_euler = (math.radians(-6), 0, math.radians(24))
     middle.rotation_euler = (math.radians(-6), 0, 0)
-    camera((0.0, -0.80, 0.05), (0.0, 0, -0.002), lens=135)
+    camera((0.0, -0.80, -0.01), (0.0, 0, -0.002), lens=135)
 
 
 def shot_pair(a):
@@ -536,10 +725,8 @@ def main():
     shot = a.get('shot', 'hero')
     w, h = (int(v) for v in a['size'].split('x')) if 'size' in a else SIZES[shot]
     scene = reset(w, h, int(a.get('samples', 160)))
-    lights({'hero': 0.32, 'trio': 0.0, 'pair': 0.0}.get(shot, -0.32))
     SHOTS[shot](a)
-    if 'glare' in a:
-        glare(float(a['glare']))
+    lights(float(a.get('glare', 0.25)))
     if 'save' in a:
         bpy.ops.file.pack_all()
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(a['save']), compress=True)

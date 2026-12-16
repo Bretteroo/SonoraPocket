@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/y2-trio.webp" alt="Three Innioasis Y2 players running Sonora Pocket: a house's rooms in the City Lights style, the same rooms in Basic Black, and Now Playing in the Dune style" width="860">
+  <img src="docs/images/y2-trio.webp" alt="Three Innioasis Y2 players running Sonora Pocket: a house's rooms in the Poolside style, the same rooms in City Lights, and Now Playing in the Dragon Skin style" width="860">
 </p>
 
 <img src="docs/images/y2-logo.webp" alt="An Innioasis Y2 starting Sonora Pocket, its logo on the screen" width="250" align="right">
