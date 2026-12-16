@@ -7,7 +7,8 @@
 #   render-all.sh BLENDER SNAPSHOTS OUT
 #
 # BLENDER is the blender program, SNAPSHOTS a folder of 480x360 PNGs made
-# with `cargo run -p sonora-sim -- --snapshot` (home.png, np.png, boot.png from `--boot-at 0.6`, menu2.png,
+# with `cargo run -p sonora-sim -- --snapshot` (home.png, np.png, boot.png from `--boot-at 0.6`, of which only the logo
+# is kept, menu2.png,
 # out.png, group.png, np-snake-scales.png, and home-STYLE.png for each style
 # below), OUT where
 # the PNGs go.
@@ -18,7 +19,8 @@ mkdir -p "$out"
 run() { "$blender" -b -P "$here/y2.py" -- "$@" 2>&1 | grep -E "Error|Traceback|Saved:" || true; }
 
 run --shot hero --screen "$shots/np.png" --out "$out/hero.png" --save "$here/y2.blend"
-run --shot hero --screen "$shots/boot.png" --out "$out/hero-logo.png"
+python3 "$here/logo_screen.py" "$shots/boot.png" "$out/logo-screen.png"
+run --shot hero --screen "$out/logo-screen.png" --out "$out/hero-logo.png"
 run --shot trio --screens "$shots/home-poolside.png,$shots/home-city-lights.png,$shots/np-snake-scales.png" --colors silver,black,teal --out "$out/trio.png"
 run --shot front --screen "$shots/menu2.png" --color teal --out "$out/front-menu.png" --size 800x1200
 run --shot front --screen "$shots/out.png" --color silver --out "$out/front-output.png" --size 800x1200
