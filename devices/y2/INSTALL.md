@@ -1,8 +1,18 @@
+# Installation
+
+The Innioasis Y2 ships with Android 4.4, which was released in October of **2013**.
+
+To install Sonora Pocket, we wipe out Android entirely and replace it with a Linux distribution from the excellent [Y2Linux project](https://github.com/SchulzCode/Y2Linux).  Y2Linux's own bundled _local_ music player, Reborn, is disabled and replaced with Sonora.
+
+Reborn remains on the device in an inactive state, primarily because there's no supported way to switch between the two apps.
+
 # Installing Sonora Pocket on an Innioasis Y2
 
-This erases the player. Copy any music you want to keep to your computer first.
+Installing Sonora Pocket will erase your device entirely and will dedicate it to the purpose of controlling your Sonos system.  It will cease to be a local music player until you restore its factory firmware (or any of several alternate firmwares).
 
-You need a Windows or Linux computer, the Y2's USB cable, and a 2.4 GHz Wi-Fi network (the one your Sonos speakers are on).
+You don't need an SD card to install or use Sonora Pocket.
+
+You need a Windows or Linux computer, any USB data cable, and a 2.4 GHz Wi-Fi network (the one your Sonos speakers are on).
 
 ## 1. Download three things
 
@@ -21,7 +31,7 @@ Unzip all three to separate folders.
 
 ## 2. Put Sonora Pocket on the player
 
-1. Turn the player **off**.
+1. Turn the Y2 **off**.
 2. Open SP Flash Tool. On the Download tab, for the **Scatter-loading File**, select `MT6582_Android_scatter.txt` from the **Sonora Pocket folder**.
 3. Ensure the dropdown menu is set to "Download Only", and that the four rows have their checkboxes checked.
 4. Click Download, then plug in the player.
