@@ -23,7 +23,7 @@ Sonora Pocket:
   /etc/init.d/S45sonora-backend starts Sonora's backend while the radio
   is readied, so that it has loaded when the app comes to the screen.
 - Y2DATA: Sonora Pocket and its runtime are installed in
-  /data/apps/sonora, as devices/y2/scripts/install.sh installs them.
+  /data/apps/sonora, as scripts/install.sh y2 installs them.
 
 With --restore it makes the restore package instead, for a player that
 had Sonora Pocket and was then updated to that Y2Linux release by a

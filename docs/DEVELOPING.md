@@ -58,17 +58,17 @@ cargo run -p sonora-sim -- --device x1 --snapshot out.png --keys s,d --style cit
 
 `devices/x1/Cargo.toml` is a package named `sonora-pocket-x1` whose binary is named `sonora-pocket`, depending on `sonora-runtime` and `sonora-ui` (copy the Y2's). Add `"devices/x1"` to `members` in the top `Cargo.toml`, not to `default-members`: a player's crate links the player's own libraries and is only cross-built. Its `build.rs` gives the program `-Wl,--allow-shlib-undefined`, as the Y2's does, when the player's Mesa leans on libraries that are not in the copy of its libraries kept for linking.
 
-`src/main.rs` implements `sonora_runtime::device::Device` and calls `sonora_runtime::run`. What each method is for is written beside it in `runtime/src/device.rs`. In short:
+`src/main.rs` implements `sonora_runtime::device::Device` and calls `sonora_runtime::run`. Keep the crate to what only your player has. The runtime already holds what players share, down to the helpers a player's own code tends to need (`sonora_runtime::linux`: a line of JSON asked of a daemon's socket or answered on one of the app's own, a file replaced whole, a shared lock). If you write something another player could use, put it in `runtime/`. What each method is for is written beside it in `runtime/src/device.rs`. In short:
 
 - `profile`: the player's `Profile`, `sonora_ui::device::by_id("x1")`.
 - `install_root`: the folder the app is installed in, with `versions/`, `runtimes/`, `current` and the rest that `update/` keeps there.
 - `keys`: the names of the player's input devices (as in `/sys/class/input/*/device/name`) and what each key code means. A wheel is two codes, `Forward` and `Back`; a player without one can give the same meaning to two buttons.
-- `sound`: the ALSA device to play the player's own sound on, and anything to switch on around a stream (an amplifier, the speaker or headphone path).
-- `panel`, optional: brightness, the backlight, and the battery's charge.
+- `sound`: the ALSA device to play the player's own sound on, and anything to switch on around a stream (an amplifier, the speaker or headphone path). `sonora_runtime::mixer` sets a card's controls and names a Bluetooth stream.
+- `panel`, optional: brightness, the backlight, and the battery's charge. Where the kernel shows them under `/sys/class`, `sonora_runtime::panel::SysfsPanel` is the whole of it.
 - `network`, optional: whether the player is online, and how to switch Wi-Fi on if its system keeps a switch.
 - `platform`, optional: the duties the player's system gives its foreground app, if it gives any: questions before sleep and after waking, a record that the first frame is up, shutdown, asking to sleep. Without one, the app takes none of these duties and never asks for sleep.
 - `system`, optional: the system's release and the number of its contract with its foreground app, where it publishes them. Updates written against another contract are not offered. Give `devices/x1/PLATFORM` an `api` line with the number the app was written against, as the Y2's does.
-- `other_app`, optional: the system's own app, when Sonora Pocket takes its place, so that a Settings row can put it back in front.
+- `other_app`, optional: the system's own app, when Sonora Pocket takes its place, so that a Settings row can put it back in front. On a system that starts one program at a fixed path, `sonora_runtime::foreground::Slot` does the swap, and `sonora_runtime::keys::watch_held` is a way back by holding keys.
 - `splash`, `scratch`, `motion_threads`, `command`: a boot splash to dismiss, a folder for sockets and the frame Doom shares, how many cores draw the moving pictures, and any flags of the player's own (the Y2's `--watch-keys` and `--front`).
 
 ### 3. The build facts
@@ -88,7 +88,21 @@ The program is `target/<the Rust target>/release/sonora-pocket`, and Doom is `ta
 
 ### 4. Getting it on the player
 
-How a build reaches the player, and how the player's system starts it, is the player's own. Put those scripts in `devices/x1/scripts/`. The Y2's are the example: `dev-run.sh` runs a build on the player in place of the system's own app and puts that app back afterward, and `install.sh` puts a release on the player.
+The shared scripts carry a build to a player you can reach with a shell, once `device.env` says how:
+
+```
+PLAYER_SSH="ssh root@<the player's address>"   # how to reach it
+INSTALL_ROOT=/data/apps/sonora                 # where the app goes, as in install_root
+SYSTEM_APP_STOP="..."                          # stop and start the system's own app
+SYSTEM_APP_START="..."
+```
+
+- `scripts/setup-host.sh x1` fetches the toolchain `TOOLCHAIN_URL` names and copies the player's graphics libraries for linking.
+- `scripts/dev-run.sh x1 ARGS` builds, copies the program over, and runs it once in place of the system's own app, which it starts again afterward.
+- `scripts/install.sh x1` puts a release from `dist/` on the player. `--boot` and `--unboot` call your `player_boot` and `player_unboot` functions in `device.env`: making Sonora Pocket the app the player starts is the one part every system does its own way.
+- `scripts/push-wifi.sh x1` sends each new build over Wi-Fi through the player's own updater, after `--setup` once.
+
+Each script's opening comment lists everything it reads. Scripts that only your player needs go in `devices/x1/scripts/`.
 
 A first run on the player goes best in this order:
 

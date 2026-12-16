@@ -51,10 +51,14 @@ pub mod audio;
 pub mod backend;
 pub mod bluetooth;
 pub mod doom;
+pub mod foreground;
 pub mod local;
 pub mod gfx;
 pub mod haptics;
 pub mod keys;
+pub mod linux;
+pub mod mixer;
+pub mod panel;
 pub mod wifi;
 
 use std::os::fd::RawFd;
@@ -411,7 +415,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let update_every = follow.unwrap_or(UPDATE_EVERY);
     let checked_file = root.join(UPDATE_CHECKED);
     // A player that follows a computer also listens for that computer's
-    // nudge (a player's push-wifi.sh), so a new build arrives at once. The
+    // nudge (scripts/push-wifi.sh), so a new build arrives at once. The
     // nudge only says "look now": where to look stays what update-url
     // says, and what is found is still checked against the release key.
     let nudged = std::sync::Arc::new(AtomicBool::new(false));

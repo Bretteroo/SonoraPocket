@@ -14,5 +14,4 @@ path = "src/main.rs"
 sonora-runtime = { path = "../../runtime" }
 sonora-ui = { path = "../../ui" }
 sonora-update = { path = "../../update" }
-libc = "0.2"
 serde_json = "1"

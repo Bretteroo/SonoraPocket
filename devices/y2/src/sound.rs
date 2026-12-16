@@ -16,10 +16,10 @@
 //! open (so it changes nothing under it) for as long as it is.
 
 use std::ffi::CString;
-use std::process::Command;
 use std::sync::Mutex;
 
 use sonora_runtime::device::{Outlet, SoundCard};
+use sonora_runtime::{linux, mixer};
 use sonora_ui::bluetooth::Output;
 
 use crate::radio;
@@ -28,19 +28,6 @@ const CARD: &str = "Y2Audio";
 /// Master on the speaker, and on headphones, in dB: the platform player's.
 const SPEAKER_DB: &str = "-3dB";
 const HEADPHONE_DB: &str = "-24dB";
-
-fn amixer(args: &[&str]) -> bool {
-    Command::new("amixer").args(["-q", "-c", CARD, "--"]).args(args).status().map(|s| s.success()).unwrap_or(false)
-}
-
-/// An output switch turned on, turned off again when dropped.
-struct Switched(&'static str);
-
-impl Drop for Switched {
-    fn drop(&mut self) {
-        amixer(&["sset", self.0, "off"]);
-    }
-}
 
 /// Whether the Bluetooth device of this address is connected and ready
 /// to play.
@@ -76,20 +63,20 @@ impl SoundCard for Y2Sound {
     }
 
     fn pcm(&self) -> CString {
-        CString::new(format!("plughw:CARD={CARD},DEV=0")).expect("a plain name")
+        mixer::card_pcm(CARD)
     }
 
     /// The speaker when no plug is in (and the owner lets it play), else
     /// the headphones, at its level.
     fn route(&self) -> Option<Box<dyn Send>> {
         let speaker = self.output.lock().unwrap().speaker;
-        amixer(&["sset", "Master", SPEAKER_DB]);
-        if speaker && amixer(&["sset", "Speaker", "on"]) {
-            return Some(Box::new(Switched("Speaker")));
+        mixer::set(CARD, "Master", SPEAKER_DB);
+        if let Some(on) = speaker.then(|| mixer::switch_on(CARD, "Speaker")).flatten() {
+            return Some(Box::new(on));
         }
-        amixer(&["sset", "Master", HEADPHONE_DB]);
-        if amixer(&["sset", "Headphone", "on"]) {
-            return Some(Box::new(Switched("Headphone")));
+        mixer::set(CARD, "Master", HEADPHONE_DB);
+        if let Some(on) = mixer::switch_on(CARD, "Headphone") {
+            return Some(Box::new(on));
         }
         eprintln!("audio: neither output could be switched on");
         None
@@ -101,9 +88,8 @@ impl SoundCard for Y2Sound {
         if !bluetooth_ready(&address) || !bluetooth_stream(&address, true) {
             return None;
         }
-        let pcm = CString::new(format!("bluealsa:DEV={address},PROFILE=a2dp")).ok()?;
-        // Bluetooth needs more room than the card.
-        Some(Outlet { pcm, latency_us: 200_000, close: Box::new(move || {
+        let pcm = mixer::bluealsa_pcm(&address)?;
+        Some(Outlet { pcm, latency_us: mixer::BLUETOOTH_LATENCY_US, close: Box::new(move || {
             bluetooth_stream(&address, false);
         }) })
     }
@@ -111,11 +97,9 @@ impl SoundCard for Y2Sound {
     /// The platform's activity lock, shared: the player does not sleep
     /// under a sound. None when the platform is asleep or going to sleep.
     fn lease(&self) -> Option<Box<dyn Send>> {
-        use std::os::fd::AsRawFd;
         if !std::path::Path::new("/run/y2").exists() {
             return Some(Box::new(()));
         }
-        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open("/run/y2/activity.lock").ok()?;
-        (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0).then(|| Box::new(file) as Box<dyn Send>)
+        linux::shared_lock("/run/y2/activity.lock", true).map(|lock| Box::new(lock) as Box<dyn Send>)
     }
 }

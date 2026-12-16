@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Starts the watcher that switches the player from Reborn to Sonora Pocket
 # when both volume keys are held for three seconds. Installed by
-# devices/y2/scripts/install.sh --boot as /etc/init.d/S91sonora-keys.
+# scripts/install.sh y2 --boot as /etc/init.d/S91sonora-keys.
 BIN=/data/apps/sonora/current/sonora-pocket
 PID=/run/sonora-keys.pid
 case "$1" in

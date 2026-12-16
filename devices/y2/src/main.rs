@@ -16,7 +16,6 @@
 //!                     seconds
 
 mod bluetooth;
-mod foreground;
 mod gesture;
 mod panel;
 mod platform;
@@ -29,6 +28,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use sonora_runtime::foreground::Slot;
+use sonora_runtime::linux;
 use sonora_runtime::device::{BluetoothRadio, Device, Key, KeyMap, Network, OtherApp, Panel, Platform, SoundCard, System, SystemUpdater};
 use sonora_ui::device::Profile;
 
@@ -102,7 +103,7 @@ impl Device for Y2 {
     }
 
     fn other_app(&self) -> Option<Box<dyn OtherApp>> {
-        Some(Box::new(Reborn(foreground::Slot::under(Path::new("/")))))
+        Some(Box::new(Reborn(slot())))
     }
 
     /// Y2Linux drives the motor with the kernel's regulator-haptic driver
@@ -131,32 +132,37 @@ impl Device for Y2 {
     }
 }
 
+/// Which app the player starts. Y2Linux's supervisor starts whatever
+/// `/usr/bin/reborn` is; with Sonora Pocket in front that is a link to it,
+/// and Reborn waits beside it.
+fn slot() -> Slot {
+    Slot { started: Path::new("/usr/bin/reborn").into(), aside: Path::new("/usr/bin/reborn.orig").into(), ours: Path::new("/data/apps/sonora/current/sonora-pocket").into() }
+}
+
 /// `--front sonora` or `--front reborn`.
 fn put_in_front(app: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let slot = foreground::Slot::under(Path::new("/"));
+    let slot = slot();
     match app {
         "sonora" => {
             // Not in front of a Y2Linux whose app contract is another.
             if let Some(system) = system::here().filter(|s| !s.runs(system::API)) {
                 return Err(format!("Y2Linux {} has app contract {}; this Sonora Pocket was written for {}", system.release, system.api, system::API).into());
             }
-            slot.to_sonora()?
+            slot.to_ours()?
         }
-        "reborn" => slot.to_reborn()?,
+        "reborn" => slot.to_theirs()?,
         other => return Err(format!("--front takes sonora or reborn, not {other}").into()),
     }
-    unsafe {
-        libc::sync();
-    }
+    linux::sync();
     Ok(())
 }
 
 /// Reborn, Y2Linux's own music app.
-struct Reborn(foreground::Slot);
+struct Reborn(Slot);
 
 impl OtherApp for Reborn {
     fn put_in_front(&self) -> std::io::Result<()> {
-        self.0.to_reborn()
+        self.0.to_theirs()
     }
 }
 

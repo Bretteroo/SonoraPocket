@@ -1,25 +1,29 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Cross-builds Pillow for the Y2's Python and unpacks it into a runtime's
-# site directory. The backend uses it to shrink covers to the size the app
-# asks for; without it covers come whole, and the player decodes them at
-# full size. No published build loads on Y2Linux (piwheels' links some
-# thirty Debian libraries the system lacks), so this one is built with only
-# what the backend needs, JPEG and PNG, with libjpeg-turbo and zlib linked
-# in statically. Every source is pinned by its SHA-256.
+# Cross-builds Pillow for a player's Python and unpacks it into a runtime's
+# site directory, for a player whose system no published build loads on (a
+# small system lacks the many libraries such a build links). The backend
+# uses Pillow to shrink covers to the size the app asks for; without it
+# covers come whole, and the player decodes them at full size. This one is
+# built with only what the backend needs, JPEG and PNG, with libjpeg-turbo
+# and zlib linked in statically. Every source is pinned by its SHA-256.
 #
-# Usage: build-pillow.sh SITE HOST_PYTHON TARGET_PYTHON_TARBALL CROSS WORK
+# Usage: build-pillow.sh SITE HOST_PYTHON TARGET_PYTHON_TARBALL CROSS WORK FLAGS PROCESSOR PLATFORM
 #   SITE                    where the package goes (the runtime's site/)
 #   HOST_PYTHON             this computer's Python, the player's version
 #   TARGET_PYTHON_TARBALL   the player's python-build-standalone archive
 #   CROSS                   the cross compiler's path and prefix
 #   WORK                    a directory for the build, kept between runs
+#   FLAGS                   the C compiler's flags for the player's CPU
+#   PROCESSOR               the CPU as CMake names it, such as armv7-a
+#   PLATFORM                the platform as Python names it, such as
+#                           linux-armv7l
 #
-# Run by devices/y2/device.env's runtime_extras from scripts/build-release.sh.
-# Needs cmake and make.
+# Run by a player's device.env (its runtime_extras) from
+# scripts/build-release.sh. Needs cmake and make.
 set -eu
-site=$1 host_python=$2 target_python=$3 cross=$4 work=$5
+site=$1 host_python=$2 target_python=$3 cross=$4 work=$5 cpu_flags=$6 processor=$7 platform=$8
 
 pillow=13.0.0 pillow_sha=cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510
 pillow_url=https://files.pythonhosted.org/packages/ce/a4/9cc30690a394a8305e8be4c9036aa16d0dfddadd09079860b582f562496d/pillow-$pillow.tar.gz
@@ -30,7 +34,7 @@ zlib_url=https://github.com/madler/zlib/releases/download/v$zlib/zlib-$zlib.tar.
 # What Pillow's build needs on this computer.
 tools="setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
 pybind11==3.1.0 --hash=sha256:b8488090f8acffbcb6b5d6a85571a6827a0a2981ffb75e5a0b27b87c4a6b7dd0"
-flags="-O2 -fPIC -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard"
+flags="-O2 -fPIC $cpu_flags"
 
 mkdir -p "$work/dl"
 fetch() { # fetch URL SHA256: the file, checked, in $work/dl
@@ -58,7 +62,7 @@ if [ "$(cat "$out/STAMP" 2>/dev/null)" != "$stamp" ]; then
     echo "== libjpeg-turbo $jpeg"
     tar -C "$b" -xzf "$work/dl/libjpeg-turbo-$jpeg.tar.gz"
     cmake -S "$b/libjpeg-turbo-$jpeg" -B "$b/jpeg-build" -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=armv7-a -DCMAKE_C_COMPILER="$CC" \
+        -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$processor" -DCMAKE_C_COMPILER="$CC" \
         -DCMAKE_C_FLAGS="$flags" -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
         -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON >/dev/null
     cmake --build "$b/jpeg-build" -j4 >/dev/null
@@ -66,9 +70,10 @@ if [ "$(cat "$out/STAMP" 2>/dev/null)" != "$stamp" ]; then
 
     echo "== Pillow $pillow"
     # The player's headers and build settings, from its Python.
-    tar -C "$b" -xzf "$target_python" python/include python/lib/python3.13
+    tar -C "$b" -xzf "$target_python" --wildcards 'python/include' 'python/lib/python3.*/_sysconfigdata_*.py'
     mkdir -p "$b/sysconfig"
-    cp "$b"/python/lib/python3.13/_sysconfigdata_*.py "$b/sysconfig/"
+    cp "$b"/python/lib/python3.*/_sysconfigdata_*.py "$b/sysconfig/"
+    include=$(ls -d "$b"/python/include/python3.*)
     sysconfig=$(basename "$b"/sysconfig/_sysconfigdata_*.py .py)
     "$host_python" -m venv "$b/venv"
     printf '%s\n' "$tools" > "$b/tools.txt"
@@ -76,11 +81,11 @@ if [ "$(cat "$out/STAMP" 2>/dev/null)" != "$stamp" ]; then
     tar -C "$b" -xzf "$work/dl/pillow-$pillow.tar.gz"
     (
         cd "$b/pillow-$pillow"
-        export _PYTHON_HOST_PLATFORM=linux-armv7l _PYTHON_SYSCONFIGDATA_NAME="$sysconfig" PYTHONPATH="$b/sysconfig"
+        export _PYTHON_HOST_PLATFORM="$platform" _PYTHON_SYSCONFIGDATA_NAME="$sysconfig" PYTHONPATH="$b/sysconfig"
         # pkg-config names only the libraries built above, never this
         # computer's own.
         export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" PKG_CONFIG_PATH=""
-        export LDSHARED="$CC -shared" CFLAGS="$flags -I$prefix/include -I$b/python/include/python3.13" LDFLAGS="-L$prefix/lib" CPPFLAGS="" OPT=""
+        export LDSHARED="$CC -shared" CFLAGS="$flags -I$prefix/include -I$include" LDFLAGS="-L$prefix/lib" CPPFLAGS="" OPT=""
         set --
         for feature in tiff freetype raqm lcms webp jpeg2000 imagequant xcb avif fribidi harfbuzz; do
             set -- "$@" -C "$feature=disable"

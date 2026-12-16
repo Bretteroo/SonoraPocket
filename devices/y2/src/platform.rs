@@ -5,10 +5,8 @@
 //! the first frame is up, asking for sleep, and the ordered shutdown.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -17,6 +15,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use sonora_runtime::device::{Ask, Platform, Question};
+use sonora_runtime::{linux, panel};
 
 const CONTROL_DIR: &str = "/run/reborn";
 const CONTROL_SOCKET: &str = "/run/reborn/control.sock";
@@ -39,31 +38,14 @@ pub fn present() -> bool {
 /// Listen on the control socket. Each question arrives on the returned
 /// channel after `wake` has been called; the main loop answers it.
 fn listen(wake: Box<dyn Fn() + Send>) -> std::io::Result<Receiver<Question>> {
-    fs::create_dir_all(CONTROL_DIR)?;
-    fs::set_permissions(CONTROL_DIR, fs::Permissions::from_mode(0o700))?;
-    if UnixStream::connect(CONTROL_SOCKET).is_ok() {
-        return Err(std::io::Error::other("another app is answering the control socket"));
-    }
-    let _ = fs::remove_file(CONTROL_SOCKET);
-    let listener = UnixListener::bind(CONTROL_SOCKET)?;
-    fs::set_permissions(CONTROL_SOCKET, fs::Permissions::from_mode(0o600))?;
     let (questions, inbox) = channel();
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            serve(stream, &questions, &wake);
-        }
-    });
+    linux::answer_on(CONTROL_DIR, CONTROL_SOCKET, REQUEST_LIMIT, move |request| answer(&request, &questions, &wake))?;
     Ok(inbox)
 }
 
-fn serve(stream: UnixStream, questions: &Sender<Question>, wake: &dyn Fn()) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let mut line = String::new();
-    if BufReader::new((&stream).take(REQUEST_LIMIT)).read_line(&mut line).is_err() {
-        return;
-    }
-    let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+/// The platform's question in the runtime's terms, and the runtime's
+/// answer in the platform's.
+fn answer(request: &Value, questions: &Sender<Question>, wake: &dyn Fn()) -> Value {
     let id = request.get("id").and_then(Value::as_u64).unwrap_or(0);
     let command = request.get("command");
     let op = command.and_then(|c| c.get("op")).and_then(Value::as_str).unwrap_or("");
@@ -77,66 +59,41 @@ fn serve(stream: UnixStream, questions: &Sender<Question>, wake: &dyn Fn()) {
         Some(ask) => {
             let (answer, reply) = channel();
             if questions.send(Question { ask, answer }).is_err() {
-                return;
+                Err("stopping".into())
+            } else {
+                wake();
+                reply.recv_timeout(ANSWER_WAIT).unwrap_or_else(|_| Err("busy".into()))
             }
-            wake();
-            reply.recv_timeout(ANSWER_WAIT).unwrap_or_else(|_| Err("busy".into()))
         }
         None if op == "metrics" => Ok(json!({})),
         None => Err(format!("unsupported: {op}")),
     };
-    let reply = match result {
+    match result {
         Ok(result) => json!({"version": 1, "id": id, "ok": true, "result": result, "error": null}),
         Err(error) => json!({"version": 1, "id": id, "ok": false, "result": null, "error": error}),
-    };
-    let mut stream = stream;
-    let _ = stream.write_all(format!("{reply}\n").as_bytes());
-    // Dropping the stream closes it, which is how the asker knows the
-    // answer is whole.
+    }
 }
 
 fn remove_socket() {
     let _ = fs::remove_file(CONTROL_SOCKET);
 }
 
-fn write_whole(path: &str, text: &str) -> std::io::Result<()> {
-    let scratch = format!("{path}.next");
-    fs::write(&scratch, text)?;
-    fs::rename(scratch, path)
-}
-
-fn boot_id() -> String {
-    fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().to_owned()
-}
-
 /// Record that this app has put its first frame on the panel.
 fn write_ready() -> std::io::Result<()> {
-    let stat = fs::read_to_string("/proc/self/stat")?;
-    // The fields after the command name, which may itself hold spaces.
-    let start_ticks: u64 = stat.rsplit(") ").next().and_then(|rest| rest.split(' ').nth(19)).and_then(|t| t.parse().ok()).unwrap_or(0);
-    let mut uptime = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe {
-        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut uptime);
-    }
     let record = json!({
         "schema": 1,
-        "boot_id": boot_id(),
+        "boot_id": linux::boot_id(),
         "pid": std::process::id(),
-        "start_ticks": start_ticks,
+        "start_ticks": linux::start_ticks(),
         "first_frame": true,
-        "monotonic_s": uptime.tv_sec,
+        "monotonic_s": linux::uptime_s(),
     });
-    write_whole(READY_RECORD, &record.to_string())
+    linux::write_whole(READY_RECORD, &record.to_string())
 }
 
 /// Tell the platform's energy accounting why the player is awake.
 fn write_awake(reason: &str) {
-    let _ = write_whole(AWAKE_RECORD, &json!({"reason": reason, "output": "speaker"}).to_string());
-}
-
-/// True while a cable is in: the platform refuses to sleep then.
-fn on_cable() -> bool {
-    matches!(fs::read_to_string("/sys/class/power_supply/BAT0/status").unwrap_or_default().trim(), "Charging" | "Full" | "Not charging")
+    let _ = linux::write_whole(AWAKE_RECORD, &json!({"reason": reason, "output": "speaker"}).to_string());
 }
 
 /// Ask the platform to suspend. It answers at once; whether the player
@@ -156,9 +113,7 @@ fn request_sleep() {
 /// True if a sleep attempt is still under way: its helper holds this lock
 /// for as long as it runs.
 fn sleep_in_progress() -> bool {
-    let Ok(file) = fs::File::open(SUSPEND_LOCK) else { return false };
-    let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0;
-    !free
+    Path::new(SUSPEND_LOCK).exists() && linux::shared_lock(SUSPEND_LOCK, false).is_none()
 }
 
 fn request_shutdown(restart: bool) {
@@ -171,7 +126,7 @@ fn pending_shutdown() -> Option<String> {
     let text = fs::read_to_string(SHUTDOWN_RECORD).ok()?;
     let intent: Value = serde_json::from_str(&text).ok()?;
     let id = intent.get("id")?.as_str()?;
-    let ours = intent.get("state")?.as_str()? == "ShutdownPending" && intent.get("boot_id")?.as_str()? == boot_id() && id.len() == 36;
+    let ours = intent.get("state")?.as_str()? == "ShutdownPending" && intent.get("boot_id")?.as_str()? == linux::boot_id() && id.len() == 36;
     ours.then(|| id.to_owned())
 }
 
@@ -207,8 +162,9 @@ impl Platform for Y2Linux {
     fn sleep_in_progress(&self) -> bool {
         sleep_in_progress()
     }
+    /// The platform refuses to sleep while a cable is in.
     fn on_cable(&self) -> bool {
-        on_cable()
+        panel::on_cable(crate::panel::BATTERY)
     }
     fn request_sleep(&self) {
         request_sleep()

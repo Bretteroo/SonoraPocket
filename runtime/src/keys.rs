@@ -28,6 +28,71 @@ const POWER_HOLD: Duration = Duration::from_millis(1200);
 const REPEAT_DELAY: Duration = Duration::from_millis(400);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
 
+/// The input devices with these names, each as its `/dev/input` node and
+/// its name.
+pub fn named(names: &[&str]) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    if let Ok(entries) = fs::read_dir("/sys/class/input") {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(node) = file_name.to_str().filter(|n| n.starts_with("event")) else {
+                continue;
+            };
+            let Ok(name) = fs::read_to_string(entry.path().join("device/name")) else {
+                continue;
+            };
+            if names.contains(&name.trim()) {
+                found.push((format!("/dev/input/{node}"), name.trim().to_owned()));
+            }
+        }
+    }
+    found
+}
+
+/// Watch one input device until the process is stopped, and call `held`
+/// each time all of `codes` have been down together for `hold`. It sleeps
+/// until one of them moves, so it costs nothing beside another app. This
+/// is for a small process of its own, such as the way back to Sonora
+/// Pocket from a system app that has no menu for it.
+pub fn watch_held(device: &str, codes: &[u16], hold: Duration, mut held: impl FnMut()) -> Result<(), Box<dyn std::error::Error>> {
+    let (node, _) = named(&[device]).into_iter().next().ok_or_else(|| format!("no input device named {device}"))?;
+    let mut keys = File::open(node)?;
+    let mut down = vec![false; codes.len()];
+    let mut all_since: Option<Instant> = None;
+    const RECORD: usize = std::mem::size_of::<libc::input_event>();
+    let mut buffer = [0u8; RECORD * 16];
+    loop {
+        // Sleep until a key moves, or until a hold in progress is due.
+        let wait = match all_since {
+            Some(since) => hold.saturating_sub(since.elapsed()).as_millis() as libc::c_int + 1,
+            None => -1,
+        };
+        let mut poll = libc::pollfd { fd: keys.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        if unsafe { libc::poll(&mut poll, 1, wait) } > 0 {
+            let n = keys.read(&mut buffer)?;
+            for record in buffer[..n].chunks_exact(RECORD) {
+                let event: libc::input_event = unsafe { std::ptr::read_unaligned(record.as_ptr().cast()) };
+                if event.type_ != EV_KEY || event.value == 2 {
+                    continue;
+                }
+                if let Some(i) = codes.iter().position(|c| *c == event.code) {
+                    down[i] = event.value == 1;
+                }
+            }
+            all_since = match (down.iter().all(|d| *d), all_since) {
+                (true, None) => Some(Instant::now()),
+                (true, since) => since,
+                (false, _) => None,
+            };
+        }
+        if all_since.is_some_and(|since| since.elapsed() >= hold) {
+            all_since = None;
+            down.fill(false);
+            held();
+        }
+    }
+}
+
 struct Held {
     since: Instant,
     /// When the next long press or repeat is due, if the key has one.
@@ -49,22 +114,10 @@ pub struct Keys {
 impl Keys {
     pub fn open(map: KeyMap) -> Keys {
         let mut devices = Vec::new();
-        if let Ok(entries) = fs::read_dir("/sys/class/input") {
-            for entry in entries.flatten() {
-                let file_name = entry.file_name();
-                let Some(node) = file_name.to_str().filter(|n| n.starts_with("event")) else {
-                    continue;
-                };
-                let Ok(name) = fs::read_to_string(entry.path().join("device/name")) else {
-                    continue;
-                };
-                if !map.devices.contains(&name.trim()) {
-                    continue;
-                }
-                match OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(format!("/dev/input/{node}")) {
-                    Ok(file) => devices.push(file),
-                    Err(error) => eprintln!("keys: cannot open {node} ({}): {error}", name.trim()),
-                }
+        for (node, name) in named(map.devices) {
+            match OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&node) {
+                Ok(file) => devices.push(file),
+                Err(error) => eprintln!("keys: cannot open {node} ({name}): {error}"),
             }
         }
         Keys { game: false, map, devices, held: HashMap::new(), last_detent: None }

@@ -26,7 +26,7 @@ make_seed(image, key); validate_seed(image, key)
 "
 ```
 
-Flash it to the USRDATA row with SP Flash Tool (Download Only). That erases the player's data partition, Sonora Pocket included if it was installed from the owners' package, so install it afterward with `devices/y2/scripts/install.sh --boot`.
+Flash it to the USRDATA row with SP Flash Tool (Download Only). That erases the player's data partition, Sonora Pocket included if it was installed from the owners' package, so install it afterward with `scripts/install.sh y2 --boot`.
 
 Plugged in and awake, the player is a USB network adapter at `10.42.0.1`. Give the computer's new interface `10.42.0.2`:
 
@@ -40,7 +40,7 @@ The interface is new each time the cable goes in. SSH works only over USB and on
 
 ## The runtime
 
-A release's runtime is python-build-standalone's CPython for 32-bit ARM with the packages in `devices/y2/requirements.txt`, and Pillow, which `devices/y2/scripts/build-pillow.sh` cross-builds (no published build of it loads on Y2Linux): zlib and libjpeg-turbo as static libraries, then Pillow with only JPEG and PNG, against the player's Python headers. It needs `cmake` and `make`, and keeps its downloads and build in `~/.cache/sonora-pocket/pillow-build`. The release build then compiles the backend, the packages and the standard library to bytecode with the same CPython for this computer (`HOST_PY_FILE` in `device.env`), so that the player never compiles them: loading the backend takes about 7 seconds with bytecode and 24 without. Change `RUNTIME_ID` whenever any of this changes.
+A release's runtime is python-build-standalone's CPython for 32-bit ARM with the packages in `devices/y2/requirements.txt`, and Pillow, which `scripts/build-pillow.sh` cross-builds (no published build of it loads on Y2Linux): zlib and libjpeg-turbo as static libraries, then Pillow with only JPEG and PNG, against the player's Python headers. It needs `cmake` and `make`, and keeps its downloads and build in `~/.cache/sonora-pocket/pillow-build`. The release build then compiles the backend, the packages and the standard library to bytecode with the same CPython for this computer (`HOST_PY_FILE` in `device.env`), so that the player never compiles them: loading the backend takes about 7 seconds with bytecode and 24 without. Change `RUNTIME_ID` whenever any of this changes.
 
 ## The owners' package
 
@@ -66,22 +66,22 @@ On the player: the Sonora Pocket half installs first, as any update. Once that v
 ## Installing a build by hand
 
 ```
-devices/y2/scripts/install.sh            # copy to /data/apps/sonora
-devices/y2/scripts/install.sh --boot     # also make Sonora Pocket the app the player starts
-devices/y2/scripts/install.sh --unboot   # Reborn again
-devices/y2/scripts/install.sh --remove   # Reborn again, and delete Sonora Pocket
+scripts/install.sh y2            # copy to /data/apps/sonora
+scripts/install.sh y2 --boot     # also make Sonora Pocket the app the player starts
+scripts/install.sh y2 --unboot   # Reborn again
+scripts/install.sh y2 --remove   # Reborn again, and delete Sonora Pocket
 ```
 
-`--boot` moves `/usr/bin/reborn` aside to `/usr/bin/reborn.orig`, links Sonora Pocket in its place, and installs `/etc/init.d/S91sonora-keys`, which switches from Reborn to Sonora Pocket when both volume keys are held for three seconds. It also installs `/etc/init.d/S45sonora-backend`, which starts Sonora's backend early in the player's start-up (`sonora-pocket --start-backend`), while the radio is readied, for the app to take over when it starts. A Y2Linux system update replaces both; run `--boot` again afterward.
+These are the shared scripts; what `--boot` and `--unboot` do on a Y2 is in `devices/y2/device.env` (`player_boot`, `player_unboot`). `--boot` moves `/usr/bin/reborn` aside to `/usr/bin/reborn.orig`, links Sonora Pocket in its place, and installs `/etc/init.d/S91sonora-keys`, which switches from Reborn to Sonora Pocket when both volume keys are held for three seconds. It also installs `/etc/init.d/S45sonora-backend`, which starts Sonora's backend early in the player's start-up (`sonora-pocket --start-backend`), while the radio is readied, for the app to take over when it starts. A Y2Linux system update replaces both; run `--boot` again afterward.
 
-`devices/y2/scripts/dev-run.sh ARGS` builds, copies the program over USB and runs it once with Reborn stopped. For day-to-day work, `devices/y2/scripts/push-wifi.sh` installs a build over Wi-Fi: `--setup` once over USB points the player's updater at this computer, and after that each run builds, signs and serves a new version and nudges the player to take it.
+`scripts/dev-run.sh y2 ARGS` builds, copies the program over USB and runs it once with Reborn stopped. For day-to-day work, `scripts/push-wifi.sh y2` installs a build over Wi-Fi: `--setup` once over USB points the player's updater at this computer, and after that each run builds, signs and serves a new version and nudges the player to take it.
 
 ## If something goes wrong
 
 - "Connecting" never goes away: look at `/data/apps/sonora/logs/backend.log`, and check the player's network in `/run/y2/network.json`. A backend starting up waits for every speaker to answer before it serves, so one speaker that has stopped answering holds it for a minute or two.
 - The backend outlives the app. `/data/apps/sonora/state/backend` records its process, the build it came from and the fingerprint of its files (`BACKEND` in each build). An app whose build has the same fingerprint takes over the running backend; one with another fingerprint stops it and starts its own. The backend stops when the app switches to the stock player or shuts the player down, and `install.sh --unboot` stops it too. To start it afresh, kill the recorded process.
 - "No speakers found": the player is on another network, or on a guest network that isolates devices.
-- "Couldn't Start": Sonora Pocket exited five times in a row. Y2Linux saves an error report to Internal Storage, `Error Reports`. `devices/y2/scripts/install.sh --unboot` brings Reborn back.
+- "Couldn't Start": Sonora Pocket exited five times in a row. Y2Linux saves an error report to Internal Storage, `Error Reports`. `scripts/install.sh y2 --unboot` brings Reborn back.
 - The app's own messages: `/data/reborn/logs/startup-last.jsonl`.
 - Radio firmware: `/run/y2/radio-firmware.json`, or `y2-platform firmware status`.
 
