@@ -57,13 +57,11 @@ All 48 of CR300's styles, drawn again for a 480x360 screen. Twenty-four of them 
   <img src="docs/images/y2-styles.webp" alt="Six players, in purple, yellow, red, blue, pink and light yellow, showing the same rooms in six styles: City Lights, Dune, Long Play, Northern Lights, Paper White, and Poolside" width="900">
 </p>
 
-The players pictured here are 3D renderings, with screens taken from the simulator and a made-up household on them. The model and its scripts are in [devices/y2/promo/](devices/y2/promo/).
-
 ## Installing
 
 Each player has its own installation instructions:
 
-- [Innioasis Y2]
+- [Innioasis Y2](devices/y2/INSTALL.md)
 - More TBA...
 
 ## Updates
