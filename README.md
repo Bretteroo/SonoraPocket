@@ -16,7 +16,7 @@
 
 <img src="docs/images/y2-logo.webp" alt="An Innioasis Y2 starting Sonora Pocket, its logo on the screen" width="250" align="right">
 
-Sonora Pocket is a native Sonos controller for pocket music players. It's a portable version of [Sonora](https://github.com/Bretteroo/Sonora), the web-based Sonos controller.  It runs on the player itself, so it needs no Sonora server at home.  Turn the player on, join your Wi-Fi, and your rooms are there.
+Sonora Pocket is a native Sonos controller for pocket music players. It's a portable version of [Sonora](https://github.com/Bretteroo/Sonora), the web-based Sonos controller.  It runs on the player itself, so it needs no Sonora server running on your network.  Turn the player on, join your Wi-Fi, and your Sonos rooms are there!
 
 It runs on these players:
 
