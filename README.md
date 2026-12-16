@@ -33,6 +33,10 @@ Please don't submit support for touchscreen-only devices.  At that point, why wo
 
 Sonora Pocket does just about everything that Sonora does.  It's a port of CR300, the virtual handheld device that ships with Sonora as a theme, meant to be the spiritual successor to Sonos' own CR100 and CR200.
 
+<p align="center">
+  <img src="docs/images/cr300-to-y2.webp" alt="Sonora's CR300 and an Innioasis Y2 running Sonora Pocket, with an arrow from one to the other; both show the same song and cover on Now Playing" width="900">
+</p>
+
 Sonora Pocket also includes all 48 of CR300's "styles", visual backdrops for the screen.
 
 <p align="center">
