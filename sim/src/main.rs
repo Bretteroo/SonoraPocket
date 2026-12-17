@@ -33,6 +33,18 @@
 //!                     after each key (default 1.5)
 //!   --boot-at SECONDS with --snapshot: show the screen coming on, this
 //!                     long after it starts
+//!   --film FOLDER     with --snapshot's --keys: write numbered frames, thirty
+//!                     a second, instead of one. Keys before a `|` are
+//!                     pressed first and not filmed. After it, a key is
+//!                     pressed at once, `w1.5` films that many seconds,
+//!                     `boot` starts the screen coming on, and
+//!                     `~zones.Study.volume=40` changes the made-up
+//!                     household (a JSON value; a list is entered by a
+//!                     number or by the `name` of one of its items)
+//!   --stage FILE      with --film: a JSON object of answers to give in place
+//!                     of the made-up household's: the start of the path
+//!                     asked for, and the answer as a string, written as
+//!                     the made-up household's own are
 
 mod cover;
 
@@ -70,6 +82,9 @@ struct Host {
     /// The made-up Wi-Fi, when the simulator starts without a connection.
     wifi: Option<Wifi>,
     bluetooth: Option<sonora_ui::bluetooth::Bluetooth>,
+    /// Answers of the made-up household put in its place for a film: the
+    /// start of a path, and the body to answer with.
+    staged: Vec<(String, String)>,
 }
 
 impl Host {
@@ -92,7 +107,8 @@ impl Host {
                 (Some(client), request) => client.send(request),
                 // The made-up household answers reads and ignores the rest.
                 (None, Request::Get { token, path }) => {
-                    self.app.event(Event::Reply { token, result: sample::reply(&path).map(cover::reply) });
+                    let staged = self.staged.iter().find(|(start, _)| path.starts_with(start.as_str())).map(|(_, body)| Ok(body.clone()));
+                    self.app.event(Event::Reply { token, result: staged.unwrap_or_else(|| sample::reply(&path)).map(cover::reply) });
                     any = true;
                 }
                 (None, Request::Art { id, path, size }) => {
@@ -221,7 +237,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(id) => sonora_ui::device::by_id(id).ok_or_else(|| format!("no player {id}; known: {}", sonora_ui::device::ALL.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")))?,
         None => sonora_ui::device::ALL[0],
     };
-    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None, bluetooth: None };
+    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None, bluetooth: None, staged: Vec::new() };
+    if let Some(file) = value("--stage") {
+        let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(file)?)?;
+        // The longest start first, so the closest match answers.
+        host.staged = map.into_iter().rev().collect();
+    }
     // A snapshot looks at the app itself, not at it coming on (--boot-at
     // brings that back just before the frame is taken).
     if flag("--snapshot") {
@@ -247,6 +268,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     host.bluetooth = Some(bt);
     host.app.set_battery(Some(0.8));
     let backend = value("--backend").cloned();
+
+    if let Some(folder) = value("--film") {
+        return film(host, folder, value("--keys").map(String::as_str).unwrap_or(""));
+    }
 
     if let Some(path) = value("--snapshot") {
         let settle: f32 = value("--settle").map(|v| v.parse()).transpose()?.unwrap_or(1.5);
@@ -353,6 +378,79 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Frames of a scripted run with the made-up household, thirty a second.
+fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(folder)?;
+    let mut state: serde_json::Value = serde_json::from_str(sample::STATE)?;
+    let send = |host: &mut Host, state: &serde_json::Value| -> Result<(), Box<dyn std::error::Error>> {
+        host.app.event(Event::Snapshot(Box::new(cover::state(serde_json::from_value(state.clone())?))));
+        Ok(())
+    };
+    host.app.event(Event::Online(true));
+    send(&mut host, &state)?;
+    host.app.set_time(21, 41);
+    host.app.set_clock(1_797_198_090);
+    let settle = |host: &mut Host| {
+        for _ in 0..120 {
+            host.pump();
+            host.app.tick(1.0 / 30.0);
+        }
+    };
+    settle(&mut host);
+    let mut fonts = Fonts::new();
+    host::add_fallback_fonts(&mut fonts);
+    let (mut filming, mut frame) = (false, 0u32);
+    for step in keys.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if step == "|" {
+            filming = true;
+            // A fixed moment, as a snapshot has.
+            host.app.set_time(21, 41);
+            host.app.set_clock(1_797_198_090);
+            host.app.tick(0.0);
+        } else if step == "boot" {
+            host.app.boot_at(0.0);
+        } else if let Some(title) = step.strip_prefix('=') {
+            if !host.app.focus_named(title) {
+                return Err(format!("no row titled {title:?} (rows: {:?})", host.app.row_titles()).into());
+            }
+        } else if let Some(change) = step.strip_prefix('~') {
+            let (path, json) = change.split_once('=').ok_or("a change is path=value")?;
+            let mut at = &mut state;
+            for part in path.split('.') {
+                at = match at {
+                    serde_json::Value::Array(items) => match part.parse::<usize>() {
+                        Ok(n) => items.get_mut(n),
+                        Err(_) => items.iter_mut().find(|i| i.get("name").and_then(|n| n.as_str()) == Some(part)),
+                    }
+                    .ok_or_else(|| format!("nothing at {part:?} in {path:?}"))?,
+                    serde_json::Value::Object(map) => map.entry(part).or_insert(serde_json::Value::Null),
+                    _ => return Err(format!("nothing at {part:?} in {path:?}").into()),
+                };
+            }
+            *at = serde_json::from_str(json).map_err(|e| format!("{json:?}: {e}"))?;
+            send(&mut host, &state)?;
+        } else if let Some(seconds) = step.strip_prefix('w').and_then(|s| s.parse::<f32>().ok()) {
+            for _ in 0..(seconds * 30.0).round() as u32 {
+                let name = format!("{folder}/{frame:05}.png");
+                frame += 1;
+                fonts = write_frame(&host.app, &name, fonts)?;
+                for _ in 0..2 {
+                    host.pump();
+                    host.app.tick(1.0 / 60.0);
+                }
+                // The same moment in every frame, as a snapshot has.
+                host.app.set_time(21, 41);
+            }
+        } else {
+            host.app.input(key_for(step).ok_or_else(|| format!("unknown step {step:?}"))?);
+        }
+        if !filming {
+            settle(&mut host);
+        }
+    }
+    Ok(())
+}
+
 fn snapshot(app: &App, path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut fonts = Fonts::new();
     host::add_fallback_fonts(&mut fonts);
@@ -360,7 +458,12 @@ fn snapshot(app: &App, path: &str) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// One frame, drawn with fonts that have drawn the frames before it.
-fn snapshot_with(app: &App, path: &str, mut fonts: Fonts) -> Result<(), Box<dyn std::error::Error>> {
+fn snapshot_with(app: &App, path: &str, fonts: Fonts) -> Result<(), Box<dyn std::error::Error>> {
+    write_frame(app, path, fonts).map(|_| ())
+}
+
+/// Writes the frame and hands the fonts back for the next one.
+fn write_frame(app: &App, path: &str, mut fonts: Fonts) -> Result<Fonts, Box<dyn std::error::Error>> {
     let mut list = DrawList::default();
     app.draw(&mut list, &mut fonts);
     let mut canvas = Canvas::new(sonora_ui::screen().0, sonora_ui::screen().1);
@@ -378,7 +481,7 @@ fn snapshot_with(app: &App, path: &str, mut fonts: Fonts) -> Result<(), Box<dyn 
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(&bytes)?;
-    Ok(())
+    Ok(fonts)
 }
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;

@@ -31,7 +31,11 @@ pub fn reply(body: String) -> String {
         }
         let album = field(item, "album").or_else(|| item.contains("\"kind\": \"album\"").then(|| field(item, "title")).flatten());
         match (album, item.contains("\"art\":")) {
-            (Some(album), false) if n > 0 => out.push_str(&format!(" \"art\": \"{MARK}{album}\",{item}")),
+            // After the id's own value, which is what the item starts with.
+            (Some(album), false) if n > 0 => match item.split_once(',') {
+                Some((id, rest)) => out.push_str(&format!("{id}, \"art\": \"{MARK}{album}\",{rest}")),
+                None => out.push_str(item),
+            },
             _ => out.push_str(item),
         }
     }

@@ -22,6 +22,7 @@ bottom edge is a guess.
   --out FILE       the PNG to write (transparent around the player)
   --size WxH       the picture's size in pixels
   --samples N      Cycles samples (default 160)
+  --lens MM        front only: the camera's lens (default 150; longer fills the frame)
   --glare N        how bright the light mirrored in each glass is (default
                    0.25; 0 for none)
   --save FILE      also save the scene as a .blend, pictures packed in
@@ -682,7 +683,7 @@ def shot_hero(a):
 
 def shot_front(a):
     player(a.get('color', 'black'), load_screen(a['screen']))
-    camera((0.0, -0.9, 0.0), (0, 0, 0), lens=150)
+    camera((0.0, -0.9, 0.0), (0, 0, 0), lens=float(a.get('lens', 150)))
 
 
 def several(a, count):
