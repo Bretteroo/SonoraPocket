@@ -10,7 +10,7 @@ Reborn remains on the device in an inactive state, primarily because there's no 
 
 Installing Sonora Pocket will erase your device entirely and will dedicate it to the purpose of controlling your Sonos system.  It will cease to be a local music player until you restore its factory firmware (or any of several alternate firmwares).
 
-You don't need an SD card to install or use Sonora Pocket.
+You don't need an SD card to install or use Sonora Pocket.  Sonora doesn't use external storage, so there's no benefit to having one in the device.  One less thing to buy!
 
 You need a Windows or Linux computer, any USB data cable, and a 2.4 GHz Wi-Fi network (the one your Sonos speakers are on).
 
