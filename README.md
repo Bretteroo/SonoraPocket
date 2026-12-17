@@ -49,8 +49,6 @@ Sonora Pocket also includes all 48 of CR300's "styles", visual backdrops for the
   <img src="docs/images/y2-output.webp" alt="The Output page on a silver player: Headphone Jack, Speaker, and Bluetooth headphones" height="330">
 </p>
 
-Not there yet: hidden Wi-Fi networks, scripts that need text shaping (Arabic, Hebrew, the Indic scripts).
-
 ## Styles
 
 All 48 of CR300's styles, drawn again for a 480x360 screen. Twenty-four of them move.

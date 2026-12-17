@@ -6,6 +6,8 @@ Sonora Pocket is licensed under AGPL-3.0-only. It includes or links the componen
 
 Roboto Flex. Copyright 2017 The Roboto Flex Project Authors (https://github.com/TypeNetwork/Roboto-Flex). SIL Open Font License 1.1. The file is `ui/assets/fonts/RobotoFlex-Variable.ttf`, unmodified apart from its file name, and the license text is beside it in `RobotoFlex-OFL.txt`.
 
+Noto Sans Arabic, Hebrew, Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam and Sinhala, the regular weight of each, for the scripts Roboto Flex lacks and that need shaping. Copyright The Noto Project Authors (https://github.com/notofonts/). SIL Open Font License 1.1. The files are `ui/assets/fonts/NotoSans*-Regular.ttf`, unmodified, as published in https://github.com/notofonts/notofonts.github.io (commit 9e4a4c7, `fonts/NotoSans*/hinted/ttf/`), and the license text is beside them in `Noto-OFL.txt`.
+
 ## Rust crates
 
 Direct dependencies. Their own dependencies are recorded in `Cargo.lock`.
@@ -13,6 +15,9 @@ Direct dependencies. Their own dependencies are recorded in `Cargo.lock`.
 | Crate | Used by | License |
 |---|---|---|
 | ab_glyph | ui | Apache-2.0 |
+| rustybuzz | ui (shaping Arabic, Hebrew and the Indic scripts) | MIT |
+| unicode-bidi | ui (the order of right-to-left text) | MIT OR Apache-2.0 |
+| unicode-general-category | ui | Apache-2.0 |
 | serde, serde_json | ui, client, runtime, devices | MIT OR Apache-2.0 |
 | ureq | client, update, runtime | MIT OR Apache-2.0 |
 | ring | update | Apache-2.0 AND ISC |

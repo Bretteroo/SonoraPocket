@@ -1,20 +1,48 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Text: one bundled variable font, plus fallback fonts the host supplies
-//! for scripts it lacks, rasterized on demand into a glyph cache.
+//! Text: one bundled variable font, bundled fonts for the scripts that
+//! need shaping (Arabic, Hebrew and the Indic scripts), plus fallback fonts
+//! the host supplies for other scripts it lacks, rasterized on demand into
+//! a glyph cache.
 //!
-//! Layout is left to right with kerning only. Scripts that need shaping are
-//! not handled.
+//! Most text is laid out left to right with kerning only. A line with a
+//! character of a shaped script takes the longer way: the Unicode
+//! bidirectional algorithm puts its runs in the order they are read on the
+//! screen, and each run in a shaped script's font is shaped (letters
+//! joined, marks placed, syllables reordered).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use ab_glyph::{point, Font, FontRef, FontVec, GlyphId, VariableFont};
+use ab_glyph::{point, Font, FontArc, FontRef, GlyphId, VariableFont};
+use unicode_bidi::BidiInfo;
+use unicode_general_category::{get_general_category, GeneralCategory};
 
 use crate::color::Color;
 use crate::draw::{Cmd, DrawList};
 
 static FONT_DATA: &[u8] = include_bytes!("../assets/fonts/RobotoFlex-Variable.ttf");
+
+/// The fonts for the scripts that are shaped, tried in this order after the
+/// bundled font and before the host's.
+static SHAPED_FONTS: [&[u8]; 12] = [
+    include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansHebrew-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansDevanagari-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansBengali-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansGurmukhi-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansGujarati-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansOriya-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansTamil-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansTelugu-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansKannada-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansMalayalam-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansSinhala-Regular.ttf"),
+];
+
+/// Lines laid out the longer way are kept, up to this many.
+const LAYOUT_LIMIT: usize = 512;
 
 /// Sizes are kept in half pixels, so a row that grows while the list turns
 /// does not fill the cache with one bitmap per frame.
@@ -54,10 +82,53 @@ pub struct TextStyle {
     pub color: Color,
 }
 
+/// A font after the bundled one: its outlines, and its shaper if it is
+/// one of the shaped scripts' fonts.
+struct Fallback {
+    font: FontArc,
+    shaper: Option<rustybuzz::Face<'static>>,
+}
+
+/// One glyph of a line that was laid out: where its pen is from the
+/// line's left edge, and how far above the baseline.
+struct Placed {
+    font: u8,
+    id: GlyphId,
+    x: f32,
+    up: f32,
+}
+
+struct Layout {
+    glyphs: Vec<Placed>,
+    width: f32,
+}
+
 pub struct Fonts {
     faces: HashMap<u16, FontRef<'static>>,
-    fallbacks: Vec<FontVec>,
+    fallbacks: Vec<Fallback>,
     cache: HashMap<GlyphKey, Cached>,
+    layouts: HashMap<(String, u16, u16), Rc<Layout>>,
+}
+
+/// True for text that cannot be laid out one character after another,
+/// left to right: it has a character of a right-to-left or an Indic
+/// script, or one that directs the order of the text.
+pub fn needs_shaping(text: &str) -> bool {
+    text.chars().any(|c| {
+        let c = c as u32;
+        c >= 0x590 && matches!(c, 0x590..=0x8ff | 0x900..=0xdff | 0x200e..=0x200f | 0x202a..=0x202e | 0x2066..=0x2069 | 0xfb1d..=0xfdff | 0xfe70..=0xfeff)
+    })
+}
+
+/// A character that belongs with the one before it: a mark, or a joiner.
+fn continues(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}') || matches!(get_general_category(c), GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark | GeneralCategory::EnclosingMark)
+}
+
+/// A bracket as it is drawn in right-to-left text.
+fn mirrored(c: char) -> char {
+    const PAIRS: [(char, char); 5] = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>'), ('\u{ab}', '\u{bb}')];
+    PAIRS.iter().find_map(|&(a, b)| if c == a { Some(b) } else if c == b { Some(a) } else { None }).unwrap_or(c)
 }
 
 impl Default for Fonts {
@@ -94,7 +165,11 @@ fn rasterize<F: Font>(face: &F, id: GlyphId, size: f32) -> Cached {
 
 impl Fonts {
     pub fn new() -> Fonts {
-        Fonts { faces: HashMap::new(), fallbacks: Vec::new(), cache: HashMap::new() }
+        let fallbacks = SHAPED_FONTS
+            .iter()
+            .map(|data| Fallback { font: FontArc::try_from_slice(data).expect("a bundled font parses"), shaper: rustybuzz::Face::from_slice(data, 0) })
+            .collect();
+        Fonts { faces: HashMap::new(), fallbacks, cache: HashMap::new(), layouts: HashMap::new() }
     }
 
     /// Add a font to try for characters the bundled one lacks. Returns
@@ -103,9 +178,10 @@ impl Fonts {
         if self.fallbacks.len() >= 250 {
             return false;
         }
-        match FontVec::try_from_vec_and_index(data, index) {
+        match ab_glyph::FontVec::try_from_vec_and_index(data, index) {
             Ok(font) => {
-                self.fallbacks.push(font);
+                self.fallbacks.push(Fallback { font: FontArc::new(font), shaper: None });
+                self.layouts.clear();
                 true
             }
             Err(_) => false,
@@ -149,8 +225,8 @@ impl Fonts {
         if id.0 != 0 {
             return (0, id);
         }
-        for (i, font) in self.fallbacks.iter().enumerate() {
-            let id = font.glyph_id(ch);
+        for (i, fallback) in self.fallbacks.iter().enumerate() {
+            let id = fallback.font.glyph_id(ch);
             if id.0 != 0 {
                 return (i as u8 + 1, id);
             }
@@ -163,7 +239,7 @@ impl Fonts {
         let prev = prev.filter(|p| p.0 == font).map(|p| p.1);
         match font {
             0 => metrics(self.primary(weight), id, prev, size),
-            n => metrics(&self.fallbacks[n as usize - 1], id, prev, size),
+            n => metrics(&self.fallbacks[n as usize - 1].font, id, prev, size),
         }
     }
 
@@ -179,9 +255,93 @@ impl Fonts {
         if self.cache.len() > CACHE_LIMIT {
             self.cache.clear();
         }
+        if self.layouts.len() > LAYOUT_LIMIT {
+            self.layouts.clear();
+        }
+    }
+
+    /// The glyph's bitmap is in the cache from here on.
+    fn ensure(&mut self, key: GlyphKey, id: GlyphId, size: f32) {
+        if !self.cache.contains_key(&key) {
+            let cached = match key.font {
+                0 => self.primary_glyph(key.weight, id, size),
+                n => rasterize(&self.fallbacks[n as usize - 1].font, id, size),
+            };
+            self.cache.insert(key, cached);
+        }
+    }
+
+    /// A line with shaped or right-to-left text, laid out: kept, since the
+    /// same line is measured and drawn many times.
+    fn layout(&mut self, text: &str, style: TextStyle) -> Rc<Layout> {
+        let (size, size_steps) = snap(style.size);
+        let key = (text.to_owned(), size_steps, style.weight);
+        if let Some(layout) = self.layouts.get(&key) {
+            return layout.clone();
+        }
+        let mut glyphs = Vec::new();
+        let mut pen = 0.0f32;
+        let bidi = BidiInfo::new(text, None);
+        for paragraph in &bidi.paragraphs {
+            let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+            for run in runs {
+                let rtl = levels[run.start].is_rtl();
+                // The run again by font, a mark staying with its letter.
+                let mut parts: Vec<(u8, std::ops::Range<usize>)> = Vec::new();
+                for (at, ch) in text[run.clone()].char_indices() {
+                    let at = run.start + at;
+                    let font = match parts.last() {
+                        Some((font, _)) if continues(ch) => *font,
+                        _ => self.resolve(ch, style.weight).0,
+                    };
+                    match parts.last_mut() {
+                        Some((last, range)) if *last == font => range.end = at + ch.len_utf8(),
+                        _ => parts.push((font, at..at + ch.len_utf8())),
+                    }
+                }
+                if rtl {
+                    parts.reverse();
+                }
+                for (font, range) in parts {
+                    let part = &text[range];
+                    let shaper = font.checked_sub(1).and_then(|n| self.fallbacks[n as usize].shaper.as_ref());
+                    if let Some(face) = shaper {
+                        let mut buffer = rustybuzz::UnicodeBuffer::new();
+                        buffer.push_str(part);
+                        buffer.set_direction(if rtl { rustybuzz::Direction::RightToLeft } else { rustybuzz::Direction::LeftToRight });
+                        buffer.guess_segment_properties();
+                        let scale = size / face.units_per_em() as f32;
+                        let shaped = rustybuzz::shape(face, &[], buffer);
+                        for (info, at) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+                            glyphs.push(Placed { font, id: GlyphId(info.glyph_id as u16), x: pen + at.x_offset as f32 * scale, up: at.y_offset as f32 * scale });
+                            pen += at.x_advance as f32 * scale;
+                        }
+                        continue;
+                    }
+                    // One character after another; from the right, each is
+                    // taken last first, and a bracket faces the other way.
+                    let chars: Vec<char> = if rtl { part.chars().rev().map(mirrored).collect() } else { part.chars().collect() };
+                    let mut prev = None;
+                    for ch in chars {
+                        let (font, id) = self.resolve(ch, style.weight);
+                        let (advance, kern) = self.measure(font, id, prev, size, style.weight);
+                        pen += kern;
+                        glyphs.push(Placed { font, id, x: pen, up: 0.0 });
+                        pen += advance;
+                        prev = Some((font, id));
+                    }
+                }
+            }
+        }
+        let layout = Rc::new(Layout { glyphs, width: pen });
+        self.layouts.insert(key, layout.clone());
+        layout
     }
 
     pub fn width(&mut self, text: &str, style: TextStyle) -> f32 {
+        if needs_shaping(text) {
+            return self.layout(text, style).width;
+        }
         let (size, _) = snap(style.size);
         let mut x = 0.0;
         let mut prev = None;
@@ -196,6 +356,9 @@ impl Fonts {
 
     /// The text, cut short with an ellipsis if it is wider than `max`.
     pub fn fit<'a>(&mut self, text: &'a str, style: TextStyle, max: f32) -> Cow<'a, str> {
+        if needs_shaping(text) {
+            return self.fit_shaped(text, style, max);
+        }
         let (size, _) = snap(style.size);
         // The width up to and including each character.
         let mut ends: Vec<(usize, f32)> = Vec::new();
@@ -218,6 +381,40 @@ impl Fonts {
             return "".into();
         }
         format!("{kept}{ELLIPSIS}").into()
+    }
+
+    /// `fit` for a line that is shaped: cut where a letter ends, never
+    /// between a letter and its marks or inside a conjunct, to the longest
+    /// beginning that fits with the ellipsis.
+    fn fit_shaped<'a>(&mut self, text: &'a str, style: TextStyle, max: f32) -> Cow<'a, str> {
+        if self.width(text, style) <= max {
+            return text.into();
+        }
+        // A sign that joins two consonants (a virama) keeps them together.
+        let joins = |c: char| unicode_general_category::get_general_category(c) == GeneralCategory::NonspacingMark && matches!(c as u32 & 0x7f, 0x4d) && (0x900..=0xdff).contains(&(c as u32));
+        let mut cuts: Vec<usize> = Vec::new();
+        let mut before: Option<char> = None;
+        for (at, ch) in text.char_indices() {
+            if at > 0 && !continues(ch) && !before.is_some_and(joins) {
+                cuts.push(at);
+            }
+            before = Some(ch);
+        }
+        let cut = |end: usize| format!("{}{ELLIPSIS}", text[..end].trim_end());
+        // The widths grow with the length nearly always: halve the search.
+        let (mut low, mut high) = (0usize, cuts.len());
+        while low < high {
+            let mid = (low + high).div_ceil(2);
+            if self.width(&cut(cuts[mid - 1]), style) <= max {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        if low == 0 {
+            return if self.width("\u{2026}", style) > max { "".into() } else { ELLIPSIS.to_string().into() };
+        }
+        cut(cuts[low - 1]).into()
     }
 
     /// The words of `text` that fit on a line `max` wide, and the rest.
@@ -269,6 +466,18 @@ impl Fonts {
     pub fn draw(&mut self, list: &mut DrawList, text: &str, x: f32, baseline: f32, style: TextStyle) -> f32 {
         let (size, size_steps) = snap(style.size);
         let weight = style.weight;
+        if needs_shaping(text) {
+            let layout = self.layout(text, style);
+            for glyph in &layout.glyphs {
+                let key = GlyphKey { font: glyph.font, glyph: glyph.id.0, size_steps, weight };
+                self.ensure(key, glyph.id, size);
+                let cached = &self.cache[&key];
+                if cached.bitmap.is_some() {
+                    list.cmds.push(Cmd::Glyph { x: (x + glyph.x).round() as i32 + cached.left, y: (baseline - glyph.up).round() as i32 + cached.top, key, color: style.color });
+                }
+            }
+            return layout.width;
+        }
         let mut pen = 0.0f32;
         let mut prev = None;
         for ch in text.chars() {
@@ -276,13 +485,7 @@ impl Fonts {
             let (advance, kern) = self.measure(font, id, prev, size, weight);
             pen += kern;
             let key = GlyphKey { font, glyph: id.0, size_steps, weight };
-            if !self.cache.contains_key(&key) {
-                let cached = match font {
-                    0 => self.primary_glyph(weight, id, size),
-                    n => rasterize(&self.fallbacks[n as usize - 1], id, size),
-                };
-                self.cache.insert(key, cached);
-            }
+            self.ensure(key, id, size);
             let cached = &self.cache[&key];
             if cached.bitmap.is_some() {
                 list.cmds.push(Cmd::Glyph {
@@ -329,13 +532,7 @@ impl Fonts {
         let (font, id) = self.resolve(ch, style.weight);
         let (advance, _) = self.measure(font, id, None, size, style.weight);
         let key = GlyphKey { font, glyph: id.0, size_steps, weight: style.weight };
-        if !self.cache.contains_key(&key) {
-            let cached = match font {
-                0 => self.primary_glyph(style.weight, id, size),
-                n => rasterize(&self.fallbacks[n as usize - 1], id, size),
-            };
-            self.cache.insert(key, cached);
-        }
+        self.ensure(key, id, size);
         let cached = &self.cache[&key];
         (cached.left, cached.top, cached.bitmap.as_ref(), advance)
     }
@@ -416,6 +613,102 @@ mod tests {
             assert!(fonts.width(line, style(20.0)) <= 200.0);
         }
         assert_eq!(fonts.wrap("Short", style(20.0), 200.0, 2), vec!["Short"]);
+    }
+
+    /// Where each glyph of a drawn line starts, and which glyph it is.
+    fn drawn(fonts: &mut Fonts, text: &str) -> Vec<(i32, u8, u16)> {
+        let mut list = DrawList::default();
+        fonts.draw(&mut list, text, 0.0, 30.0, style(20.0));
+        list.cmds.iter().filter_map(|c| if let Cmd::Glyph { x, key, .. } = c { Some((*x, key.font, key.glyph)) } else { None }).collect()
+    }
+
+    #[test]
+    fn plain_text_takes_the_short_way() {
+        assert!(!needs_shaping("Caf\u{e9} \u{65e5}\u{672c}\u{8a9e} \u{2014} 12"));
+        for text in ["\u{5e9}\u{5dc}\u{5d5}\u{5dd}", "\u{633}\u{644}\u{627}\u{645}", "\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}", "\u{ba4}\u{bae}\u{bbf}\u{bb4}\u{bcd}", "a\u{200f}b"] {
+            assert!(needs_shaping(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn hebrew_is_drawn_from_the_right() {
+        let mut fonts = Fonts::new();
+        // Shin, lamed, vav, final mem: the first letter is the rightmost.
+        let glyphs = drawn(&mut fonts, "\u{5e9}\u{5dc}\u{5d5}\u{5dd}");
+        assert_eq!(glyphs.len(), 4);
+        assert!(glyphs.windows(2).all(|w| w[0].0 < w[1].0), "in the order they stand on the screen");
+        let alone = |fonts: &mut Fonts, c: &str| drawn(fonts, c)[0].2;
+        assert_eq!(glyphs[3].2, alone(&mut fonts, "\u{5e9}"));
+        assert_eq!(glyphs[0].2, alone(&mut fonts, "\u{5dd}"));
+        assert!(glyphs.iter().all(|g| g.1 == glyphs[0].1 && g.1 != 0), "all from the Hebrew font");
+    }
+
+    #[test]
+    fn arabic_letters_join() {
+        let mut fonts = Fonts::new();
+        // Seen, lam, alef, meem: seen and lam take the forms that join.
+        let word = drawn(&mut fonts, "\u{633}\u{644}\u{627}\u{645}");
+        let seen_alone = drawn(&mut fonts, "\u{633}")[0].2;
+        let lam_alone = drawn(&mut fonts, "\u{644}")[0].2;
+        assert_eq!(word.len(), 4);
+        assert!(word.iter().all(|g| g.2 != seen_alone && g.2 != lam_alone), "seen and lam are in the forms that join");
+        let (word_w, letters_w) = (fonts.width("\u{633}\u{644}\u{627}\u{645}", style(20.0)), ["\u{633}", "\u{644}", "\u{627}", "\u{645}"].iter().map(|c| fonts.width(c, style(20.0))).sum::<f32>());
+        assert!(word_w < letters_w * 0.9, "{word_w} against {letters_w}");
+    }
+
+    #[test]
+    fn devanagari_syllables_are_formed() {
+        let mut fonts = Fonts::new();
+        let ka = drawn(&mut fonts, "\u{915}")[0].2;
+        // Ka with the vowel sign i: the sign is drawn before the letter.
+        let ki = drawn(&mut fonts, "\u{915}\u{93f}");
+        assert_eq!(ki.len(), 2);
+        assert_eq!(ki[1].2, ka);
+        assert!(ki[0].0 < ki[1].0);
+        // Ka, virama, ssa: one conjunct.
+        assert_eq!(drawn(&mut fonts, "\u{915}\u{94d}\u{937}").len(), 1);
+    }
+
+    #[test]
+    fn a_line_in_two_directions_keeps_each_in_its_own() {
+        let mut fonts = Fonts::new();
+        // "Den" then a Hebrew word: the Latin letters stay left, in order,
+        // and the Hebrew word reads from the right after them.
+        let glyphs = drawn(&mut fonts, "Den \u{5e9}\u{5dc}\u{5d5}\u{5dd}");
+        let latin = drawn(&mut fonts, "Den");
+        assert_eq!(&glyphs[..3], &latin[..]);
+        assert_eq!(glyphs.len(), 7);
+        assert_eq!(glyphs[6].2, drawn(&mut fonts, "\u{5e9}")[0].2);
+        // A bracket in right-to-left text faces the other way.
+        let open = drawn(&mut fonts, "(")[0].2;
+        let line = drawn(&mut fonts, "\u{5e9}\u{5dc} (\u{5d5}\u{5dd})");
+        let brackets: Vec<_> = line.iter().filter(|g| g.1 == 0).collect();
+        assert_eq!(brackets.len(), 2);
+        assert_eq!(brackets[0].2, open, "the bracket at the left opens to the right, as it is drawn");
+    }
+
+    #[test]
+    fn shaped_text_is_cut_between_letters_and_fits() {
+        let mut fonts = Fonts::new();
+        let arabic = "\u{645}\u{648}\u{633}\u{64a}\u{642}\u{649} \u{627}\u{644}\u{644}\u{64a}\u{644} \u{627}\u{644}\u{637}\u{648}\u{64a}\u{644} \u{641}\u{64a} \u{627}\u{644}\u{645}\u{62f}\u{64a}\u{646}\u{629}";
+        let cut = fonts.fit(arabic, style(14.0), 90.0);
+        assert!(cut.ends_with(ELLIPSIS) && cut.chars().count() > 4);
+        assert!(fonts.width(&cut, style(14.0)) <= 90.0);
+        assert_eq!(fonts.fit(arabic, style(14.0), 900.0), arabic);
+        // Hindi: never between a consonant and its vowel sign or virama.
+        let hindi = "\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947} \u{926}\u{941}\u{928}\u{93f}\u{92f}\u{93e} \u{915}\u{940} \u{930}\u{93e}\u{924}";
+        for max in [20.0, 35.0, 50.0, 70.0, 95.0] {
+            let cut = fonts.fit(hindi, style(14.0), max);
+            assert!(fonts.width(&cut, style(14.0)) <= max);
+            let kept: Vec<char> = cut.trim_end_matches(ELLIPSIS).chars().collect();
+            if let Some(last) = kept.last() {
+                assert_ne!(*last, '\u{94d}', "cut inside a conjunct at {max}");
+                let next = hindi.chars().nth(kept.len());
+                assert!(!next.is_some_and(continues) || hindi.chars().nth(kept.len() - 1) != Some(*last) || kept.len() == hindi.chars().count(), "cut before a mark at {max}");
+            }
+        }
+        let lines = fonts.wrap(hindi, style(14.0), 70.0, 2);
+        assert_eq!(lines.len(), 2);
     }
 
     #[test]
