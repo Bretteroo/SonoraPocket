@@ -12,7 +12,7 @@ Installing Sonora Pocket will erase your device entirely and will dedicate it to
 
 You don't need an SD card to install or use Sonora Pocket.  Sonora doesn't use external storage, so there's no benefit to having one in the device.  One less thing to buy!
 
-You need a Windows or Linux computer, any USB data cable, and a 2.4 GHz Wi-Fi network (the one your Sonos speakers are on).
+Installation requires a Windows or Linux computer and a USB data cable.
 
 ## 1. Download three things
 
