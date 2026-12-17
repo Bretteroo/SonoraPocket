@@ -65,6 +65,10 @@ pub enum Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
     WifiPassword,
+    /// The name of a network that does not announce itself, then its
+    /// password, which is empty for an open network.
+    WifiName,
+    HiddenPassword,
     QueueName,
     Search,
     /// A room's name, or its line-in's.
@@ -179,6 +183,13 @@ impl EntryScreen {
         if self.text.chars().count() < self.shortest() {
             return false;
         }
+        if self.purpose == Purpose::HiddenPassword {
+            return self.text.is_empty() || self.text.chars().count() >= 8;
+        }
+        // A network's name is at most 32 bytes.
+        if self.purpose == Purpose::WifiName && self.text.len() > 32 {
+            return false;
+        }
         matches!(self.purpose, Purpose::ShareUser | Purpose::SharePass) || !self.text.trim().is_empty()
     }
 
@@ -188,7 +199,7 @@ impl EntryScreen {
     }
 
     fn secret(&self) -> bool {
-        matches!(self.purpose, Purpose::SharePass | Purpose::WifiPassword | Purpose::AccountPass)
+        matches!(self.purpose, Purpose::SharePass | Purpose::WifiPassword | Purpose::HiddenPassword | Purpose::AccountPass)
     }
 
     /// Walk the keys; at the ends, round to the other end. Over a held

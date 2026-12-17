@@ -647,7 +647,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             for request in app.take_wifi_requests() {
                 let _ = commands.send(match request {
                     sonora_ui::wifi::Request::Scan => wifi::Command::Scan,
-                    sonora_ui::wifi::Request::Join { name, password } => wifi::Command::Join { name, password },
+                    sonora_ui::wifi::Request::Join { name, password, hidden } => wifi::Command::Join { name, password, hidden },
                     sonora_ui::wifi::Request::Forget { name } => wifi::Command::Forget(name),
                 });
             }

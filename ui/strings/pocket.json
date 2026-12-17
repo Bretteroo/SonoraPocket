@@ -46,7 +46,10 @@
     "pocket.output": "Output",
     "pocket.headphoneJack": "Headphone Jack",
     "pocket.speaker": "Speaker",
-    "pocket.speakerDetail": "When nothing is plugged in"
+    "pocket.speakerDetail": "When nothing is plugged in",
+    "pocket.hiddenNetwork": "Other Network...",
+    "pocket.networkName": "Network Name",
+    "pocket.passwordIfAny": "Password, if it has one"
   },
   "cs-CZ": {
     "pocket.thisDevice": "Toto zařízení",
@@ -95,7 +98,10 @@
     "pocket.output": "Výstup",
     "pocket.headphoneJack": "Konektor sluchátek",
     "pocket.speaker": "Reproduktor",
-    "pocket.speakerDetail": "Když není nic připojeno"
+    "pocket.speakerDetail": "Když není nic připojeno",
+    "pocket.hiddenNetwork": "Jiná síť...",
+    "pocket.networkName": "Název sítě",
+    "pocket.passwordIfAny": "Heslo, pokud nějaké má"
   },
   "da-DK": {
     "pocket.thisDevice": "Denne enhed",
@@ -144,7 +150,10 @@
     "pocket.output": "Udgang",
     "pocket.headphoneJack": "Hovedtelefonstik",
     "pocket.speaker": "Højttaler",
-    "pocket.speakerDetail": "Når intet er sat i"
+    "pocket.speakerDetail": "Når intet er sat i",
+    "pocket.hiddenNetwork": "Andet netværk...",
+    "pocket.networkName": "Netværksnavn",
+    "pocket.passwordIfAny": "Adgangskode, hvis det har en"
   },
   "de-DE": {
     "pocket.thisDevice": "Dieses Gerät",
@@ -193,7 +202,10 @@
     "pocket.output": "Ausgabe",
     "pocket.headphoneJack": "Kopfhörerbuchse",
     "pocket.speaker": "Lautsprecher",
-    "pocket.speakerDetail": "Wenn nichts eingesteckt ist"
+    "pocket.speakerDetail": "Wenn nichts eingesteckt ist",
+    "pocket.hiddenNetwork": "Anderes Netzwerk...",
+    "pocket.networkName": "Netzwerkname",
+    "pocket.passwordIfAny": "Passwort, falls vorhanden"
   },
   "es-ES": {
     "pocket.thisDevice": "Este dispositivo",
@@ -242,7 +254,10 @@
     "pocket.output": "Salida",
     "pocket.headphoneJack": "Toma de auriculares",
     "pocket.speaker": "Altavoz",
-    "pocket.speakerDetail": "Cuando no hay nada conectado"
+    "pocket.speakerDetail": "Cuando no hay nada conectado",
+    "pocket.hiddenNetwork": "Otra red...",
+    "pocket.networkName": "Nombre de la red",
+    "pocket.passwordIfAny": "Contraseña, si tiene"
   },
   "fi-FI": {
     "pocket.thisDevice": "Tämä laite",
@@ -291,7 +306,10 @@
     "pocket.output": "Ulostulo",
     "pocket.headphoneJack": "Kuulokeliitäntä",
     "pocket.speaker": "Kaiutin",
-    "pocket.speakerDetail": "Kun mitään ei ole kytketty"
+    "pocket.speakerDetail": "Kun mitään ei ole kytketty",
+    "pocket.hiddenNetwork": "Muu verkko...",
+    "pocket.networkName": "Verkon nimi",
+    "pocket.passwordIfAny": "Salasana, jos verkolla on sellainen"
   },
   "fr-FR": {
     "pocket.thisDevice": "Cet appareil",
@@ -340,7 +358,10 @@
     "pocket.output": "Sortie",
     "pocket.headphoneJack": "Prise casque",
     "pocket.speaker": "Haut-parleur",
-    "pocket.speakerDetail": "Quand rien n'est branché"
+    "pocket.speakerDetail": "Quand rien n'est branché",
+    "pocket.hiddenNetwork": "Autre réseau...",
+    "pocket.networkName": "Nom du réseau",
+    "pocket.passwordIfAny": "Mot de passe, s'il y en a un"
   },
   "hu-HU": {
     "pocket.thisDevice": "Ez az eszköz",
@@ -389,7 +410,10 @@
     "pocket.output": "Kimenet",
     "pocket.headphoneJack": "Fejhallgató-csatlakozó",
     "pocket.speaker": "Hangszóró",
-    "pocket.speakerDetail": "Ha semmi sincs csatlakoztatva"
+    "pocket.speakerDetail": "Ha semmi sincs csatlakoztatva",
+    "pocket.hiddenNetwork": "Másik hálózat...",
+    "pocket.networkName": "Hálózat neve",
+    "pocket.passwordIfAny": "Jelszó, ha van"
   },
   "it-IT": {
     "pocket.thisDevice": "Questo dispositivo",
@@ -438,7 +462,10 @@
     "pocket.output": "Uscita",
     "pocket.headphoneJack": "Presa cuffie",
     "pocket.speaker": "Altoparlante",
-    "pocket.speakerDetail": "Quando non è collegato nulla"
+    "pocket.speakerDetail": "Quando non è collegato nulla",
+    "pocket.hiddenNetwork": "Altra rete...",
+    "pocket.networkName": "Nome della rete",
+    "pocket.passwordIfAny": "Password, se ne ha una"
   },
   "ja-JP": {
     "pocket.thisDevice": "このデバイス",
@@ -487,7 +514,10 @@
     "pocket.output": "出力",
     "pocket.headphoneJack": "ヘッドホン端子",
     "pocket.speaker": "スピーカー",
-    "pocket.speakerDetail": "何も接続されていないとき"
+    "pocket.speakerDetail": "何も接続されていないとき",
+    "pocket.hiddenNetwork": "その他のネットワーク...",
+    "pocket.networkName": "ネットワーク名",
+    "pocket.passwordIfAny": "パスワード（ある場合）"
   },
   "ko-KR": {
     "pocket.thisDevice": "이 기기",
@@ -536,7 +566,10 @@
     "pocket.output": "출력",
     "pocket.headphoneJack": "헤드폰 잭",
     "pocket.speaker": "스피커",
-    "pocket.speakerDetail": "아무것도 연결되지 않았을 때"
+    "pocket.speakerDetail": "아무것도 연결되지 않았을 때",
+    "pocket.hiddenNetwork": "다른 네트워크...",
+    "pocket.networkName": "네트워크 이름",
+    "pocket.passwordIfAny": "비밀번호(있는 경우)"
   },
   "nb-NO": {
     "pocket.thisDevice": "Denne enheten",
@@ -585,7 +618,10 @@
     "pocket.output": "Utgang",
     "pocket.headphoneJack": "Hodetelefonkontakt",
     "pocket.speaker": "Høyttaler",
-    "pocket.speakerDetail": "Når ingenting er koblet til"
+    "pocket.speakerDetail": "Når ingenting er koblet til",
+    "pocket.hiddenNetwork": "Annet nettverk...",
+    "pocket.networkName": "Nettverksnavn",
+    "pocket.passwordIfAny": "Passord, hvis det har et"
   },
   "nl-NL": {
     "pocket.thisDevice": "Dit apparaat",
@@ -634,7 +670,10 @@
     "pocket.output": "Uitvoer",
     "pocket.headphoneJack": "Koptelefoonaansluiting",
     "pocket.speaker": "Luidspreker",
-    "pocket.speakerDetail": "Als er niets is aangesloten"
+    "pocket.speakerDetail": "Als er niets is aangesloten",
+    "pocket.hiddenNetwork": "Ander netwerk...",
+    "pocket.networkName": "Netwerknaam",
+    "pocket.passwordIfAny": "Wachtwoord, als het er een heeft"
   },
   "pl-PL": {
     "pocket.thisDevice": "To urządzenie",
@@ -683,7 +722,10 @@
     "pocket.output": "Wyjście",
     "pocket.headphoneJack": "Gniazdo słuchawkowe",
     "pocket.speaker": "Głośnik",
-    "pocket.speakerDetail": "Gdy nic nie jest podłączone"
+    "pocket.speakerDetail": "Gdy nic nie jest podłączone",
+    "pocket.hiddenNetwork": "Inna sieć...",
+    "pocket.networkName": "Nazwa sieci",
+    "pocket.passwordIfAny": "Hasło, jeśli sieć je ma"
   },
   "pt-BR": {
     "pocket.thisDevice": "Este dispositivo",
@@ -732,7 +774,10 @@
     "pocket.output": "Saída",
     "pocket.headphoneJack": "Entrada de fone",
     "pocket.speaker": "Alto-falante",
-    "pocket.speakerDetail": "Quando nada está conectado"
+    "pocket.speakerDetail": "Quando nada está conectado",
+    "pocket.hiddenNetwork": "Outra rede...",
+    "pocket.networkName": "Nome da rede",
+    "pocket.passwordIfAny": "Senha, se houver"
   },
   "pt-PT": {
     "pocket.thisDevice": "Este dispositivo",
@@ -781,7 +826,10 @@
     "pocket.output": "Saída",
     "pocket.headphoneJack": "Entrada de auscultadores",
     "pocket.speaker": "Altifalante",
-    "pocket.speakerDetail": "Quando nada está ligado"
+    "pocket.speakerDetail": "Quando nada está ligado",
+    "pocket.hiddenNetwork": "Outra rede...",
+    "pocket.networkName": "Nome da rede",
+    "pocket.passwordIfAny": "Palavra-passe, se tiver"
   },
   "sv-SE": {
     "pocket.thisDevice": "Den här enheten",
@@ -830,7 +878,10 @@
     "pocket.output": "Utgång",
     "pocket.headphoneJack": "Hörlursuttag",
     "pocket.speaker": "Högtalare",
-    "pocket.speakerDetail": "När inget är anslutet"
+    "pocket.speakerDetail": "När inget är anslutet",
+    "pocket.hiddenNetwork": "Annat nätverk...",
+    "pocket.networkName": "Nätverksnamn",
+    "pocket.passwordIfAny": "Lösenord, om det har ett"
   },
   "uk-UA": {
     "pocket.thisDevice": "Цей пристрій",
@@ -879,7 +930,10 @@
     "pocket.output": "Вихід",
     "pocket.headphoneJack": "Роз'єм для навушників",
     "pocket.speaker": "Динамік",
-    "pocket.speakerDetail": "Коли нічого не підключено"
+    "pocket.speakerDetail": "Коли нічого не підключено",
+    "pocket.hiddenNetwork": "Інша мережа...",
+    "pocket.networkName": "Назва мережі",
+    "pocket.passwordIfAny": "Пароль, якщо він є"
   },
   "zh-CN": {
     "pocket.thisDevice": "本设备",
@@ -928,7 +982,10 @@
     "pocket.output": "输出",
     "pocket.headphoneJack": "耳机插孔",
     "pocket.speaker": "扬声器",
-    "pocket.speakerDetail": "未插入任何设备时"
+    "pocket.speakerDetail": "未插入任何设备时",
+    "pocket.hiddenNetwork": "其他网络...",
+    "pocket.networkName": "网络名称",
+    "pocket.passwordIfAny": "密码（如有）"
   },
   "zh-TW": {
     "pocket.thisDevice": "此裝置",
@@ -977,6 +1034,9 @@
     "pocket.output": "輸出",
     "pocket.headphoneJack": "耳機插孔",
     "pocket.speaker": "揚聲器",
-    "pocket.speakerDetail": "未插入任何裝置時"
+    "pocket.speakerDetail": "未插入任何裝置時",
+    "pocket.hiddenNetwork": "其他網路...",
+    "pocket.networkName": "網路名稱",
+    "pocket.passwordIfAny": "密碼（如有）"
   }
 }

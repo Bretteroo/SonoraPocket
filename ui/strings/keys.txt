@@ -712,3 +712,6 @@ OutputWords = pocket.output
 HeadphoneJack = pocket.headphoneJack
 SpeakerWords = pocket.speaker
 SpeakerDetail = pocket.speakerDetail
+HiddenNetwork = pocket.hiddenNetwork
+NetworkName = pocket.networkName
+PasswordIfAny = pocket.passwordIfAny

@@ -2206,7 +2206,11 @@ impl App {
     /// A network asked for while the speakers are still being looked
     /// for: back to that screen, which says how the joining goes.
     fn join(&mut self, name: String, password: Option<String>) {
-        self.wifi_requests.push(wifi::Request::Join { name, password });
+        self.join_as(name, password, false)
+    }
+
+    fn join_as(&mut self, name: String, password: Option<String>, hidden: bool) {
+        self.wifi_requests.push(wifi::Request::Join { name, password, hidden });
         if self.connecting() {
             self.stack.truncate(1);
             self.wifi_shown = None;
@@ -3245,6 +3249,10 @@ impl App {
                     }
                     entry
                 })
+                // A network that does not announce its name is typed in.
+                // The row waits for the first look to end, so that it is
+                // not alone under "Loading".
+                .chain((!self.wifi.networks.is_empty() || !self.wifi.scanning).then(|| Entry::new(t(Key::HiddenNetwork), Action::OtherNetwork)))
                 .collect(),
             Kind::Updates => {
                 let mut rows = vec![Entry::new(t(Key::Version), Action::None).value(env!("CARGO_PKG_VERSION"))];
@@ -6902,6 +6910,21 @@ impl App {
                         }
                         return;
                     }
+                    if entry.purpose == Purpose::WifiName {
+                        let name = entry.text.trim().to_owned();
+                        let mut password = EntryScreen::new(name, self.t(Key::PasswordIfAny).to_owned(), self.t(Key::Done), self.t(Key::Space), 63);
+                        password.purpose = Purpose::HiddenPassword;
+                        // Back from the password is the name again.
+                        self.stack.push(Screen::Entry(entry));
+                        self.stack.push(Screen::Entry(password));
+                        return;
+                    }
+                    if entry.purpose == Purpose::HiddenPassword {
+                        while matches!(self.top(), Screen::Entry(_)) {
+                            self.pop();
+                        }
+                        return self.join_as(entry.title, Some(entry.text), true);
+                    }
                     // A WPA password is 8 to 63 characters.
                     if entry.text.chars().count() >= 8 {
                         self.join(entry.title, Some(entry.text));
@@ -7685,6 +7708,11 @@ impl App {
             Action::JoinNetwork(name) => {
                 self.pop();
                 self.join(name, None);
+            }
+            Action::OtherNetwork => {
+                let mut entry = EntryScreen::new(self.t(Key::HiddenNetwork).trim_end_matches('.').to_owned(), self.t(Key::NetworkName).to_owned(), self.t(Key::Ok), self.t(Key::Space), 32);
+                entry.purpose = Purpose::WifiName;
+                self.stack.push(Screen::Entry(entry));
             }
             Action::NetworkPassword(name) => {
                 let entry = EntryScreen::new(name, self.t(Key::Password).to_owned(), self.t(Key::Done), self.t(Key::Space), 63);

@@ -670,6 +670,55 @@ mod wifi {
     }
 
     #[test]
+    fn a_network_that_does_not_announce_itself_is_typed_in_by_name() {
+        let mut app = App::new(Settings::default(), crate::device::TEST);
+        app.skip_boot();
+        app.set_wifi(Wifi { needed: true, scanning: true, ..Default::default() });
+        keys(&mut app, &[Input::Select]);
+        assert_eq!(list(&app).kind, Kind::Wifi);
+        assert!(titles(&app).is_empty(), "nothing but Loading while the first look runs");
+        // None heard: the row is there alone.
+        app.set_wifi(Wifi { needed: true, ..Default::default() });
+        assert_eq!(titles(&app), ["Other Network..."]);
+        assert_eq!(list(&app).message, "");
+        app.take_wifi_requests();
+        keys(&mut app, &[Input::Select]);
+        let Screen::Entry(entry) = app.top() else { panic!("the name is typed") };
+        assert_eq!((entry.title.as_str(), entry.label.as_str()), ("Other Network", "Network Name"));
+        // An empty name is not taken.
+        keys(&mut app, &[Input::PlayPause]);
+        assert!(matches!(app.top(), Screen::Entry(e) if e.purpose == Purpose::WifiName));
+        // "qq", then Done (Play/Pause): its password, which may be empty.
+        keys(&mut app, &[Input::Select, Input::Select, Input::PlayPause]);
+        let Screen::Entry(entry) = app.top() else { panic!("the password is typed") };
+        assert_eq!((entry.purpose, entry.title.as_str(), entry.label.as_str()), (Purpose::HiddenPassword, "qq", "Password, if it has one"));
+        // One to seven characters are no password.
+        keys(&mut app, &[Input::Select, Input::PlayPause]);
+        assert!(matches!(app.top(), Screen::Entry(e) if e.purpose == Purpose::HiddenPassword));
+        assert!(app.take_wifi_requests().is_empty());
+        keys(&mut app, &[Input::Select; 7]);
+        keys(&mut app, &[Input::PlayPause]);
+        assert_eq!(app.take_wifi_requests(), [Request::Join { name: "qq".into(), password: Some("qqqqqqqq".into()), hidden: true }]);
+        assert!(app.connecting_shown(), "back to the screen that says how joining goes");
+    }
+
+    #[test]
+    fn an_open_network_that_does_not_announce_itself_takes_an_empty_password() {
+        let mut app = super::app();
+        open_networks(&mut app);
+        app.set_wifi(Wifi { connected: Some("Harbor House".into()), networks: networks(), ..Default::default() });
+        app.take_wifi_requests();
+        focus(&mut app, "Other Network...");
+        keys(&mut app, &[Input::Select, Input::Select, Input::PlayPause, Input::PlayPause]);
+        assert_eq!(app.take_wifi_requests(), [Request::Join { name: "q".into(), password: Some(String::new()), hidden: true }]);
+        assert_eq!(list(&app).kind, Kind::Wifi, "back on the networks");
+        // Back from the password is the name again.
+        focus(&mut app, "Other Network...");
+        keys(&mut app, &[Input::Select, Input::Select, Input::PlayPause, Input::Home]);
+        assert!(matches!(app.top(), Screen::Entry(e) if e.purpose == Purpose::WifiName && e.text == "q"));
+    }
+
+    #[test]
     fn before_any_speakers_the_networks_wait_for_ok_and_a_choice_goes_back_to_connecting() {
         let mut app = App::new(Settings::default(), crate::device::TEST);
         app.skip_boot();
@@ -695,13 +744,13 @@ mod wifi {
         assert_eq!(list(&app).message, "Loading\u{2026}");
         assert!(app.wants_networks());
         app.set_wifi(Wifi { needed: true, networks: networks(), ..Default::default() });
-        assert_eq!(titles(&app), ["Harbor House", "Cafe Open", "Old Place", "Office"]);
+        assert_eq!(titles(&app), ["Harbor House", "Cafe Open", "Old Place", "Office", "Other Network..."]);
         assert_eq!(list(&app).entries[0].value, "\u{2022}\u{2022}\u{2022}\u{2022}");
         assert!(list(&app).entries[3].dim);
         // A network chosen: back to the screen that says it is connecting.
         focus(&mut app, "Cafe Open");
         keys(&mut app, &[Input::Select]);
-        assert_eq!(app.take_wifi_requests(), [Request::Join { name: "Cafe Open".into(), password: Some(String::new()) }]);
+        assert_eq!(app.take_wifi_requests(), [Request::Join { name: "Cafe Open".into(), password: Some(String::new()), hidden: false }]);
         assert!(app.connecting_shown());
         app.set_wifi(Wifi { connected: Some("Cafe Open".into()), networks: networks(), ..Default::default() });
         assert_eq!(app.connecting_words(), ("Searching for your Sonos devices...", None));
@@ -739,7 +788,7 @@ mod wifi {
             keys(&mut app, &[Input::WheelClockwise]);
         }
         keys(&mut app, &[Input::Select]);
-        assert_eq!(app.take_wifi_requests(), [Request::Join { name: "Harbor House".into(), password: Some("qqwwwwww".into()) }]);
+        assert_eq!(app.take_wifi_requests(), [Request::Join { name: "Harbor House".into(), password: Some("qqwwwwww".into()), hidden: false }]);
         assert_eq!(list(&app).kind, Kind::Wifi);
 
         app.set_wifi(Wifi { needed: true, networks: networks(), joining: Some("Harbor House".into()), ..Default::default() });
@@ -760,7 +809,7 @@ mod wifi {
         keys(&mut app, &[Input::Select]);
         assert_eq!(
             app.take_wifi_requests(),
-            [Request::Join { name: "Cafe Open".into(), password: Some(String::new()) }, Request::Join { name: "Old Place".into(), password: None }]
+            [Request::Join { name: "Cafe Open".into(), password: Some(String::new()), hidden: false }, Request::Join { name: "Old Place".into(), password: None, hidden: false }]
         );
         app.set_wifi(Wifi { needed: true, networks: networks(), failed: Some("Old Place".into()), ..Default::default() });
         assert_eq!(list(&app).entries[2].detail, "Not connected");

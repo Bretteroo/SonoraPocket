@@ -498,6 +498,8 @@ pub enum Action {
     Network(usize),
     /// Join the saved network of this name.
     JoinNetwork(String),
+    /// Type the name of a network that is not in the list.
+    OtherNetwork,
     /// Type a new password for the network of this name.
     NetworkPassword(String),
     /// Forget the saved network of this name.

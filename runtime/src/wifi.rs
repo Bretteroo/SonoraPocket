@@ -37,12 +37,15 @@ const SCAN_EVERY: Duration = Duration::from_secs(10);
 /// A wake from sleep needs a few seconds to rejoin.
 const NEEDED_AFTER: Duration = Duration::from_secs(20);
 const JOIN_LIMIT: Duration = Duration::from_secs(30);
+/// How long a page just opened waits for a first network to be heard.
+const FIRST_LOOK: Duration = Duration::from_secs(12);
 
 pub enum Command {
     /// Look for networks, and keep looking while `watch` stays true.
     Scan,
     Watch(bool),
-    Join { name: String, password: Option<String> },
+    /// `hidden`: the network does not announce its name.
+    Join { name: String, password: Option<String>, hidden: bool },
     /// Forget a saved network and its password.
     Forget(String),
     /// The screen is dark: stop looking until told otherwise.
@@ -126,6 +129,8 @@ struct Worker {
     last_scan: Option<Instant>,
     /// When the networks were last asked for, until they came.
     asked: Option<Instant>,
+    /// When their page was last opened.
+    opened: Option<Instant>,
 }
 
 impl Worker {
@@ -169,7 +174,9 @@ impl Worker {
         if let Some(results) = ask("SCAN_RESULTS") {
             state.networks = with_connected(parse_scan(&results, &names), state.connected.as_deref(), state.signal, &status);
         }
-        state.scanning = self.watching && state.networks.is_empty();
+        // With none heard a while after the page opened, there may be none
+        // that announce themselves: the page stops saying it is loading.
+        state.scanning = self.watching && state.networks.is_empty() && self.opened.is_none_or(|at| at.elapsed() < FIRST_LOOK);
         if let Some(asked) = self.asked.take() {
             if state.networks.len() > 1 {
                 eprintln!("wifi: {} networks {} ms after the page opened", state.networks.len(), asked.elapsed().as_millis());
@@ -180,13 +187,13 @@ impl Worker {
         self.publish(state);
     }
 
-    fn join(&mut self, name: String, password: Option<String>) {
+    fn join(&mut self, name: String, password: Option<String>, hidden: bool) {
         let mut state = self.state.clone();
         state.joining = Some(name.clone());
         state.failed = None;
         self.publish(state);
 
-        let joined = self.try_join(&name, password.as_deref());
+        let joined = self.try_join(&name, password.as_deref(), hidden);
         let mut state = self.state.clone();
         state.joining = None;
         if joined {
@@ -216,7 +223,7 @@ impl Worker {
         self.publish(state);
     }
 
-    fn try_join(&mut self, name: &str, password: Option<&str>) -> bool {
+    fn try_join(&mut self, name: &str, password: Option<&str>, hidden: bool) -> bool {
         if name.is_empty() || name.len() > 32 {
             return false;
         }
@@ -238,6 +245,11 @@ impl Worker {
                 } else {
                     control.ask(&format!("SET_NETWORK {id} psk \"{password}\"")).is_some() && control.ask(&format!("SET_NETWORK {id} key_mgmt WPA-PSK")).is_some()
                 };
+                // A network that does not announce its name answers only
+                // when asked for by it, now and each time it is looked for.
+                if hidden {
+                    ok &= control.ask(&format!("SET_NETWORK {id} scan_ssid 1")).is_some();
+                }
                 if !ok {
                     let _ = control.ask(&format!("REMOVE_NETWORK {id}"));
                     return false;
@@ -301,7 +313,7 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
     let (commands, inbox) = channel();
     let (out, states) = channel();
     thread::spawn(move || {
-        let mut worker = Worker { state: Wifi::default(), out, wake: Box::new(wake), watching: false, resting: false, offline_since: Instant::now(), last_scan: None, asked: None };
+        let mut worker = Worker { state: Wifi::default(), out, wake: Box::new(wake), watching: false, resting: false, offline_since: Instant::now(), last_scan: None, asked: None, opened: None };
         loop {
             worker.look();
             let command = if worker.resting {
@@ -321,9 +333,10 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
                     worker.watching = true;
                     worker.last_scan = None;
                     worker.asked = Some(Instant::now());
+                    worker.opened = Some(Instant::now());
                 }
                 Ok(Command::Watch(watch)) => worker.watching = watch,
-                Ok(Command::Join { name, password }) => worker.join(name, password),
+                Ok(Command::Join { name, password, hidden }) => worker.join(name, password, hidden),
                 Ok(Command::Forget(name)) => worker.forget(&name),
                 Ok(Command::Rest(rest)) => worker.resting = rest,
                 Ok(Command::Woke) => worker.offline_since = Instant::now(),

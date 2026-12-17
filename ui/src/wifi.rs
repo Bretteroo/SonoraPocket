@@ -75,8 +75,9 @@ impl Link {
 pub enum Request {
     /// Look for networks now, and keep looking while this is wanted.
     Scan,
-    /// Join a network: with this password, or with the saved one.
-    Join { name: String, password: Option<String> },
+    /// Join a network: with this password, or with the saved one. A
+    /// `hidden` network does not announce its name and is asked for by it.
+    Join { name: String, password: Option<String>, hidden: bool },
     /// Forget a saved network and its password.
     Forget { name: String },
 }
