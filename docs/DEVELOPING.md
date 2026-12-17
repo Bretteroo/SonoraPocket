@@ -1,12 +1,12 @@
 # Bringing Sonora Pocket to another player
 
-This page is for someone who has a pocket music player that Sonora Pocket doesn't run on yet and wants to change that. It covers what a player needs, how to get Sonora Pocket running on yours, and how to send that work back so that it ships with the project. The Innioasis Y2 is the one player supported so far, and its folder, `devices/y2/`, is the worked example throughout.
+This page is for someone who has a pocket music player that Sonora Pocket doesn't run on yet and wants to change that. It covers what a player needs, how to get Sonora Pocket running on yours, and how to send that work back so that it ships with the project.
 
-Owners of a supported player don't need any of this: their player's `INSTALL.md` is the whole install.
+The Innioasis Y2 was the first player supported by Sonora Pocket, and its folder, `devices/y2/`, is the worked example throughout.
 
 ## What a player needs
 
-- Physical controls that reach every action: a wheel, keys, or both. A player with only a touchscreen is not accepted, since a phone app already does that job.
+- Physical controls that reach every action: a wheel, keys, or both. A player with only a touchscreen will not be accepted to the repo, since a phone app already does that job.
 - A Linux system you can put your own program on, with a screen it can draw on through DRM with OpenGL ES 2.0 (Mesa), the controls reported through evdev, ALSA for sound, and Wi-Fi through wpa_supplicant.
 - About 60 MB of memory to spare and a CPU that [python-build-standalone](https://github.com/astral-sh/python-build-standalone) publishes a Python for, because Sonora's backend runs on the player too.
 
