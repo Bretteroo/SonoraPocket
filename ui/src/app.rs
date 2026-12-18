@@ -276,7 +276,7 @@ mod doom_page;
 mod home_ring;
 mod local_room;
 mod outputs;
-pub use local_room::{LocalOut, LOCAL_UUID};
+pub use local_room::{LocalMemory, LocalOut, LocalRow, LOCAL_UUID};
 mod scene_edit;
 
 mod style_id {
@@ -353,6 +353,9 @@ pub struct Settings {
     pub local_output: String,
     /// The speaker plays while nothing is plugged into the jack.
     pub local_speaker: bool,
+    /// What the player itself last played, shown again, paused, when the
+    /// app starts.
+    pub local_last: Option<LocalMemory>,
     /// The tick on each button press: "off", "light" or "strong".
     pub haptics: String,
 }
@@ -384,6 +387,7 @@ impl Default for Settings {
             local_crossfade: false,
             local_output: String::new(),
             local_speaker: true,
+            local_last: None,
             haptics: "light".to_owned(),
         }
     }
