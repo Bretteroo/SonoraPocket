@@ -21,6 +21,15 @@ use super::*;
 /// The room's id, which no speaker has.
 pub const LOCAL_UUID: &str = "SONORA_POCKET_PLAYER";
 const LOCAL_GROUP: &str = "SONORA_POCKET_PLAYER:0";
+/// A stream the backend passes on itself, whose titles it notes as they go
+/// by (`/api/stream/title`).
+const PASSED_ON: &str = "/api/stream/audio/";
+/// How long after a stream starts its title is first asked for, and how
+/// often after that, in seconds of playing.
+const TITLE_FIRST: f32 = 3.0;
+const TITLE_EVERY: f32 = 10.0;
+/// This many empty answers in a row and the stream is taken to name nothing.
+const TITLE_MISSES: u8 = 3;
 
 /// What the host is told to do with the player's own output.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +59,8 @@ enum Ask {
     Rate,
     /// The list saved as a playlist.
     Saved,
+    /// What a stream says is on now.
+    Title,
 }
 
 /// A track as the backend describes it.
@@ -119,6 +130,14 @@ pub(crate) struct Local {
     following: bool,
     /// What the host was last told about crossing the end of what plays.
     crossing: bool,
+    /// Seconds of playing until the stream's title is asked for again, or
+    /// none for audio that names nothing (a track, or a stream found silent).
+    title_due: Option<f32>,
+    /// The question out now, so an answer about an earlier stream is dropped.
+    title_token: Option<u64>,
+    title_misses: u8,
+    /// The show on air, which gives up the second line to a title.
+    show: String,
     tokens: HashMap<u64, Ask>,
     out: Vec<LocalOut>,
 }
@@ -413,6 +432,10 @@ impl App {
         match ask {
             Ask::Stream => self.local_take(answer),
             Ask::List => self.local_list(answer),
+            Ask::Title => {
+                let title = result.as_ref().ok().and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok()).and_then(|v| v.get("title").and_then(|t| t.as_str()).map(str::to_owned));
+                self.local_title(token, title.unwrap_or_default());
+            }
             Ask::Rate => {
                 if answer.skip {
                     self.local_next(true);
@@ -477,6 +500,14 @@ impl App {
         }
         local.url = answer.url.clone();
         local.playing = true;
+        // A stream with no length that comes through the backend may name
+        // what is on, as a speaker reads it from the stream itself.
+        let track_length = answer.track.as_ref().map_or(0.0, |t| seconds(&t.duration));
+        let titled = answer.url.starts_with(PASSED_ON) && track_length <= 0.0 && local.queue.is_empty();
+        local.title_due = titled.then_some(TITLE_FIRST);
+        local.title_token = None;
+        local.title_misses = 0;
+        local.show = answer.track.as_ref().map(|t| t.show.clone()).unwrap_or_default();
         let follow = std::mem::take(&mut local.following);
         local.out.push(if follow { LocalOut::Follow(answer.url.clone()) } else { LocalOut::Play(answer.url.clone()) });
         let asked = local.asked.clone();
@@ -494,6 +525,7 @@ impl App {
         }
         t.artist = if track.show.is_empty() { pick(&track.artist, &listed.artist, &asked.artist) } else { track.show.clone() };
         t.album = pick(&track.album, &listed.album, &asked.album);
+        t.stream_content.clear();
         t.album_art_uri = pick(&track.art, &listed.art, &asked.art);
         // The service, and its id for the track, for the rating buttons.
         let uri = if listed.uri.is_empty() { asked.uri.clone() } else { listed.uri.clone() };
@@ -521,6 +553,61 @@ impl App {
         }
         self.local_mark(Some(0.0));
         self.refresh(|_| false);
+    }
+
+    /// Time passing: a stream that may name what is on is asked for its
+    /// title now and then while it plays. True if the screen changed.
+    pub(super) fn local_tick(&mut self, dt: f32) -> bool {
+        let Some(local) = &mut self.local else { return false };
+        if local.url.is_empty() || !local.playing || local.title_token.is_some() {
+            return false;
+        }
+        let Some(left) = local.title_due.as_mut() else { return false };
+        *left -= dt;
+        if *left > 0.0 {
+            return false;
+        }
+        local.title_due = Some(TITLE_EVERY);
+        let url = local.url.clone();
+        // The station's own name, which many streams send first, is passed over.
+        let station = [local.asked.title.clone(), self.zone(LOCAL_UUID).map(|z| z.transport.title.clone()).unwrap_or_default()].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+        let token = self.next_id;
+        self.local_ask(format!("/api/stream/title?url={}&station={}", encode(&url), encode(&station)), Ask::Title);
+        if let Some(local) = &mut self.local {
+            local.title_token = Some(token);
+        }
+        false
+    }
+
+    /// What the stream says is on, or nothing: it takes the second line of
+    /// Now Playing, as a speaker's own reading of the stream does.
+    fn local_title(&mut self, token: u64, title: String) {
+        let Some(local) = &mut self.local else { return };
+        if local.title_token != Some(token) {
+            return;
+        }
+        local.title_token = None;
+        if title.is_empty() {
+            local.title_misses += 1;
+            if local.title_misses >= TITLE_MISSES {
+                local.title_due = None;
+            }
+        } else {
+            local.title_misses = 0;
+        }
+        let show = local.show.clone();
+        let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == LOCAL_UUID) else { return };
+        let t = &mut zone.transport;
+        if t.stream_content == title {
+            return;
+        }
+        t.stream_content = title;
+        // The show on air stands in the same line while nothing is named.
+        if !show.is_empty() {
+            t.artist = if t.stream_content.is_empty() { show } else { String::new() };
+        }
+        self.refresh(|_| false);
+        self.dirty = true;
     }
 
     /// What plays now, as an item of the list or the source asked for, for
@@ -1044,5 +1131,100 @@ mod tests {
         let sent = posted(&mut app);
         assert_eq!(sent[0].0, "/api/stream/rate");
         assert!(sent[0].1.contains(r#""item_id":"tr:42""#));
+    }
+
+    #[test]
+    fn what_this_device_plays_stays_when_a_speaker_is_taken_in_hand_and_the_household_is_read_again() {
+        let mut app = app();
+        app.event(Event::Snapshot(Box::new(crate::sample::state())));
+        app.set_room(LOCAL_UUID.to_owned());
+        app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/live","title":"Harbor FM"}"#);
+        answer(&mut app, r#"{"url":"http://example.invalid/live"}"#);
+        app.local_progress(42.0, 0.0, true);
+        // Another room is taken in hand and played to; the backend sends
+        // its picture of the speakers again, which has no such room as this.
+        let speaker = app.state.zones.iter().find(|z| z.uuid != LOCAL_UUID).unwrap().uuid.clone();
+        app.set_room(speaker);
+        app.zone_post("transport/play", String::new());
+        app.event(Event::Snapshot(Box::new(crate::sample::state())));
+        app.local_progress(43.0, 0.0, true);
+        app.set_room(LOCAL_UUID.to_owned());
+        let zone = app.controlled().unwrap();
+        assert_eq!(zone.uuid, LOCAL_UUID);
+        assert_eq!(app.state.zones.iter().filter(|z| z.uuid == LOCAL_UUID).count(), 1);
+        assert!(zone.transport.is_playing);
+        assert!(model::has_music(&zone.transport), "never \"No music selected\" while it plays");
+        assert_eq!(app.now_lines(&zone.transport)[0], "Harbor FM");
+        assert_eq!(zone.transport.track_uri, "http://example.invalid/live");
+        assert_eq!(zone.transport.source, "radio");
+    }
+
+    /// The path of the title question out now, answered with `title`.
+    fn title(app: &mut App, title: &str) -> String {
+        let (token, path) = app
+            .take_requests()
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Get { token, path } if path.starts_with("/api/stream/title") => Some((token, path)),
+                _ => None,
+            })
+            .expect("the title asked for");
+        assert!(app.local_reply(token, &Ok(serde_json::json!({ "title": title }).to_string())));
+        path
+    }
+
+    #[test]
+    fn a_radio_stream_on_this_device_shows_what_the_stream_says_is_on() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/reggae","title":"Harbor Reggae"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/k7","upstream":"http://example.invalid/reggae"}"#);
+        app.take_requests();
+        // Not at once: the stream opens with its own name.
+        app.tick(1.0);
+        assert!(app.take_requests().is_empty());
+        app.tick(2.5);
+        let path = title(&mut app, "Night Tide - Low Sun");
+        assert_eq!(path, "/api/stream/title?url=%2Fapi%2Fstream%2Faudio%2Fk7&station=Harbor%20Reggae");
+        let lines = app.now_lines(&app.controlled().unwrap().transport);
+        assert_eq!(lines[0], "Harbor Reggae");
+        assert_eq!(lines[1], "Night Tide - Low Sun");
+        // Asked again as it plays, and not while paused.
+        app.tick(9.0);
+        assert!(app.take_requests().is_empty());
+        app.local_command("transport/pause", "");
+        app.tick(5.0);
+        assert!(app.take_requests().is_empty());
+        app.local_command("transport/play", "");
+        app.tick(1.5);
+        title(&mut app, "Night Tide - Shoreline");
+        assert_eq!(app.now_lines(&app.controlled().unwrap().transport)[1], "Night Tide - Shoreline");
+        // An answer about a stream since replaced is dropped, and the new
+        // stream starts with nothing named.
+        app.tick(10.0);
+        let stale = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, .. } => Some(token), _ => None }).unwrap();
+        app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/other","title":"Other FM"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/k8"}"#);
+        assert!(app.local_reply(stale, &Ok(r#"{"title":"Old Song"}"#.to_owned())));
+        assert_eq!(app.now_lines(&app.controlled().unwrap().transport)[1], "");
+        // Three empty answers in a row and the stream is left alone.
+        for _ in 0..3 {
+            app.tick(10.0);
+            title(&mut app, "");
+        }
+        app.tick(30.0);
+        assert!(app.take_requests().is_empty());
+    }
+
+    #[test]
+    fn only_a_stream_the_backend_passes_on_is_asked_for_its_title() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/live","title":"Live"}"#);
+        answer(&mut app, r#"{"url":"http://example.invalid/live"}"#);
+        app.tick(20.0);
+        assert!(app.take_requests().is_empty(), "a stream fetched from its station directly");
+        album(&mut app, 3);
+        app.take_requests();
+        app.tick(20.0);
+        assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Get { path, .. } if path.starts_with("/api/stream/title"))), "a track of a list");
     }
 }

@@ -1776,7 +1776,15 @@ impl App {
     /// Take a new picture of the household.
     fn apply_snapshot(&mut self, state: Box<State>) {
         let first = !self.have_state;
+        // The backend knows nothing of this player's own room: what it
+        // plays is carried over, so a new picture of the speakers leaves
+        // its track and its place as they were.
+        let own = self.local.as_ref().and_then(|_| self.state.zones.iter().position(|z| z.uuid == LOCAL_UUID)).map(|i| self.state.zones.swap_remove(i));
         self.state = *state;
+        if let Some(own) = own {
+            self.state.zones.retain(|z| z.uuid != LOCAL_UUID);
+            self.state.zones.push(own);
+        }
         self.place_local();
         self.have_state = true;
         self.settle_room();
@@ -7972,6 +7980,7 @@ impl App {
             }
         }
         self.want_next_song();
+        dirty |= self.local_tick(real_dt);
         // The letters go to the one rested on; the rows brighten again.
         if let Some((letter, age, rest)) = self.spin.as_mut() {
             *age += real_dt;
