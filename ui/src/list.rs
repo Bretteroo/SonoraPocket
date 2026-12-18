@@ -117,6 +117,9 @@ pub enum Kind {
     DoomLeave,
     /// The player itself cannot do what was asked: why.
     LocalRefused(String),
+    /// The player's FM tuner: its stations, or the words asking for the
+    /// headphones that are its antenna.
+    FmRadio,
     /// How long the screen stays lit, a choice.
     DisplaySleepChoices,
     /// How long Now Playing waits before it dims.
@@ -522,8 +525,10 @@ pub enum Action {
     OutputJack,
     /// The player's sound to this Bluetooth device.
     OutputBluetooth(String),
-    /// The speaker on or off for while nothing is plugged in.
-    OutputSpeaker,
+    /// Search the band for FM stations.
+    FmScan,
+    /// Play this frequency, in kHz, on the player itself.
+    FmPlay(u32),
     /// On the volume page: take hold of a room's bar (or the group's,
     /// `true`), or let it go.
     HoldVolume(String, bool),

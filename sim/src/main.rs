@@ -17,6 +17,13 @@
 //!   --read-only       with --backend: look, but send no commands
 //!   --no-wifi         start with no Wi-Fi connection and made-up networks;
 //!                     the made-up household is found once one is joined
+//!   --headphones in|out  wired headphones are in the jack, or not (unsaid:
+//!                     a player that cannot tell)
+//!   --bluetooth none  Bluetooth is on with nothing connected (unsaid:
+//!                     made-up headphones are connected)
+//!   --fm              the player has an FM tuner, and "This device" to
+//!                     play it in: a search finds made-up stations at once
+//!   --fm-slow         the same, with a search that stays part way
 //!   --settings FILE   keep settings in this file
 //!   --style ID        start in this style (basic-black, city-lights, ...)
 //!   --locale TAG      start in this language
@@ -83,6 +90,8 @@ struct Host {
     /// The made-up Wi-Fi, when the simulator starts without a connection.
     wifi: Option<Wifi>,
     bluetooth: Option<sonora_ui::bluetooth::Bluetooth>,
+    /// The made-up tuner's search never ends.
+    fm_slow: bool,
     /// Answers of the made-up household put in its place for a film: the
     /// start of a path, and the body to answer with.
     staged: Vec<(String, String)>,
@@ -183,6 +192,21 @@ impl Host {
             self.app.set_bluetooth(bt);
             any = true;
         }
+        // The made-up tuner: a search finds the same stations each time,
+        // some of them twice over, and nothing is heard.
+        for request in self.app.take_fm_requests() {
+            if request == sonora_ui::fm::Request::Scan {
+                if self.fm_slow {
+                    self.app.fm_scan_progress(40);
+                } else {
+                    self.app.fm_scanned(Ok(vec![(88_100, -72), (90_700, -63), (93_100, -58), (93_200, -84), (95_500, -56), (98_700, -63), (101_100, -57), (104_300, -62), (107_500, -71)]));
+                }
+                any = true;
+            }
+        }
+        for out in self.app.take_local_out() {
+            eprintln!("this device: {out:?}");
+        }
         for action in self.app.take_host_actions() {
             eprintln!("host action: {action:?}");
             if action == sonora_ui::list::HostAction::CheckUpdate {
@@ -238,7 +262,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(id) => sonora_ui::device::by_id(id).ok_or_else(|| format!("no player {id}; known: {}", sonora_ui::device::ALL.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")))?,
         None => sonora_ui::device::ALL[0],
     };
-    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None, bluetooth: None, staged: Vec::new() };
+    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None, bluetooth: None, fm_slow: flag("--fm-slow"), staged: Vec::new() };
     if let Some(file) = value("--stage") {
         let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(file)?)?;
         // The longest start first, so the closest match answers.
@@ -261,13 +285,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let networks = vec![sonora_ui::wifi::Network { name: "Harbor House".into(), bars: 3, security: sonora_ui::wifi::Security::Password, saved: true }];
         host.app.set_wifi(Wifi { connected: Some("Harbor House".into()), signal: 3, link: Some(link), networks, ..Default::default() });
     }
-    // Paired headphones, connected.
+    // Paired headphones, connected unless told otherwise.
+    let connected = value("--bluetooth").map(String::as_str) != Some("none");
     let bt = sonora_ui::bluetooth::Bluetooth {
         ready: true,
         powered: true,
-        devices: vec![sonora_ui::bluetooth::Device { address: "00:11:22:33:44:55".into(), name: "Field Cans".into(), paired: true, connected: true, audio: true, busy: false }],
+        devices: vec![sonora_ui::bluetooth::Device { address: "00:11:22:33:44:55".into(), name: "Field Cans".into(), paired: true, connected, audio: true, busy: false }],
         ..Default::default()
     };
+    match value("--headphones").map(String::as_str) {
+        Some("in") => host.app.set_headphones(Some(true)),
+        Some("out") => host.app.set_headphones(Some(false)),
+        Some(other) => return Err(format!("--headphones takes in or out, not {other}").into()),
+        None => {}
+    }
+    if flag("--fm") || flag("--fm-slow") {
+        host.app.set_local_player();
+        host.app.set_tuner();
+    }
     host.app.set_bluetooth(bt.clone());
     host.bluetooth = Some(bt);
     host.app.set_battery(Some(0.8));

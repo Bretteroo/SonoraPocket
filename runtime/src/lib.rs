@@ -40,6 +40,10 @@
 //!                     unless --send is given too.
 //!                     A step `=Title` turns to the row of that title, and
 //!                     stops the run if there is none.
+//!   --tuner [KHZ]     try the player's FM tuner without the interface, and
+//!                     exit: with no frequency, search the band and list
+//!                     what is found; with one, play it quietly for
+//!                     --seconds (default 5)
 //!   --room NAME       take the room of this name in hand before the first
 //!                     scripted key; a command that names another room is
 //!                     not sent. A scripted --send needs it.
@@ -51,10 +55,12 @@ pub mod audio;
 pub mod backend;
 pub mod bluetooth;
 pub mod doom;
+pub mod fm;
 pub mod foreground;
 pub mod local;
 pub mod gfx;
 pub mod haptics;
+pub mod jack;
 pub mod keys;
 pub mod linux;
 pub mod mixer;
@@ -256,6 +262,11 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(done) = device.command(&args) {
         return done;
     }
+    if let Some(at) = args.iter().position(|a| a == "--tuner") {
+        let khz = args.get(at + 1).and_then(|v| v.parse().ok());
+        let seconds = value("--seconds").and_then(|v| v.parse().ok()).unwrap_or(5.0);
+        return fm::check(&device, khz, seconds);
+    }
     let profile = device.profile();
     let panel = device.panel();
     let other_app = device.other_app();
@@ -374,10 +385,16 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         Some(Client::start(&url, wake))
     };
     // The player as a room, where there is a backend to resolve sources.
-    let mut player = client.as_ref().map(|_| local::Player::new(&backend_url));
+    // Its FM tuner, if it has one, plays there too.
+    let radio = device.tuner().map(fm::Radio::new);
+    let mut player = client.as_ref().map(|_| local::Player::new(&backend_url, radio.clone()));
     if player.is_some() {
         app.set_local_player();
+        if radio.is_some() {
+            app.set_tuner();
+        }
     }
+    let (radio_news_tx, radio_news) = std::sync::mpsc::channel::<fm::News>();
     let mut last_report = Instant::now();
     let mut streaming: Option<*const audio::Stream> = None;
     if let Some(backend) = &mut backend {
@@ -398,6 +415,8 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let bluetooth = device.bluetooth().filter(|_| !flag("--demo")).map(|radio| bluetooth::start(radio, wake));
     let mut bt_often = false;
     let mut output: Option<sonora_ui::bluetooth::Output> = None;
+    // Wired headphones going in and out, where the player can tell.
+    let jack = device.headphones().map(|jack| jack::watch(jack, wake));
 
     let (news_in, news) = std::sync::mpsc::channel();
     let (system_news_tx, system_news) = std::sync::mpsc::channel::<SystemUpdate>();
@@ -811,22 +830,19 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 app.doom_ended();
             }
         }
-        // The player's own output: what the app asks of it, how far it has
-        // got, and its end.
-        if let Some(player) = &mut player {
-            for out in app.take_local_out() {
-                if !matches!(out, sonora_ui::app::LocalOut::Gain(_)) {
-                    eprintln!("player: {out:?}");
-                }
-                player.apply(out);
-            }
-            player.settle();
-            if let Some(failed) = player.take_end() {
-                eprintln!("player: ended{}", if failed { ", unplayed" } else { "" });
-                app.local_ended(failed);
-            } else if player.playing() && now - last_report >= Duration::from_millis(500) {
-                last_report = now;
-                app.local_progress(player.position(), player.length(), true);
+        // Headphones in or out. Where the sound goes is chosen when the
+        // output opens, so it is opened again (below, once what plays has
+        // been paused if it is to be).
+        let mut reroute = false;
+        if let Some(states) = &jack {
+            for state in states.try_iter() {
+                eprintln!("headphones: {}", match state {
+                    Some(true) => "in",
+                    Some(false) => "out",
+                    None => "not known",
+                });
+                app.set_headphones(state);
+                reroute = true;
             }
         }
         // Bluetooth: what the system has, and what the app asks of it.
@@ -852,15 +868,49 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = commands.send(bluetooth::Command::Often(often));
             }
         }
+        // The tuner: a search asked for or given up, and what its threads say.
+        if let Some(radio) = &radio {
+            for request in app.take_fm_requests() {
+                match request {
+                    sonora_ui::fm::Request::Scan => radio.scan(radio_news_tx.clone(), wake),
+                    sonora_ui::fm::Request::StopScan => radio.stop_scan(),
+                }
+            }
+            let played = player.as_mut().map(|p| p.take_news()).unwrap_or_default();
+            for news in radio_news.try_iter().chain(played) {
+                match news {
+                    fm::News::Progress(progress) => app.fm_scan_progress(progress),
+                    fm::News::Scanned(result) => app.fm_scanned(result),
+                    fm::News::Tuned(khz) => app.fm_tuned(khz),
+                    fm::News::Failed(fault) => app.fm_failed(fault),
+                }
+            }
+        }
+        // The player's own output: what the app asks of it, how far it has
+        // got, and its end.
+        if let Some(player) = &mut player {
+            for out in app.take_local_out() {
+                if !matches!(out, sonora_ui::app::LocalOut::Gain(_)) {
+                    eprintln!("player: {out:?}");
+                }
+                player.apply(out);
+            }
+            player.settle();
+            if let Some(failed) = player.take_end() {
+                eprintln!("player: ended{}", if failed { ", unplayed" } else { "" });
+                app.local_ended(failed);
+            } else if player.playing() && now - last_report >= Duration::from_millis(500) {
+                last_report = now;
+                app.local_progress(player.position(), player.length(), true);
+            }
+        }
         // Where the sound goes: a change moves what plays at once.
         let wanted = app.output();
         if output.as_ref() != Some(&wanted) {
             let first = output.is_none();
             card.choose(&wanted);
             output = Some(wanted);
-            if !first {
-                audio.reopen();
-            }
+            reroute |= !first;
         }
         // One stream at a time reaches the card: a game in front, else
         // what the player itself plays.
@@ -871,6 +921,11 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         if want.as_ref().map(Arc::as_ptr) != streaming {
             streaming = want.as_ref().map(Arc::as_ptr);
             audio.stream(want);
+        }
+        // After the stream is taken away, if it was: a stream paused
+        // because its headphones went is not opened for on the speaker.
+        if reroute {
+            audio.reopen();
         }
         let playing_here = player.as_ref().is_some_and(|p| p.playing());
         if app.take_settings_changed() {

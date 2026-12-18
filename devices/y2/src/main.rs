@@ -4,8 +4,9 @@
 //!
 //! Everything a Linux player shares is in `sonora_runtime` (see its flags
 //! there). This is what is the Y2's own: its keys and sound card, its
-//! panel, Y2Linux's duties for its foreground app, Wi-Fi through its radio
-//! daemon, and the way to and from Reborn, Y2Linux's own music app.
+//! panel, its headphone jack and FM tuner, Y2Linux's duties for its
+//! foreground app, Wi-Fi through its radio daemon, and the way to and
+//! from Reborn, Y2Linux's own music app.
 //!
 //! Flags of its own:
 //!
@@ -16,6 +17,7 @@
 //!                     seconds
 
 mod bluetooth;
+mod fm;
 mod gesture;
 mod panel;
 mod platform;
@@ -30,7 +32,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use sonora_runtime::foreground::Slot;
 use sonora_runtime::linux;
-use sonora_runtime::device::{BluetoothRadio, Device, Key, KeyMap, Network, OtherApp, Panel, Platform, SoundCard, System, SystemUpdater};
+use sonora_runtime::device::{BluetoothRadio, Device, Headphones, Key, KeyMap, Network, OtherApp, Panel, Platform, SoundCard, System, SystemUpdater, Tuner};
 use sonora_ui::device::Profile;
 
 /// The click wheel, the navigation buttons, the power key and the keypad.
@@ -80,6 +82,15 @@ impl Device for Y2 {
 
     fn sound(&self) -> Arc<dyn SoundCard> {
         Arc::new(sound::Y2Sound::default())
+    }
+
+    fn headphones(&self) -> Option<Arc<dyn Headphones>> {
+        Some(Arc::new(sound::Y2Jack))
+    }
+
+    /// On a Y2Linux whose kernel has the tuner's driver.
+    fn tuner(&self) -> Option<Arc<dyn Tuner>> {
+        fm::present().then(|| Arc::new(fm::Y2Tuner) as Arc<dyn Tuner>)
     }
 
     fn bluetooth(&self) -> Option<Arc<dyn BluetoothRadio>> {

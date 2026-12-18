@@ -3,8 +3,14 @@
 //! Where the player's own sound goes, and the Bluetooth headphones and
 //! speakers it can go to: the Output and Bluetooth pages of the player's
 //! settings. The host reports what Bluetooth has (`set_bluetooth`) and
-//! carries out what is asked (`take_bluetooth_requests`); the choice of
-//! output is a setting, read by the host through `output`.
+//! whether wired headphones are plugged in (`set_headphones`), and carries
+//! out what is asked (`take_bluetooth_requests`); the choice of output is
+//! a setting, read by the host through `output`.
+//!
+//! The player's speaker is not a choice: it is where the sound goes when
+//! neither wired headphones nor a Bluetooth device is connected. So that
+//! it never starts by itself, what the player's room plays is paused when
+//! the headphones or the Bluetooth device it played through goes away.
 
 use super::*;
 use crate::bluetooth::{Bluetooth, Output, Request as BtRequest};
@@ -28,7 +34,13 @@ impl App {
             self.choose_output(String::new());
         }
         let asking = bt.pairing.clone();
+        let before = self.output().bluetooth;
         self.bluetooth = Some(Bluetooth { failed: None, ..bt });
+        // The device the sound went to is gone: what plays is paused, so
+        // the speaker does not take it up.
+        if before.is_some() && self.output().bluetooth != before {
+            self.local_pause();
+        }
         // The pairing question comes up over whatever shows, and goes
         // once it is answered or the pairing is over.
         let shown = self.stack.iter().any(|s| matches!(s, Screen::List(l) if l.kind == Kind::BtPairAsk));
@@ -52,6 +64,29 @@ impl App {
         std::mem::take(&mut self.bt_requests)
     }
 
+    /// Whether wired headphones are in the player's jack, or none where
+    /// the player cannot tell. Told at the start and at each change.
+    pub fn set_headphones(&mut self, plugged: Option<bool>) {
+        if self.headphones == plugged {
+            return;
+        }
+        let pulled = self.headphones == Some(true) && plugged == Some(false);
+        let on_jack = self.output().bluetooth.is_none();
+        self.headphones = plugged;
+        // The jack chosen over Bluetooth headphones lasts while a plug is in it.
+        if plugged != Some(true) && self.settings.local_output == JACK {
+            self.choose_output(String::new());
+        }
+        // Pulled out under what plays: paused, so the speaker does not
+        // take it up. The tuner stops wherever its sound went, having
+        // lost its antenna.
+        if pulled && (on_jack || self.local_fm_playing()) {
+            self.local_pause();
+        }
+        self.refresh(|_| false);
+        self.dirty = true;
+    }
+
     /// True while a Bluetooth page shows, when the host should look often.
     pub fn wants_bluetooth(&self) -> bool {
         matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::Bluetooth | Kind::Output | Kind::BtDevice(_) | Kind::BtPairAsk | Kind::BtForgetAsk(_)))
@@ -59,9 +94,10 @@ impl App {
 
     /// Where the player's sound goes now: the device chosen, while it is
     /// connected and ready; else whichever Bluetooth headphones or speaker
-    /// are, unless the owner chose the jack over them; else the jack. The
-    /// player's own speaker never plays while Bluetooth audio is connected,
-    /// ready or not, so nothing meant for headphones comes out of it.
+    /// are, unless the owner chose the jack over them; else the jack, or
+    /// the speaker when nothing is plugged into it. The player's own
+    /// speaker never plays while Bluetooth audio is connected, ready or
+    /// not, so nothing meant for headphones comes out of it.
     pub fn output(&self) -> Output {
         let chosen = &self.settings.local_output;
         let devices = self.bluetooth.as_ref().map(|b| b.devices.as_slice()).unwrap_or_default();
@@ -71,12 +107,24 @@ impl App {
             devices.iter().find(|d| &d.address == chosen && d.playable()).or_else(|| devices.iter().find(|d| d.playable())).map(|d| d.address.clone())
         };
         let headphones = devices.iter().any(|d| d.connected && d.audio);
-        Output { bluetooth, speaker: self.settings.local_speaker && !headphones }
+        Output { bluetooth, speaker: !headphones }
     }
 
     /// The player has Bluetooth to show.
     pub(super) fn has_bluetooth(&self) -> bool {
         self.bluetooth.is_some()
+    }
+
+    /// The player has more than one place for its sound to go.
+    pub(super) fn has_outputs(&self) -> bool {
+        self.bluetooth.is_some() || self.headphones.is_some()
+    }
+
+    /// The sound comes out of the player's own speaker: nothing is in the
+    /// jack and no Bluetooth device has it.
+    fn on_speaker(&self) -> bool {
+        let output = self.output();
+        output.bluetooth.is_none() && output.speaker && self.headphones == Some(false)
     }
 
     fn bt_name(&self, address: &str) -> String {
@@ -87,6 +135,7 @@ impl App {
     pub(super) fn output_label(&self) -> String {
         match self.output().bluetooth {
             Some(address) => self.bt_name(&address),
+            None if self.on_speaker() => self.t(Key::SpeakerWords).to_owned(),
             None => self.t(Key::HeadphoneJack).to_owned(),
         }
     }
@@ -181,8 +230,18 @@ impl App {
     pub(super) fn output_entries(&self) -> Vec<Entry> {
         let t = |k| self.t(k).to_owned();
         let output = self.output();
-        let mut rows = vec![Entry::new(t(Key::HeadphoneJack), Action::OutputJack).mark(if output.bluetooth.is_none() { Mark::Checked } else { Mark::None })];
-        rows.push(Entry::new(t(Key::SpeakerWords), Action::OutputSpeaker).value(self.on_off(output.speaker)).detail(t(Key::SpeakerDetail)));
+        let mut rows = Vec::new();
+        // The speaker is not chosen: it plays when nothing is connected,
+        // and its row is there only to say so.
+        let speaker = self.on_speaker();
+        if speaker {
+            rows.push(Entry::new(t(Key::SpeakerWords), Action::None).mark(Mark::Checked));
+        }
+        // The jack is always listed, and can be chosen only with a plug in
+        // it. A player that cannot tell leaves it to the owner.
+        let empty = self.headphones == Some(false);
+        let jack = Entry::new(t(Key::HeadphoneJack), Action::OutputJack).mark(if output.bluetooth.is_none() && !speaker && !empty { Mark::Checked } else { Mark::None });
+        rows.push(Entry { dim: empty, ..jack });
         if let Some(bt) = &self.bluetooth {
             for d in bt.devices.iter().filter(|d| d.playable()) {
                 let mark = if output.bluetooth.as_deref() == Some(d.address.as_str()) { Mark::Checked } else { Mark::None };
@@ -233,15 +292,12 @@ impl App {
                     self.pop();
                 }
             }
+            Action::OutputJack if self.headphones == Some(false) => return,
             Action::OutputJack => {
                 let headphones = self.bluetooth.as_ref().is_some_and(|b| b.devices.iter().any(|d| d.connected && d.audio));
                 self.choose_output(if headphones { JACK.to_owned() } else { String::new() });
             }
             Action::OutputBluetooth(address) => self.choose_output(address),
-            Action::OutputSpeaker => {
-                self.settings.local_speaker = !self.settings.local_speaker;
-                self.settings_dirty = true;
-            }
             _ => return,
         }
         self.refresh(|_| false);
@@ -291,14 +347,11 @@ mod tests {
         assert!(app.output().bluetooth.is_some());
         app.bluetooth_act(Action::OutputJack);
         assert_eq!(app.output().bluetooth, None);
-        app.bluetooth_act(Action::OutputSpeaker);
-        assert!(!app.output().speaker);
     }
 
     #[test]
     fn the_speaker_never_plays_while_bluetooth_headphones_are_connected() {
         let mut app = app();
-        assert!(app.settings().local_speaker);
         assert!(!app.output().speaker, "the headphones have the sound");
         // Still being set up: not yet playable, and the speaker stays silent.
         let settling = Device { busy: true, ..headphones(true) };
@@ -314,6 +367,109 @@ mod tests {
         assert_eq!(app.output(), Output { bluetooth: None, speaker: true });
         app.set_bluetooth(Bluetooth { ready: true, powered: true, devices: vec![headphones(true)], ..Default::default() });
         assert_eq!(app.output().bluetooth.as_deref(), Some("00:11:22:33:44:55"));
+    }
+
+    fn rows(app: &App) -> Vec<(String, Mark, bool)> {
+        app.output_entries().into_iter().map(|e| (e.title, e.mark, e.dim)).collect()
+    }
+
+    /// The player's room playing a track the host holds.
+    fn playing(app: &mut App) {
+        app.set_local_player();
+        app.set_room(LOCAL_UUID.to_owned());
+        app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/live"}"#);
+        let token = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, .. } => Some(token), _ => None }).expect("a request");
+        app.event(Event::Reply { token, result: Ok(r#"{"url":"http://example.invalid/live"}"#.to_owned()) });
+        app.take_local_out();
+        assert!(app.controlled().unwrap().transport.is_playing);
+    }
+
+    #[test]
+    fn the_output_page_says_where_the_sound_goes_and_dims_the_jack_with_nothing_in_it() {
+        // Nothing connected: the speaker, which is no choice, and the way
+        // to connect Bluetooth.
+        let mut app = App::new(Settings::default(), crate::device::TEST);
+        app.set_bluetooth(Bluetooth { ready: true, powered: true, ..Default::default() });
+        app.set_headphones(Some(false));
+        assert_eq!(rows(&app), [("Speaker".to_owned(), Mark::Checked, false), ("Headphone Jack".to_owned(), Mark::None, true), ("Bluetooth".to_owned(), Mark::Opens, false)]);
+        assert_eq!(app.output_entries()[0].action, Action::None);
+        assert_eq!(app.output_label(), "Speaker");
+        // Choosing the empty jack does nothing.
+        app.bluetooth_act(Action::OutputJack);
+        assert_eq!(app.settings().local_output, "");
+        // Headphones in: the jack, checked, and no speaker row.
+        app.set_headphones(Some(true));
+        assert_eq!(rows(&app)[0], ("Headphone Jack".to_owned(), Mark::Checked, false));
+        assert_eq!(rows(&app).len(), 2);
+        assert_eq!(app.output_label(), "Headphone Jack");
+        // Bluetooth headphones too: they have the sound, and the jack can
+        // be chosen over them.
+        app.set_bluetooth(Bluetooth { ready: true, powered: true, devices: vec![headphones(true)], ..Default::default() });
+        assert_eq!(rows(&app), [("Headphone Jack".to_owned(), Mark::None, false), ("Field Cans".to_owned(), Mark::Checked, false)]);
+        app.bluetooth_act(Action::OutputJack);
+        assert_eq!(rows(&app)[0].1, Mark::Checked);
+        // The plug pulled: the jack is dim, and the choice of it is over.
+        app.set_headphones(Some(false));
+        assert_eq!(rows(&app), [("Headphone Jack".to_owned(), Mark::None, true), ("Field Cans".to_owned(), Mark::Checked, false)]);
+        assert_eq!(app.output().bluetooth.as_deref(), Some("00:11:22:33:44:55"));
+    }
+
+    #[test]
+    fn a_player_that_cannot_tell_what_is_in_its_jack_leaves_the_jack_to_choose() {
+        let app = app();
+        assert_eq!(rows(&app)[0], ("Headphone Jack".to_owned(), Mark::None, false));
+        let mut app = App::new(Settings::default(), crate::device::TEST);
+        app.set_bluetooth(Bluetooth { ready: true, powered: true, ..Default::default() });
+        assert_eq!(rows(&app)[0], ("Headphone Jack".to_owned(), Mark::Checked, false));
+    }
+
+    #[test]
+    fn settings_kept_by_a_version_with_a_speaker_switch_still_load() {
+        let old = r#"{"locale":"en-US","local_volume":35,"local_output":"","local_speaker":false}"#;
+        let settings: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(settings.local_volume, 35);
+        assert!(App::new(settings, crate::device::TEST).output().speaker);
+    }
+
+    #[test]
+    fn pulling_the_headphones_out_pauses_what_this_device_plays_through_them() {
+        let mut app = App::new(Settings::default(), crate::device::TEST);
+        app.set_headphones(Some(true));
+        playing(&mut app);
+        app.set_headphones(Some(false));
+        assert_eq!(app.take_local_out(), vec![LocalOut::Pause]);
+        assert!(!app.controlled().unwrap().transport.is_playing);
+        // Play afterward takes it up where the sound now goes: the speaker.
+        app.local_command("transport/play", "");
+        assert_eq!(app.take_local_out(), vec![LocalOut::Resume]);
+        assert!(app.output().speaker && app.output().bluetooth.is_none());
+        // Plugging in under the speaker pauses nothing: the host moves the sound.
+        app.set_headphones(Some(true));
+        assert!(app.take_local_out().is_empty());
+        assert!(app.controlled().unwrap().transport.is_playing);
+    }
+
+    #[test]
+    fn headphones_pulled_while_bluetooth_has_the_sound_pause_nothing() {
+        let mut app = app();
+        app.set_headphones(Some(true));
+        playing(&mut app);
+        app.set_headphones(Some(false));
+        assert!(app.take_local_out().is_empty());
+        assert!(app.controlled().unwrap().transport.is_playing);
+    }
+
+    #[test]
+    fn losing_the_bluetooth_device_in_use_pauses_what_this_device_plays() {
+        let mut app = app();
+        app.set_headphones(Some(false));
+        playing(&mut app);
+        app.set_bluetooth(Bluetooth { ready: true, powered: true, devices: vec![headphones(false)], ..Default::default() });
+        assert_eq!(app.take_local_out(), vec![LocalOut::Pause]);
+        assert!(!app.controlled().unwrap().transport.is_playing);
+        // Nothing is connected now: Play plays through the speaker.
+        assert_eq!(app.output(), Output { bluetooth: None, speaker: true });
+        assert_eq!(app.output_label(), "Speaker");
     }
 
     #[test]

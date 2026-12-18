@@ -163,6 +163,38 @@ fn rasterize<F: Font>(face: &F, id: GlyphId, size: f32) -> Cached {
     Cached { left: bounds.min.x.floor() as i32, top: bounds.min.y.floor() as i32, bitmap: Some(GlyphBitmap { w, h, data }) }
 }
 
+/// A character of writing that runs on without spaces, where a line may
+/// break before any character.
+fn unspaced(ch: char) -> bool {
+    matches!(ch as u32, 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0xff66..=0xff9d)
+}
+
+/// A mark that closes what came before it and never starts a line.
+fn closes(ch: char) -> bool {
+    matches!(ch, '\u{3001}' | '\u{3002}' | '\u{ff0c}' | '\u{ff0e}' | '\u{ff01}' | '\u{ff1f}' | '\u{ff1a}' | '\u{ff1b}' | '\u{ff09}' | '\u{300d}' | '\u{300f}' | '\u{30fc}' | '\u{3041}'..='\u{3049}' | '\u{3063}' | '\u{3083}'..='\u{3087}' | '\u{30a1}'..='\u{30a9}' | '\u{30c3}' | '\u{30e3}'..='\u{30e7}') || ch.is_ascii_punctuation()
+}
+
+/// The pieces a line may break between, each with whether a space
+/// stands before it: words, and within a word each character of writing
+/// that has no spaces, with the marks that close it.
+fn pieces(text: &str) -> Vec<(bool, String)> {
+    let mut out: Vec<(bool, String)> = Vec::new();
+    for word in text.split_whitespace() {
+        let mut first = true;
+        let mut before: Option<char> = None;
+        for ch in word.chars() {
+            let breaks = before.is_some_and(|b| (unspaced(b) || (closes(b) && !b.is_ascii()) || unspaced(ch)) && !closes(ch) && !matches!(b, '\u{ff08}' | '\u{300c}' | '\u{300e}' | '(' | '{'));
+            match out.last_mut() {
+                Some((_, piece)) if !first && !breaks => piece.push(ch),
+                _ => out.push((first, ch.to_string())),
+            }
+            first = false;
+            before = Some(ch);
+        }
+    }
+    out
+}
+
 impl Fonts {
     pub fn new() -> Fonts {
         let fallbacks = SHAPED_FONTS
@@ -434,24 +466,26 @@ impl Fonts {
     }
 
     /// Break text into at most `lines` lines no wider than `max`, at
-    /// spaces. The last line is cut short if the text does not fit.
+    /// spaces, and between the characters of writing that has none
+    /// (Chinese, Japanese). The last line is cut short if the text does
+    /// not fit.
     pub fn wrap(&mut self, text: &str, style: TextStyle, max: f32, lines: usize) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut line = String::new();
-        let mut words = text.split_whitespace().peekable();
-        while let Some(word) = words.next() {
-            let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+        let mut words = pieces(text).into_iter().peekable();
+        while let Some((space, word)) = words.next() {
+            let join = |line: &str, space: bool, word: &str| if line.is_empty() { word.to_owned() } else { format!("{line}{}{word}", if space { " " } else { "" }) };
+            let candidate = join(&line, space, &word);
             if line.is_empty() || self.width(&candidate, style) <= max {
                 line = candidate;
             } else if out.len() + 1 < lines {
                 out.push(std::mem::take(&mut line));
-                line = word.to_owned();
+                line = word;
             } else {
                 // No room for another line: the rest goes here and is cut.
                 line = candidate;
-                for rest in words.by_ref() {
-                    line.push(' ');
-                    line.push_str(rest);
+                for (space, rest) in words.by_ref() {
+                    line = join(&line, space, &rest);
                 }
             }
         }
@@ -613,6 +647,22 @@ mod tests {
             assert!(fonts.width(line, style(20.0)) <= 200.0);
         }
         assert_eq!(fonts.wrap("Short", style(20.0), 200.0, 2), vec!["Short"]);
+    }
+
+    #[test]
+    fn writing_without_spaces_breaks_between_its_characters_and_never_before_a_closing_mark() {
+        let text = "\u{653e}\u{9001}\u{5c40}\u{304c}\u{898b}\u{3064}\u{304b}\u{308a}\u{307e}\u{305b}\u{3093}\u{3067}\u{3057}\u{305f}\u{3002}FM\u{30e9}\u{30b8}\u{30aa}";
+        let got = pieces(text);
+        assert!(got.iter().all(|(space, _)| !*space || got[0].1 == "\u{653e}"), "one word, no spaces: {got:?}");
+        assert!(got.iter().any(|(_, piece)| piece == "\u{305f}\u{3002}"), "the full stop stays with what it closes: {got:?}");
+        assert!(got.iter().any(|(_, piece)| piece == "FM"), "Latin letters stay together: {got:?}");
+        assert_eq!(got.iter().map(|(_, piece)| piece.as_str()).collect::<String>(), text);
+        // Words with spaces are as they were.
+        assert_eq!(pieces("Scan for Stations"), vec![(true, "Scan".to_owned()), (true, "for".to_owned()), (true, "Stations".to_owned())]);
+        let mut fonts = Fonts::new();
+        let lines = fonts.wrap(text, style(20.0), 120.0, 6);
+        assert!(lines.len() > 1, "{lines:?}");
+        assert_eq!(lines.concat(), text, "nothing is cut or added");
     }
 
     /// Where each glyph of a drawn line starts, and which glyph it is.

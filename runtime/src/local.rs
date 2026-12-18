@@ -3,7 +3,8 @@
 //! The player as a room: a URL the backend resolved is fetched over HTTP,
 //! decoded (Symphonia), brought to the card's rate and channels, and fed to
 //! the mixer as a stream (`audio::Stream`). One track at a time, on a thread
-//! of its own; a new track or a stop ends the one before.
+//! of its own; a new track or a stop ends the one before. On a player with
+//! an FM tuner the room plays that too (`fm::Radio`), into the same stream.
 //!
 //! With crossfade on, each track holds back its last `CROSSFADE` seconds
 //! and says it has ended as soon as it has decoded them, so the next one is
@@ -31,6 +32,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 use crate::audio::Stream;
+use crate::fm::{News, Radio};
 
 /// What is held decoded ahead of the card: two seconds, for a network
 /// that pauses now and then.
@@ -83,11 +85,16 @@ pub struct Player {
     paused: bool,
     /// The track's thread has nothing more to give.
     done: Arc<AtomicBool>,
+    /// The player's FM tuner, if it has one, and whether the room is on it.
+    radio: Option<Radio>,
+    tuned: bool,
+    /// What the tuner's threads have to say.
+    news: Arc<Mutex<Vec<News>>>,
 }
 
 impl Player {
     /// `base` is the backend's address, for the paths it answers with.
-    pub fn new(base: &str) -> Player {
+    pub fn new(base: &str, radio: Option<Radio>) -> Player {
         Player {
             base: base.trim_end_matches('/').to_owned(),
             sound: Stream::buffered(0.16, AHEAD),
@@ -96,6 +103,9 @@ impl Player {
             loaded: false,
             paused: false,
             done: Arc::new(AtomicBool::new(true)),
+            radio,
+            tuned: false,
+            news: Arc::default(),
         }
     }
 
@@ -103,8 +113,20 @@ impl Player {
         match out {
             LocalOut::Play(url) => self.play(&url, false),
             LocalOut::Follow(url) => self.play(&url, true),
+            LocalOut::Tune(khz) => self.tune(khz),
+            LocalOut::Seek(up) => {
+                if let Some(radio) = self.radio.as_ref().filter(|_| self.tuned && self.playing()) {
+                    radio.seek(up, self.news.clone());
+                }
+            }
             LocalOut::Pause => {
                 self.paused = true;
+                // The tuner has nothing to take up later: it stops, and
+                // Play tunes it again.
+                if self.tuned {
+                    self.generation.fetch_add(1, Ordering::SeqCst);
+                    self.sound.clear();
+                }
                 // An overlap ends at once: the tail is let go.
                 let mut shared = self.shared.lock().unwrap();
                 shared.tail = None;
@@ -113,6 +135,7 @@ impl Player {
             LocalOut::Resume => self.paused = false,
             LocalOut::Stop => {
                 self.generation.fetch_add(1, Ordering::SeqCst);
+                self.tuned = false;
                 // The end of a list with crossfade on: what is held plays
                 // out (`settle`).
                 if !self.shared.lock().unwrap().ending {
@@ -123,6 +146,33 @@ impl Player {
             LocalOut::Gain(gain) => self.sound.set_gain(gain),
             LocalOut::Crossfade(on) => self.shared.lock().unwrap().cross = on,
         }
+    }
+
+    /// What the tuner's threads have said since the last call.
+    pub fn take_news(&mut self) -> Vec<News> {
+        std::mem::take(&mut *self.news.lock().unwrap())
+    }
+
+    /// The tuner at `khz`, in place of whatever played.
+    fn tune(&mut self, khz: u32) {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.sound.clear();
+        {
+            let mut shared = self.shared.lock().unwrap();
+            *shared = Shared { cross: shared.cross, ..Shared::default() };
+        }
+        // Never done: the tuner has no end for `settle` to find.
+        self.done = Arc::new(AtomicBool::new(false));
+        self.news.lock().unwrap().clear();
+        let Some(radio) = &self.radio else {
+            self.news.lock().unwrap().push(News::Failed(sonora_ui::fm::Fault::Refused));
+            return;
+        };
+        self.loaded = true;
+        self.paused = false;
+        self.tuned = true;
+        let current = self.generation.clone();
+        radio.play(khz, self.sound.clone(), move || current.load(Ordering::SeqCst) == generation, self.news.clone());
     }
 
     /// Something is to be heard now.
@@ -166,6 +216,8 @@ impl Player {
     /// owner chose starts from silence.
     fn play(&mut self, url: &str, follow: bool) {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        // Nothing of the tuner's is kept under a track.
+        let follow = follow && !std::mem::take(&mut self.tuned);
         let following = follow && (self.shared.lock().unwrap().ending || self.sound.len() > 0);
         self.shared.lock().unwrap().cut = false;
         if !following {
@@ -391,7 +443,7 @@ fn mix(old: [i16; 2], new: [i16; 2], w: f32) -> [i16; 2] {
 /// From any rate to the card's, by straight lines between samples: plain,
 /// and good enough for 44.1 and 48 kHz music on this output.
 #[derive(Default)]
-struct Resampler {
+pub(crate) struct Resampler {
     /// Where the next output sample falls, in input samples after `last`.
     at: f64,
     last: [f32; 2],
@@ -403,7 +455,13 @@ impl Resampler {
         if rate == RATE || rate == 0 {
             return input.iter().map(|[l, r]| [to_i16(*l), to_i16(*r)]).collect();
         }
-        let step = rate as f64 / RATE as f64;
+        self.feed_step(input, rate as f64 / RATE as f64)
+    }
+
+    /// The same with the step given: how many input samples each output
+    /// sample moves on, for a source whose clock is not the card's.
+    pub(crate) fn feed_step(&mut self, input: &[[f32; 2]], step: f64) -> Vec<[i16; 2]> {
+        let to_i16 = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0) as i16;
         let mut out = Vec::with_capacity((input.len() as f64 / step) as usize + 2);
         let n = input.len() as f64;
         let last = self.last;
@@ -478,5 +536,38 @@ mod tests {
             total += r.feed(&input, 48_000).len();
         }
         assert!((total as i64 - RATE as i64).abs() <= 1, "{total}");
+    }
+
+    #[test]
+    fn a_tone_keeps_its_pitch_and_its_level_from_48_khz_to_the_cards_rate() {
+        // 1 kHz at half scale, fed in chunks of 10 ms as a tuner gives it.
+        let mut r = Resampler::default();
+        let mut out = Vec::new();
+        for chunk in 0..100 {
+            let input: Vec<[f32; 2]> = (0..480).map(|i| ((chunk * 480 + i) as f32 * 1000.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5).map(|v| [v, -v]).collect();
+            out.extend(r.feed_step(&input, 48_000.0 / RATE as f64));
+        }
+        assert!((out.len() as i64 - RATE as i64).abs() <= 1, "{}", out.len());
+        // A thousand cycles in the second: two thousand crossings of zero.
+        let crossings = out.windows(2).filter(|w| (w[0][0] < 0) != (w[1][0] < 0)).count();
+        assert!((1998..=2002).contains(&crossings), "{crossings}");
+        let peak = out.iter().map(|f| f[0].unsigned_abs()).max().unwrap();
+        assert!((16_000..=16_400).contains(&peak), "{peak}");
+        // The right channel is the left turned over, and no chunk's edge clicks.
+        assert!(out.iter().all(|f| (f[0] as i32 + f[1] as i32).abs() <= 1));
+        let step = out.windows(2).map(|w| (w[1][0] as i32 - w[0][0] as i32).abs()).max().unwrap();
+        assert!(step < 2_600, "{step}");
+    }
+
+    #[test]
+    fn a_longer_step_makes_fewer_frames() {
+        let input = vec![[0.1f32, 0.1]; 4800];
+        let frames = |step: f64| {
+            let mut r = Resampler::default();
+            (0..10).map(|_| r.feed_step(&input, step).len()).sum::<usize>()
+        };
+        let even = frames(48_000.0 / RATE as f64);
+        assert!(frames(48_000.0 / RATE as f64 * 1.005) < even);
+        assert!(frames(48_000.0 / RATE as f64 * 0.995) > even);
     }
 }

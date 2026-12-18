@@ -57,6 +57,12 @@ pub enum LocalOut {
     /// Whether the end of what plays overlaps the next track's start: the
     /// setting, where there is a track of the list to go to.
     Crossfade(bool),
+    /// Play the player's FM tuner at this frequency, in kHz, switching it
+    /// on first. `Pause` and `Stop` end it; there is no `Resume` for it.
+    Tune(u32),
+    /// Look for the next station up the band, or down, and say where the
+    /// tuner stopped (`App::fm_tuned`).
+    Seek(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -251,6 +257,14 @@ pub(crate) struct Local {
 }
 
 impl Local {
+    /// The frequency, in kHz, when what the room has is the FM tuner.
+    fn fm(&self) -> Option<u32> {
+        if self.url.is_empty() {
+            return None;
+        }
+        crate::fm::khz_of(&self.asked.uri)
+    }
+
     fn shuffled(&self) -> bool {
         self.mode.starts_with("SHUFFLE")
     }
@@ -451,6 +465,13 @@ impl App {
         t.source = memory.source;
         t.service_id = (sid > 0).then_some(sid);
         t.track_uri = REMEMBERED.to_owned();
+        // The tuner's words are made here, so they are in the language of now.
+        if let Some(khz) = self.local_fm() {
+            let (title, frequency) = (self.t(Key::FmRadio).to_owned(), self.fm_name(khz));
+            let t = &mut self.local_zone().transport;
+            t.title = title;
+            t.artist = frequency;
+        }
         self.local_mark(Some(0.0));
     }
 
@@ -530,13 +551,15 @@ impl App {
         let station = local.station;
         let mode = local.mode.clone();
         let crossfade = self.settings.local_crossfade;
-        let can_next = station || local.step(1, true).is_some();
+        // The tuner goes on to the station above or below.
+        let fm = local.fm().is_some();
+        let can_next = station || fm || local.step(1, true).is_some();
         // The end of what plays is crossed where the room plays through
         // its list, the track is not repeated on itself, and there is a
         // track to go to (Sonora's own room).
         let crossing = crossfade && !station && count > 0 && local.repeat() != 2 && local.step(1, false).is_some();
         let told = local.crossing;
-        let can_previous = local.step(-1, true).is_some();
+        let can_previous = fm || local.step(-1, true).is_some();
         if crossing != told {
             if let Some(local) = &mut self.local {
                 local.crossing = crossing;
@@ -834,7 +857,7 @@ impl App {
     /// Info & Options.
     pub(super) fn local_item(&self) -> Option<Item> {
         let local = self.local.as_ref()?;
-        if local.url.is_empty() {
+        if local.url.is_empty() || local.fm().is_some() {
             return None;
         }
         local.index.and_then(|i| local.queue.get(i)).cloned().or_else(|| Some(local.asked.clone()).filter(|i| !i.uri.is_empty()))
@@ -1053,6 +1076,16 @@ impl App {
         let now = self.now_utc;
         let timed = self.zone(LOCAL_UUID).is_some_and(|z| model::parse_time(&z.transport.track_duration).unwrap_or(0.0) > 0.0);
         let Some(local) = &mut self.local else { return };
+        // The tuner: Play switches it on and tunes it again, and the keys
+        // either side go to the station above or below.
+        if let Some(khz) = local.fm() {
+            match verb {
+                "transport/play" => return self.fm_play(khz),
+                "transport/next" => return self.fm_step(true),
+                "transport/previous" => return self.fm_step(false),
+                _ => {}
+            }
+        }
         match verb {
             "transport/play" if !local.url.is_empty() => {
                 let live = local.queue.is_empty() && !local.station && !timed;
@@ -1141,6 +1174,125 @@ impl App {
             local.out.push(LocalOut::Pause);
             self.local_mark(None);
         }
+    }
+
+    /// The frequency the room is tuned to, when what it has is the FM tuner.
+    pub(super) fn local_fm(&self) -> Option<u32> {
+        self.local.as_ref().and_then(Local::fm)
+    }
+
+    /// The room is tuned to a frequency and playing it.
+    pub(super) fn local_fm_playing(&self) -> bool {
+        self.local.as_ref().is_some_and(|l| l.playing && l.fm().is_some())
+    }
+
+    /// Play the tuner at `khz` in the player's room. Without wired
+    /// headphones, which are its antenna, the page that asks for them
+    /// comes up and nothing plays.
+    pub(super) fn fm_play(&mut self, khz: u32) {
+        if self.local.is_none() || !self.has_tuner() {
+            return;
+        }
+        if self.headphones != Some(true) {
+            if !matches!(self.top(), Screen::List(l) if l.kind == Kind::FmRadio) {
+                let title = self.t(Key::FmRadio).to_owned();
+                self.push(Kind::FmRadio, title, None);
+            }
+            return;
+        }
+        self.fm_clear_fault();
+        let (title, frequency) = (self.t(Key::FmRadio).to_owned(), self.fm_name(khz));
+        let Some(local) = &mut self.local else { return };
+        let uri = crate::fm::uri(khz);
+        local.asked = Item { uri: uri.clone(), title: title.clone(), ..Item::default() };
+        local.session.clear();
+        local.queue.clear();
+        local.order.clear();
+        local.index = None;
+        local.station = false;
+        local.start.clear();
+        // Answers about what was there before are no longer wanted.
+        local.fresh = None;
+        local.tokens.retain(|_, ask| !matches!(ask, Ask::Stream | Ask::Title));
+        local.steps.clear();
+        local.then = None;
+        // Never taken up where it was: Play tunes again, since the tuner
+        // may have been switched off since (the player slept).
+        local.held = false;
+        local.paused_at = None;
+        local.url = uri.clone();
+        local.playing = true;
+        local.following = false;
+        local.title_due = None;
+        local.title_token = None;
+        local.show.clear();
+        local.sid = 0;
+        local.item_id.clear();
+        local.out.push(LocalOut::Tune(khz));
+        let t = &mut self.local_zone().transport;
+        t.title = title;
+        t.artist = frequency;
+        t.album.clear();
+        t.stream_content.clear();
+        t.album_art_uri.clear();
+        t.service_id = None;
+        t.service_name.clear();
+        t.track_duration.clear();
+        t.track_uri = uri;
+        t.source = "radio".to_owned();
+        self.local_mark(Some(0.0));
+        self.local_remember();
+        self.refresh(|_| false);
+    }
+
+    /// Next or Previous on the tuner: the saved station above or below,
+    /// round the band, where a search has found some; with none saved the
+    /// tuner looks for the next one itself.
+    fn fm_step(&mut self, up: bool) {
+        let Some(khz) = self.local_fm() else { return };
+        let stations = &self.settings.fm_stations;
+        let next = if up { stations.iter().copied().find(|s| *s > khz).or(stations.first().copied()) } else { stations.iter().rev().copied().find(|s| *s < khz).or(stations.last().copied()) };
+        match next {
+            Some(next) => self.fm_play(next),
+            None if self.headphones == Some(true) => {
+                if let Some(local) = &mut self.local {
+                    local.out.push(LocalOut::Seek(up));
+                }
+            }
+            None => self.fm_play(khz),
+        }
+    }
+
+    /// The host's tuner stopped at this frequency after looking for the
+    /// next station.
+    pub fn fm_tuned(&mut self, khz: u32) {
+        if self.local_fm().is_none() || self.local_fm() == Some(khz) || crate::fm::khz_of(&crate::fm::uri(khz)).is_none() {
+            return;
+        }
+        let frequency = self.fm_name(khz);
+        let Some(local) = &mut self.local else { return };
+        local.asked.uri = crate::fm::uri(khz);
+        local.url = local.asked.uri.clone();
+        let uri = local.url.clone();
+        let t = &mut self.local_zone().transport;
+        t.artist = frequency;
+        t.track_uri = uri;
+        self.local_mark(Some(0.0));
+        self.local_remember();
+        self.refresh(|_| false);
+    }
+
+    /// The tuner stopped by itself, or never started: the room shows it
+    /// paused, and Play tries again.
+    pub(super) fn fm_stopped(&mut self) {
+        let Some(local) = &mut self.local else { return };
+        if local.fm().is_none() {
+            return;
+        }
+        local.playing = false;
+        local.held = false;
+        local.out.push(LocalOut::Stop);
+        self.local_mark(None);
     }
 
     fn local_level(&mut self) {

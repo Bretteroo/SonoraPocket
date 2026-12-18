@@ -42,6 +42,27 @@ The interface is new each time the cable goes in. SSH works only over USB and on
 
 A release's runtime is python-build-standalone's CPython for 32-bit ARM with the packages in `devices/y2/requirements.txt`, and Pillow, which `scripts/build-pillow.sh` cross-builds (no published build of it loads on Y2Linux): zlib and libjpeg-turbo as static libraries, then Pillow with only JPEG and PNG, against the player's Python headers. It needs `cmake` and `make`, and keeps its downloads and build in `~/.cache/sonora-pocket/pillow-build`. The release build then compiles the backend, the packages and the standard library to bytecode with the same CPython for this computer (`HOST_PY_FILE` in `device.env`), so that the player never compiles them: loading the backend takes about 7 seconds with bytecode and 24 without. Change `RUNTIME_ID` whenever any of this changes.
 
+## Headphones and FM radio
+
+The codec's plug detector reports wired headphones two ways: as the switch `SW_HEADPHONE_INSERT` of the input device "Y2Audio Headphone", and as `/sys/bus/i2c/devices/*-0030/y2_hp/jack`, whose `state=` is 1 with a plug in, 0 with none and -1 before it has looked. It looks only while the codec is powered (the screen on, or a stream open), so a plug moved with the screen off shows when the screen comes on. `Y2Jack` in `src/sound.rs` reads both; the runtime watches the switch (`runtime/src/jack.rs`) and tells the app.
+
+The card's two outputs, "Speaker" and "Headphone", do not switch under a running stream, and a plug put in under the speaker turns the speaker off and nothing on. So at each change of the plug the runtime closes the output and opens it again, and `route` in `src/sound.rs` switches on whichever the card then allows. The app pauses what "This device" plays when its headphones are pulled, so the speaker never starts by itself.
+
+The FM tuner is part of the MediaTek radio chip. Y2Linux's driver shows it as files under `/sys/devices/platform/18070000.connectivity/fm/`, for root: `power`, `frequency` (kHz), `seek`, `scan` and `state` (`src/fm.rs`). Its sound arrives only as the capture stream "Y2 FM Capture" on the sound card, at 48 kHz; the runtime reads it, brings it to the card's 44.1 kHz and plays it through the same output as everything else (`runtime/src/fm.rs`), Bluetooth included. Three things to know:
+
+- The headphone cable is the antenna, also when the sound goes to Bluetooth. Without wired headphones the FM Radio page only asks for them.
+- The tuner needs MediaTek's two files `mt6627_fm_v1_patch.bin` and `mt6627_fm_v1_coeff.bin` under `/lib/firmware/mediatek/mt6582/`, from the same `system.img` as the Wi-Fi firmware. A player set up before Y2Linux had FM may lack them; Y2Linux's `docs/FM-RADIO.md` says how to add them. The page says so when they are missing.
+- Y2Linux switches the tuner off before the player sleeps and leaves it off. Play always switches it on and tunes again.
+
+To try the tuner on a player without the interface (stop nothing; it only must not run while the app itself plays FM):
+
+```
+$Y2_SSH /data/apps/sonora/current/sonora-pocket --tuner                     # search the band and list what is found
+$Y2_SSH /data/apps/sonora/current/sonora-pocket --tuner 98500 --seconds 10  # play 98.5 MHz quietly
+```
+
+In the simulator, `--fm` gives the made-up player a tuner and `--headphones in|out` plugs its headphones in and out.
+
 ## The owners' package
 
 ```

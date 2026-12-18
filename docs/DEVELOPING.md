@@ -86,6 +86,7 @@ cargo run -p sonora-sim -- --device x1 --snapshot out.png --keys s,d --style cit
 - `install_root`: the folder the app is installed in, with `versions/`, `runtimes/`, `current` and the rest that `update/` keeps there.
 - `keys`: the names of the player's input devices (as in `/sys/class/input/*/device/name`) and what each key code means. A wheel is two codes, `Forward` and `Back`; a player without one can give the same meaning to two buttons.
 - `sound`: the ALSA device to play the player's own sound on, and anything to switch on around a stream (an amplifier, the speaker or headphone path). `sonora_runtime::mixer` sets a card's controls and names a Bluetooth stream.
+- `headphones` and `tuner`, optional: the input device whose switch reports a plug in the headphone jack, so that the sound follows it, and an FM tuner whose sound arrives on an ALSA capture device, which adds FM Radio to the player's own room.
 - `panel`, optional: brightness, the backlight, and the battery's charge. Where the kernel shows them under `/sys/class`, `sonora_runtime::panel::SysfsPanel` is the whole of it.
 - `network`, optional: whether the player is online, and how to switch Wi-Fi on if its system keeps a switch.
 - `platform`, optional: the duties the player's system gives its foreground app, if it gives any: questions before sleep and after waking, a record that the first frame is up, shutdown, asking to sleep. Without one, the app takes none of these duties and never asks for sleep.

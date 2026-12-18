@@ -44,6 +44,16 @@ pub trait Device: Send + Sync + 'static {
     /// Its sound output.
     fn sound(&self) -> Arc<dyn SoundCard>;
 
+    /// Its headphone jack, where the player can tell that a plug is in it.
+    fn headphones(&self) -> Option<Arc<dyn Headphones>> {
+        None
+    }
+
+    /// Its FM tuner, on a player that has one.
+    fn tuner(&self) -> Option<Arc<dyn Tuner>> {
+        None
+    }
+
     /// Wi-Fi, where the player has it.
     /// Bluetooth, on a player that has it.
     fn bluetooth(&self) -> Option<Arc<dyn BluetoothRadio>> {
@@ -207,6 +217,50 @@ pub trait SoundCard: Send + Sync {
     fn lease(&self) -> Option<Box<dyn Send>> {
         Some(Box::new(()))
     }
+}
+
+/// The headphone jack of a player that reports a plug as an input
+/// device's switch (`SW_HEADPHONE_INSERT`), as ALSA's jacks do.
+pub trait Headphones: Send + Sync {
+    /// The input device's name.
+    fn switch(&self) -> &'static str;
+
+    /// Whether headphones are in, given what the switch says. A player
+    /// whose detector also knows when it has not looked yet answers none
+    /// then, and is asked again each second until it knows.
+    fn plugged(&self, switch: bool) -> Option<bool> {
+        Some(switch)
+    }
+}
+
+/// An FM tuner. Its sound arrives on an ALSA capture device, and the
+/// runtime plays it (`fm::Radio`). Every call may take a while and is
+/// made off the main loop.
+pub trait Tuner: Send + Sync {
+    /// Why the tuner cannot be used at all, if it cannot.
+    fn fault(&self) -> Option<sonora_ui::fm::Fault> {
+        None
+    }
+    /// Switch it on or off.
+    fn power(&self, on: bool) -> Result<(), sonora_ui::fm::Fault>;
+    fn powered(&self) -> bool;
+    /// Tune to a frequency, in kHz.
+    fn tune(&self, khz: u32) -> Result<(), sonora_ui::fm::Fault>;
+    /// Look for the next station up or down from where it is. Where it
+    /// stopped, or none if it found nothing.
+    fn seek(&self, up: bool) -> Option<u32>;
+    /// Search the band, which takes some seconds: each frequency found,
+    /// in kHz, with its level in dBm.
+    fn scan(&self) -> Result<Vec<(u32, i32)>, sonora_ui::fm::Fault>;
+    /// How far the search under way has got, 0 to 100.
+    fn scan_progress(&self) -> u8 {
+        0
+    }
+    /// Give up the search under way; `scan` then returns.
+    fn stop_scan(&self) {}
+    /// The ALSA device its sound is read from, sixteen-bit stereo, and
+    /// the rate it arrives at.
+    fn capture(&self) -> Option<(CString, u32)>;
 }
 
 /// Bluetooth headphones and speakers, as the system has them.

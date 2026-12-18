@@ -13,11 +13,18 @@
 //! The stream is opened and prepared first, which powers the codec on the
 //! players met so far; only then is the player asked to switch its output
 //! on (`SoundCard::route`), and that is undone when the stream closes.
+//! Where the sound goes is chosen then and not again while the stream is
+//! open, so when it should go somewhere else (headphones plugged in or
+//! pulled out, a Bluetooth device come or gone) the output is closed and
+//! opened again (`Audio::reopen`).
+//!
+//! `Capture` is the other direction: sound read from a device, for a
+//! player whose tuner's sound arrives that way.
 
 use std::ffi::{c_char, c_int, c_long, c_uint, c_void, CStr};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -36,7 +43,9 @@ struct Alsa {
     open: unsafe extern "C" fn(*mut Pcm, *const c_char, c_int, c_int) -> c_int,
     set_params: unsafe extern "C" fn(Pcm, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int,
     writei: unsafe extern "C" fn(Pcm, *const c_void, c_ulong) -> c_long,
+    readi: unsafe extern "C" fn(Pcm, *mut c_void, c_ulong) -> c_long,
     recover: unsafe extern "C" fn(Pcm, c_int, c_int) -> c_int,
+    start: unsafe extern "C" fn(Pcm) -> c_int,
     drain: unsafe extern "C" fn(Pcm) -> c_int,
     close: unsafe extern "C" fn(Pcm) -> c_int,
 }
@@ -59,11 +68,71 @@ impl Alsa {
                 open: std::mem::transmute(get(c"snd_pcm_open")?),
                 set_params: std::mem::transmute(get(c"snd_pcm_set_params")?),
                 writei: std::mem::transmute(get(c"snd_pcm_writei")?),
+                readi: std::mem::transmute(get(c"snd_pcm_readi")?),
                 recover: std::mem::transmute(get(c"snd_pcm_recover")?),
+                start: std::mem::transmute(get(c"snd_pcm_start")?),
                 drain: std::mem::transmute(get(c"snd_pcm_drain")?),
                 close: std::mem::transmute(get(c"snd_pcm_close")?),
             })
         }
+    }
+}
+
+/// Sound read from an ALSA device: sixteen-bit stereo at the rate asked
+/// for, which the device must have. Closed when dropped.
+pub struct Capture {
+    lib: Alsa,
+    pcm: Pcm,
+}
+
+impl Capture {
+    pub fn open(device: &CStr, rate: u32) -> Option<Capture> {
+        let lib = Alsa::load()?;
+        let mut pcm: Pcm = std::ptr::null_mut();
+        // SND_PCM_STREAM_CAPTURE 1, blocking.
+        if unsafe { (lib.open)(&mut pcm, device.as_ptr(), 1, 0) } < 0 {
+            eprintln!("audio: cannot open {device:?} to read from");
+            return None;
+        }
+        // S16_LE 2, RW_INTERLEAVED 3, two channels, the rate as it is, a
+        // tenth of a second of room.
+        if unsafe { (lib.set_params)(pcm, 2, 3, 2, rate, 0, 100_000) } < 0 {
+            eprintln!("audio: {device:?} refused 16-bit stereo at {rate}");
+            unsafe { (lib.close)(pcm) };
+            return None;
+        }
+        // Started by hand: as set up above, a read smaller than the whole
+        // buffer would wait for a stream that never starts.
+        let started = unsafe { (lib.start)(pcm) };
+        if started < 0 {
+            eprintln!("audio: {device:?} would not start ({started})");
+            unsafe { (lib.close)(pcm) };
+            return None;
+        }
+        Some(Capture { lib, pcm })
+    }
+
+    /// Fill `frames`, waiting for them. The number read, or none when the
+    /// device has stopped for good.
+    pub fn read(&mut self, frames: &mut [[i16; 2]]) -> Option<usize> {
+        let got = unsafe { (self.lib.readi)(self.pcm, frames.as_mut_ptr().cast(), frames.len() as c_ulong) };
+        if got >= 0 {
+            return Some(got as usize);
+        }
+        // An overrun is recovered from, and the stream started again; the
+        // frames lost are gone.
+        if unsafe { (self.lib.recover)(self.pcm, got as c_int, 1) } < 0 {
+            eprintln!("audio: reading stopped ({got})");
+            return None;
+        }
+        unsafe { (self.lib.start)(self.pcm) };
+        Some(0)
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        unsafe { (self.lib.close)(self.pcm) };
     }
 }
 
@@ -108,6 +177,15 @@ impl Stream {
         self.frames.lock().unwrap().len()
     }
 
+    /// Frames of something live (a tuner): when more than `most` are held
+    /// the oldest go, so what is heard never falls far behind.
+    pub fn push_live(&self, add: &[[i16; 2]], most: usize) {
+        let mut frames = self.frames.lock().unwrap();
+        frames.extend(add.iter().copied());
+        let over = frames.len().saturating_sub(most);
+        frames.drain(..over);
+    }
+
     /// Drop what is held and count from nothing again.
     pub fn clear(&self) {
         self.frames.lock().unwrap().clear();
@@ -134,6 +212,11 @@ impl Stream {
 
     fn gain(&self) -> f32 {
         f32::from_bits(self.gain.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_for_test(&self, n: usize) -> usize {
+        self.take(n).len()
     }
 
     /// Up to `n` frames, fewer if fewer have come.
@@ -218,22 +301,33 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
     let mut again = false;
     // Wait for a first sound before touching anything.
     loop {
-        let first = if std::mem::take(&mut again) && stream.is_some() {
-            None
-        } else {
+        let mut first = None;
+        if std::mem::take(&mut again) {
+            // What came while the output was closed still counts: a
+            // stream taken away is not opened for.
+            loop {
+                match rx.try_recv() {
+                    Ok(Job::Sound(sound, gain)) => first = Some((sound, gain)),
+                    Ok(Job::Stream(s)) => stream = s,
+                    Ok(Job::Reopen) => {}
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+        }
+        if first.is_none() && stream.is_none() {
             let Ok(job) = rx.recv() else { return };
             match job {
-                Job::Sound(sound, gain) => Some((sound, gain)),
+                Job::Sound(sound, gain) => first = Some((sound, gain)),
                 Job::Stream(s) => {
                     stream = s;
                     if stream.is_none() {
                         continue;
                     }
-                    None
                 }
                 Job::Reopen => continue,
             }
-        };
+        }
         if alsa.is_none() {
             alsa = Alsa::load();
             if alsa.is_none() {
@@ -241,13 +335,29 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
             }
         }
         let Some(lib) = &alsa else { continue };
-        let Some(_lease) = card.lease() else { continue };
-        let Some((pcm, outlet)) = open_output(lib, card.as_ref()) else { continue };
+        // A stream that plays on is not left silent because the output
+        // could not be had this once: it is tried again shortly.
+        let retry = |again: &mut bool| {
+            if stream.is_some() {
+                *again = true;
+                thread::sleep(Duration::from_millis(500));
+            }
+        };
+        let Some(_lease) = card.lease() else {
+            retry(&mut again);
+            continue;
+        };
+        let Some((pcm, outlet)) = open_output(lib, card.as_ref()) else {
+            retry(&mut again);
+            continue;
+        };
         // S16_LE 2, RW_INTERLEAVED 3, two channels, resampling allowed.
         let latency = outlet.as_ref().map_or(40_000, |o| o.latency_us);
         if unsafe { (lib.set_params)(pcm, 2, 3, 2, RATE, 1, latency) } < 0 {
             eprintln!("audio: the device refused 16-bit stereo at {RATE}");
             unsafe { (lib.close)(pcm) };
+            drop(outlet);
+            retry(&mut again);
             continue;
         }
         // Prepared and not yet started: the outputs may be switched now,

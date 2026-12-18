@@ -11,6 +11,15 @@
 //! powers the amplifier; the switch is put back when the stream closes.
 //! The platform's activity lock is held, shared, while a stream is open.
 //!
+//! The codec's plug detector reports wired headphones as the switch of an
+//! input device, "Y2Audio Headphone", and as a file in sysfs that also
+//! says when it has not looked yet (`Y2Jack`). It looks only while the
+//! codec is powered: with the screen on, or under a stream. A plug put in
+//! under a stream on the speaker turns the speaker off and nothing on,
+//! and a plug pulled leaves the headphone path on, since the outputs do
+//! not switch under a stream; the runtime closes the stream and opens it
+//! again at each change, and the right output is switched on then.
+//!
 //! While Bluetooth headphones or a speaker are connected, sound goes to
 //! them instead, through BlueALSA, with the radio daemon told a stream is
 //! open (so it changes nothing under it) for as long as it is.
@@ -18,7 +27,7 @@
 use std::ffi::CString;
 use std::sync::Mutex;
 
-use sonora_runtime::device::{Outlet, SoundCard};
+use sonora_runtime::device::{Headphones, Outlet, SoundCard};
 use sonora_runtime::{linux, mixer};
 use sonora_ui::bluetooth::Output;
 
@@ -28,6 +37,36 @@ const CARD: &str = "Y2Audio";
 /// Master on the speaker, and on headphones, in dB: the platform player's.
 const SPEAKER_DB: &str = "-3dB";
 const HEADPHONE_DB: &str = "-24dB";
+
+/// The headphone jack.
+pub struct Y2Jack;
+
+/// The detector's own word, under the codec's I2C device: `state=1` with
+/// a plug in, `0` with none, `-1` before it has looked.
+fn jack_state(text: &str) -> Option<bool> {
+    match text.split_whitespace().find_map(|pair| pair.strip_prefix("state="))? {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+impl Headphones for Y2Jack {
+    fn switch(&self) -> &'static str {
+        "Y2Audio Headphone"
+    }
+
+    /// The detector's file where it can be read, which knows "not yet"
+    /// from "out"; else the switch.
+    fn plugged(&self, switch: bool) -> Option<bool> {
+        let files = std::fs::read_dir("/sys/bus/i2c/devices").ok().into_iter().flatten().flatten();
+        let said = files.filter(|entry| entry.file_name().to_string_lossy().ends_with("-0030")).find_map(|entry| std::fs::read_to_string(entry.path().join("y2_hp/jack")).ok());
+        match said {
+            Some(text) => jack_state(&text),
+            None => Some(switch),
+        }
+    }
+}
 
 /// Whether the Bluetooth device of this address is connected and ready
 /// to play.
@@ -66,10 +105,14 @@ impl SoundCard for Y2Sound {
         mixer::card_pcm(CARD)
     }
 
-    /// The speaker when no plug is in (and the owner lets it play), else
-    /// the headphones, at its level.
+    /// The speaker when no plug is in and no Bluetooth headphones are
+    /// connected, else the headphones, at its level. The card refuses the
+    /// speaker over a plug, but only once its detector has looked, which
+    /// just after the codec powers up it may not have: a moment later it
+    /// would turn the speaker off and leave nothing on. So the detector's
+    /// last word is asked first.
     fn route(&self) -> Option<Box<dyn Send>> {
-        let speaker = self.output.lock().unwrap().speaker;
+        let speaker = self.output.lock().unwrap().speaker && Y2Jack.plugged(false) != Some(true);
         mixer::set(CARD, "Master", SPEAKER_DB);
         if let Some(on) = speaker.then(|| mixer::switch_on(CARD, "Speaker")).flatten() {
             return Some(Box::new(on));
@@ -101,5 +144,18 @@ impl SoundCard for Y2Sound {
             return Some(Box::new(()));
         }
         linux::shared_lock("/run/y2/activity.lock", true).map(|lock| Box::new(lock) as Box<dyn Send>)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::jack_state;
+
+    #[test]
+    fn the_detector_says_in_out_or_not_yet() {
+        assert_eq!(jack_state("state=1 empty_reads=0 speaker_offs=1\n"), Some(true));
+        assert_eq!(jack_state("state=0 empty_reads=3 speaker_offs=0\n"), Some(false));
+        assert_eq!(jack_state("state=-1 empty_reads=0 speaker_offs=0\n"), None);
+        assert_eq!(jack_state(""), None);
     }
 }

@@ -64,6 +64,7 @@ pub enum Request {
 pub struct Output {
     /// A connected Bluetooth device, by address; none is the player's jack.
     pub bluetooth: Option<String>,
-    /// The speaker plays while nothing is plugged into the jack.
+    /// The speaker may play while nothing is plugged into the jack: not
+    /// so while Bluetooth headphones or a speaker are connected.
     pub speaker: bool,
 }

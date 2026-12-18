@@ -273,6 +273,7 @@ impl SystemUpdate {
 /// A style in a settings file: its id. A number, from before styles had
 /// ids, is still read.
 mod doom_page;
+mod fm_radio;
 mod home_ring;
 mod local_room;
 mod outputs;
@@ -351,8 +352,8 @@ pub struct Settings {
     /// The Bluetooth device the player's sound goes to while it is
     /// connected, by address; empty for the headphone jack.
     pub local_output: String,
-    /// The speaker plays while nothing is plugged into the jack.
-    pub local_speaker: bool,
+    /// The FM stations the last search found, in kHz.
+    pub fm_stations: Vec<u32>,
     /// What the player itself last played, shown again, paused, when the
     /// app starts.
     pub local_last: Option<LocalMemory>,
@@ -386,7 +387,7 @@ impl Default for Settings {
             local_volume: 40,
             local_crossfade: false,
             local_output: String::new(),
-            local_speaker: true,
+            fm_stations: Vec::new(),
             local_last: None,
             haptics: "light".to_owned(),
         }
@@ -777,6 +778,12 @@ pub struct App {
     /// What Bluetooth has, once the host has said; none on a player without it.
     bluetooth: Option<crate::bluetooth::Bluetooth>,
     bt_requests: Vec<crate::bluetooth::Request>,
+    /// Wired headphones are in the player's jack; none where the player
+    /// cannot tell, or has not said yet.
+    headphones: Option<bool>,
+    /// The player's FM tuner, on a player that has one.
+    fm: Option<crate::fm::Fm>,
+    fm_requests: Vec<crate::fm::Request>,
     /// The Wi-Fi screen on the stack was put there unasked, at this depth.
     wifi_shown: Option<usize>,
     pub(crate) toast_left: f32,
@@ -1037,6 +1044,9 @@ impl App {
             wifi_requests: Vec::new(),
             bluetooth: None,
             bt_requests: Vec::new(),
+            headphones: None,
+            fm: None,
+            fm_requests: Vec::new(),
             wifi_shown: None,
             toast_left: 0.0,
             toast_leaving: None,
@@ -1446,6 +1456,7 @@ impl App {
             Kind::ScanAsk(_) => return self.t(Key::ScanAsk).to_owned(),
             Kind::ForgetNetworkAsk(name) => return strings::fill(self.t(Key::ForgetAskWords), &[("name", name)]),
             Kind::Bluetooth => return self.bluetooth_prose(),
+            Kind::FmRadio => return self.fm_prose(),
             Kind::BtForgetAsk(address) => return self.bt_forget_prose(address),
             Kind::BtPairAsk => return self.bt_pair_prose(),
             Kind::ShareRemoveAsk(household, id) => {
@@ -2638,7 +2649,7 @@ impl App {
                 let sleeping = self.sleep_seconds().map(|left| sleep_clock(left)).unwrap_or_default();
                 rows.push(Entry::opens(t(Key::AlarmsTimers), Kind::AlarmsTimers(false)).lit(!sleeping.is_empty()).value(sleeping).lead("Moon"));
                 // The player's own track is not a speaker's, which Info asks about.
-                rows.push(Entry { dim: !loaded || tr.fixed(), ..Entry::opens(t(Key::InfoOptions), Kind::Info).with(Action::OpenInfo(None)).lead("Info") });
+                rows.push(Entry { dim: !loaded || tr.fixed() || (local && self.local_fm().is_some()), ..Entry::opens(t(Key::InfoOptions), Kind::Info).with(Action::OpenInfo(None)).lead("Info") });
                 if !local {
                     rows.push(match zone.group_members.len() {
                         0 | 1 => Entry::opens(t(Key::RoomSettings), Kind::RoomSetup(zone.uuid.clone())),
@@ -3060,7 +3071,8 @@ impl App {
                 Entry::opens(t(Key::Wifi), Kind::Wifi).value(self.wifi.connected.clone().unwrap_or_default()),
             ]
             .into_iter()
-            .chain(self.has_bluetooth().then(|| [Entry::opens(t(Key::BluetoothWords), Kind::Bluetooth).value(self.bluetooth_label()), Entry::opens(t(Key::OutputWords), Kind::Output).value(self.output_label())]).into_iter().flatten())
+            .chain(self.has_bluetooth().then(|| Entry::opens(t(Key::BluetoothWords), Kind::Bluetooth).value(self.bluetooth_label())))
+            .chain(self.has_outputs().then(|| Entry::opens(t(Key::OutputWords), Kind::Output).value(self.output_label())))
             .chain([
                 Entry::opens(t(Key::AboutSystem), Kind::About).say(t(Key::SayAbout)),
                 Entry::opens(t(Key::AboutPocket), Kind::AboutSonora),
@@ -3222,6 +3234,7 @@ impl App {
             Kind::ForgetNetworkAsk(name) => vec![Entry::new(t(Key::ForgetWords), Action::ForgetNetwork(name.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::Bluetooth => self.bluetooth_entries(),
             Kind::Output => self.output_entries(),
+            Kind::FmRadio => self.fm_entries(),
             Kind::BtDevice(address) => self.bt_device_entries(address),
             Kind::BtForgetAsk(address) => vec![Entry::new(t(Key::ForgetWords), Action::BtForget(address.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::BtPairAsk => vec![Entry::new(t(Key::BluetoothPair), Action::BtConfirm(true)), Entry::new(t(Key::Cancel), Action::BtConfirm(false))],
@@ -4676,6 +4689,10 @@ impl App {
             let count = zone.transport.queue_length;
             let detail = [self.group_name(zone), if count > 0 { count.to_string() } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
             rows.push(Entry::opens(t(Key::Queue), Kind::Queue).detail(detail).menu_lead("Queue"));
+        }
+        // The player's own tuner, for the player's own room.
+        if self.is_local() && self.fm.is_some() {
+            rows.push(Entry::opens(t(Key::FmRadio), Kind::FmRadio).menu_lead("Radio"));
         }
         let Some(h) = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)) else { return rows };
         // Update Now heads the system's rows while its speakers have an
@@ -6592,6 +6609,13 @@ impl App {
             let start = chosen;
             list.jump(start.unwrap_or(0));
         }
+        // The stations open at the one the tuner is on, and the outputs
+        // at the one that has the sound.
+        if matches!(list.kind, Kind::FmRadio | Kind::Output) {
+            if let Some(at) = list.entries.iter().position(|e| matches!(e.mark, Mark::Playing | Mark::Paused | Mark::Checked)) {
+                list.jump(at);
+            }
+        }
         // Now Playing's list opens on its first row that can be chosen:
         // the alarm's Stop, Now Playing, or Music when nothing plays.
         if list.kind == Kind::NowMenu {
@@ -7747,7 +7771,15 @@ impl App {
                 self.pop();
                 self.stack.push(Screen::Entry(entry));
             }
-            action @ (Action::BtPower | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtForget(_) | Action::BtConfirm(_) | Action::OutputJack | Action::OutputBluetooth(_) | Action::OutputSpeaker) => self.bluetooth_act(action),
+            action @ (Action::BtPower | Action::BtScan | Action::BtPair(_) | Action::BtConnect(_) | Action::BtDisconnect(_) | Action::BtForget(_) | Action::BtConfirm(_) | Action::OutputJack | Action::OutputBluetooth(_)) => self.bluetooth_act(action),
+            Action::FmScan => self.fm_scan(),
+            Action::FmPlay(khz) => {
+                self.fm_play(khz);
+                // On to Now Playing, with the stations kept under it for Back.
+                if self.local_fm().is_some() {
+                    self.stack.push(Screen::Now);
+                }
+            }
             Action::ForgetNetwork(name) => {
                 // The network the player is on: off it, nothing here works,
                 // so back to where a new player starts.
@@ -7910,6 +7942,7 @@ impl App {
     pub fn tick(&mut self, real_dt: f32) -> bool {
         let real_dt = real_dt.max(0.0);
         let dt = real_dt.min(0.25);
+        self.fm_watch();
         let mut dirty = std::mem::take(&mut self.dirty);
         // The flag on the language page sways, and light runs across it.
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Languages) {

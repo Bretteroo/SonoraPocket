@@ -34,6 +34,7 @@ pub mod ring;
 pub mod room_icon;
 pub mod row_glyph;
 pub mod flag;
+pub mod fm;
 pub mod sample;
 pub mod slider;
 pub mod splash;
