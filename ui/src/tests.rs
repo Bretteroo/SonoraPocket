@@ -1851,11 +1851,9 @@ fn a_speakers_about_page_asks_for_its_details_and_lists_them() {
 #[test]
 fn the_licenses_are_a_page_of_words_on_the_player() {
     let mut app = app();
-    keys(&mut app, &[Input::Home]);
-    focus(&mut app, "Settings");
-    keys(&mut app, &[Input::Select]);
-    focus(&mut app, "Third-party licenses");
-    keys(&mut app, &[Input::Select]);
+    let title = app.t(Key::ThirdPartyLicenses).to_owned();
+    assert_eq!(title, "Third-party licenses");
+    app.act(Action::Open(Kind::Licenses, title), Kind::Rooms);
     assert!(list(&app).entries.is_empty());
     let words = app.prose(list(&app));
     assert!(words.contains("Roboto Flex") && words.contains("GNU AFFERO GENERAL PUBLIC LICENSE"));

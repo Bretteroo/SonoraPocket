@@ -188,6 +188,10 @@ impl App {
                 let mark = if output.bluetooth.as_deref() == Some(d.address.as_str()) { Mark::Checked } else { Mark::None };
                 rows.push(Entry::new(d.name.clone(), Action::OutputBluetooth(d.address.clone())).detail(t(Key::BluetoothWords)).mark(mark));
             }
+            // With nothing connected to choose, the way to connect something.
+            if !bt.devices.iter().any(|d| d.playable()) {
+                rows.push(Entry::opens(t(Key::BluetoothWords), Kind::Bluetooth).value(self.bluetooth_label()));
+            }
         }
         rows
     }
