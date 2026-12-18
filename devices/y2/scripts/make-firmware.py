@@ -270,15 +270,36 @@ def main():
             "The boot splash is Y2Linux's (MIT), changed to show Sonora Pocket's load screen;\n"
             "its source is devices/y2/splash in the Sonora Pocket repository.\n"
         )
+        # The same images put Sonora Pocket back in front after a system
+        # update: a second scatter file writes the boot image and the
+        # system only, and keeps the player's data.
+        (package / RESTORE_SCATTER).write_text(restore_scatter((release / SCATTER).read_text()))
+        (package / "RESTORE.txt").write_text(
+            "After a Y2Linux system update the player starts Reborn again. To put Sonora Pocket\n"
+            "back in front without erasing anything (music, settings, Wi-Fi and Sonora Pocket\n"
+            f"itself stay), choose Download Only in SP Flash Tool and load {RESTORE_SCATTER}\n"
+            f"from this folder instead of {SCATTER}.\n"
+            "Exactly two rows are ticked: BOOTIMG and ANDROID. Never tick any other row.\n"
+            f"Use it only on a player whose system is Y2Linux {versions.get('release_version')}, the one in this package.\n"
+        )
         files = sorted(p.name for p in package.iterdir())
         (package / "SHA256SUMS").write_text("".join(f"{sha256(package / f)}  {f}\n" for f in files))
 
+        # One file is the whole release. Its name carries no version, so
+        # the newest is always at one address, and a player's updater reads
+        # its update out of it: the signed manifest and the two archives lie
+        # in update/, kept as they are (not compressed), so each can be
+        # fetched by itself as a stretch of the package.
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
-        zipped = out / f"{name}.zip"
+        zipped = out / "Sonora-Pocket-Y2.zip"
         with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             for f in sorted(package.iterdir()):
                 z.write(f, f"{name}/{f.name}")
+            for f in (dist / "manifest-y2.json", app_tar, runtime_tar):
+                z.write(f, f"{name}/update/{f.name}", compress_type=zipfile.ZIP_STORED)
+        if zipped.stat().st_size >= 1 << 32:
+            fail("the package is past four gigabytes, which the updater does not read")
         print(f"{zipped} ({zipped.stat().st_size // (1 << 20)} MB)")
 
 

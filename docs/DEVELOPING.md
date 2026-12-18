@@ -149,6 +149,7 @@ Keep the `.pem` file private, and leave the change to `update/release-key.pub` o
 What an update checks, so that you know what your player's files have to say:
 
 - Each player reads its own manifest, `manifest-<id>.json`, and refuses one that names another player.
+- A published release is one file for each player, the package its owners install from (`Sonora-Pocket-<ID>.zip`, the id in capitals, no version in the name). The manifest and the two archives lie inside it in a folder `update/`, stored without compression, and the player's updater fetches each one as a stretch of the package, so it downloads only what it installs. A player's packaging script puts them there (`devices/y2/scripts/make-firmware.py` is the example).
 - An update is installed only if its manifest is signed and each download matches it.
 - The manifest carries the number of the contract with the player's system that the version was written against (the `api` line of the player's `PLATFORM` file, or 0 for a player without one). A player whose system has another number is not offered it.
 - The version before stays on the player. If the new one fails to start three times, the player goes back to it.

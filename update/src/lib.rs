@@ -36,7 +36,12 @@ use serde_json::Value;
 use sonora_ui::app::Update;
 
 /// Where releases are published, unless `<root>/update-url` names
-/// another place. Each player's manifest is `manifest-<player>.json` there.
+/// another place. A release is one package for each player, the one its
+/// owner installs from (`Sonora-Pocket-<PLAYER>.zip`), and the update is
+/// read out of it: the manifest, and the parts the manifest names, each
+/// fetched by itself, so a player downloads only what it will install.
+/// A place named in `update-url` may be a package (it ends in `.zip`) or a
+/// manifest lying beside its files.
 const RELEASES: &str = match option_env!("SONORA_POCKET_RELEASES") {
     Some(url) => url,
     None => "https://github.com/Bretteroo/SonoraPocket/releases/latest/download",
@@ -105,6 +110,9 @@ struct Part {
     url: String,
     sha256: String,
     size: u64,
+    /// Where the part starts in what `url` names, for one that lies inside
+    /// a package.
+    at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,8 +166,134 @@ fn plain_name(name: &str) -> bool {
 }
 
 /// The manifest of player `device`'s releases at `releases`.
+#[cfg(test)]
 fn manifest_url(releases: &str, device: &str) -> String {
     format!("{}/manifest-{device}.json", releases.trim_end_matches('/'))
+}
+
+/// Player `device`'s package at `releases`.
+fn package_url(releases: &str, device: &str) -> String {
+    format!("{}/Sonora-Pocket-{}.zip", releases.trim_end_matches('/'), device.to_ascii_uppercase())
+}
+
+/// A stretch of a file somewhere else: its last bytes, or some from a place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stretch {
+    Last(u64),
+    From(u64, u64),
+}
+
+/// One file in a package: where its record starts, and its length there.
+#[derive(Clone, Debug, PartialEq)]
+struct Member {
+    name: String,
+    record: u64,
+    size: u64,
+    /// Kept as it is, not compressed: only such a file can be fetched as
+    /// a stretch of the package.
+    stored: bool,
+}
+
+const PACKAGE_END: u64 = 64 * 1024;
+const PACKAGE_MEMBERS: usize = 4096;
+
+fn le(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
+    bytes.get(at..at + len).map(|b| b.iter().rev().fold(0u64, |n, &x| n << 8 | u64::from(x)))
+}
+
+/// The files a package holds, from its directory, which lies at its end.
+fn package_members(fetch: &dyn Fn(Stretch) -> Result<Vec<u8>, String>) -> Result<Vec<Member>, String> {
+    let unreadable = || "the package is not readable".to_owned();
+    let end = fetch(Stretch::Last(PACKAGE_END))?;
+    let at = (0..end.len().saturating_sub(21)).rev().find(|&i| end[i..i + 4] == [0x50, 0x4b, 5, 6]).ok_or_else(unreadable)?;
+    let (count, size, start) = (le(&end, at + 10, 2).ok_or_else(unreadable)? as usize, le(&end, at + 12, 4).ok_or_else(unreadable)?, le(&end, at + 16, 4).ok_or_else(unreadable)?);
+    // A package past four gigabytes keeps these elsewhere; none is.
+    if count > PACKAGE_MEMBERS || size > 4 * 1024 * 1024 || start == u64::from(u32::MAX) {
+        return Err(unreadable());
+    }
+    let directory = if size as usize <= at { end[at - size as usize..at].to_vec() } else { fetch(Stretch::From(start, size))? };
+    let (mut members, mut i) = (Vec::new(), 0usize);
+    for _ in 0..count {
+        if directory.get(i..i + 4) != Some(&[0x50, 0x4b, 1, 2]) {
+            return Err(unreadable());
+        }
+        let field = |at: usize, len: usize| le(&directory, i + at, len).ok_or_else(unreadable);
+        let (name_len, extra, comment) = (field(28, 2)? as usize, field(30, 2)? as usize, field(32, 2)? as usize);
+        let name = directory.get(i + 46..i + 46 + name_len).and_then(|b| std::str::from_utf8(b).ok()).ok_or_else(unreadable)?.to_owned();
+        members.push(Member { name, record: field(42, 4)?, size: field(20, 4)?, stored: field(10, 2)? == 0 && field(20, 4)? == field(24, 4)? });
+        i += 46 + name_len + extra + comment;
+    }
+    Ok(members)
+}
+
+/// Where a member's own bytes start: past its record's heading.
+fn member_start(member: &Member, fetch: &dyn Fn(Stretch) -> Result<Vec<u8>, String>) -> Result<u64, String> {
+    let head = fetch(Stretch::From(member.record, 30))?;
+    if head.get(..4) != Some(&[0x50, 0x4b, 3, 4]) {
+        return Err("the package is not readable".into());
+    }
+    Ok(member.record + 30 + le(&head, 26, 2).unwrap_or(0) + le(&head, 28, 2).unwrap_or(0))
+}
+
+/// The manifest for `device` in the package at `url`, its parts placed in
+/// the package.
+fn package_manifest(url: &str, device: &str, key: &str, fetch: &dyn Fn(Stretch) -> Result<Vec<u8>, String>) -> Result<Manifest, String> {
+    let members = package_members(fetch)?;
+    let wanted = format!("update/manifest-{device}.json");
+    let listed = members.iter().find(|m| m.name == wanted || m.name.ends_with(&format!("/{wanted}"))).ok_or("the package holds no update for this player")?;
+    let folder = &listed.name[..listed.name.len() - format!("manifest-{device}.json").len()];
+    let within = |name: &str| -> Result<(u64, u64), String> {
+        let member = members.iter().find(|m| m.name == format!("{folder}{name}")).ok_or(format!("the package lacks {name}"))?;
+        if !member.stored {
+            return Err(format!("{name} is compressed in the package"));
+        }
+        Ok((member_start(member, fetch)?, member.size))
+    };
+    let (at, size) = within(&format!("manifest-{device}.json"))?;
+    if size > MANIFEST_LIMIT {
+        return Err("the manifest is not readable".into());
+    }
+    let text = String::from_utf8(fetch(Stretch::From(at, size))?).map_err(|_| "the manifest is not readable".to_owned())?;
+    let mut manifest = parse_manifest(&text, "package:/manifest", key)?;
+    for part in [&mut manifest.app, &mut manifest.runtime] {
+        let name = part.url.strip_prefix("package:/").filter(|n| plain_name(n)).ok_or("the manifest names a part outside the package")?.to_owned();
+        let (at, size) = within(&name)?;
+        if size != part.size {
+            return Err("the package does not match its manifest".into());
+        }
+        (part.url, part.at) = (url.to_owned(), Some(at));
+    }
+    Ok(manifest)
+}
+
+/// A stretch of what `url` names, over the network.
+fn fetch_stretch(url: &str, stretch: Stretch) -> Result<Vec<u8>, String> {
+    let (range, most) = match stretch {
+        Stretch::Last(n) => (format!("bytes=-{n}"), n),
+        Stretch::From(at, n) => (format!("bytes={at}-{}", at + n.max(1) - 1), n),
+    };
+    if most > 8 * 1024 * 1024 {
+        return Err("the package is not readable".into());
+    }
+    let response = agent().get(url).set("Range", &range).call().map_err(short)?;
+    // The whole file in answer means the place does not give stretches.
+    if response.status() != 206 {
+        return Err("the release's host does not serve parts of a file".into());
+    }
+    let mut bytes = Vec::new();
+    response.into_reader().take(most).read_to_end(&mut bytes).map_err(|e| e.kind().to_string())?;
+    Ok(bytes)
+}
+
+/// The newest manifest at `url`, which names a package or a manifest.
+fn fetch_manifest(url: &str, device: &str, key: &str) -> Result<Manifest, String> {
+    if url.ends_with(".zip") {
+        return package_manifest(url, device, key, &|stretch| fetch_stretch(url, stretch));
+    }
+    let response = agent().get(url).call().map_err(short)?;
+    let mut text = String::new();
+    response.into_reader().take(MANIFEST_LIMIT).read_to_string(&mut text).map_err(|e| e.kind().to_string())?;
+    parse_manifest(&text, url, key)
 }
 
 /// Read a manifest and check its signature against `key` (hex).
@@ -171,7 +305,7 @@ fn parse_manifest(text: &str, base: &str, key: &str) -> Result<Manifest, String>
         // A bare file name sits beside the manifest.
         let url = if url.contains("://") { url } else { format!("{}/{url}", base.rsplit_once('/').map_or(base, |(dir, _)| dir)) };
         let size = v.get("size").and_then(Value::as_u64).ok_or("the manifest lacks size")?;
-        Ok(Part { url, sha256: string(v, "sha256")?.to_lowercase(), size })
+        Ok(Part { url, sha256: string(v, "sha256")?.to_lowercase(), size, at: None })
     };
     let app = value.get("app").ok_or("the manifest lacks app")?;
     let runtime = value.get("runtime").ok_or("the manifest lacks runtime")?;
@@ -253,7 +387,16 @@ fn download(part: &Part, to: &Path, mut progress: impl FnMut(u64)) -> Result<(),
     if part.size > PART_LIMIT {
         return Err("the update is larger than this player accepts".into());
     }
-    let response = agent().get(&part.url).call().map_err(short)?;
+    let response = match part.at {
+        Some(at) => {
+            let response = agent().get(&part.url).set("Range", &format!("bytes={at}-{}", at + part.size.max(1) - 1)).call().map_err(short)?;
+            if response.status() != 206 {
+                return Err("the release's host does not serve parts of a file".into());
+            }
+            response
+        }
+        None => agent().get(&part.url).call().map_err(short)?,
+    };
     let mut reader = response.into_reader().take(part.size + 1);
     let mut file = fs::File::create(to).map_err(|e| e.to_string())?;
     let mut hash = digest::Context::new(&digest::SHA256);
@@ -402,7 +545,7 @@ impl Updater {
     }
 
     fn url(&self) -> String {
-        fs::read_to_string(self.root.join("update-url")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| manifest_url(RELEASES, &self.device))
+        fs::read_to_string(self.root.join("update-url")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| package_url(RELEASES, &self.device))
     }
 
     /// Look for a newer version. The answer comes as news.
@@ -415,15 +558,7 @@ impl Updater {
         let (system_found, pending) = (self.system_found.clone(), self.root.join(SYSTEM_PENDING));
         let refused = fs::read_to_string(self.root.join("state/refused")).ok().map(|s| s.trim().to_owned());
         thread::spawn(move || {
-            let result = agent()
-                .get(&url)
-                .call()
-                .map_err(short)
-                .and_then(|response| {
-                    let mut text = String::new();
-                    response.into_reader().take(MANIFEST_LIMIT).read_to_string(&mut text).map_err(|e| e.kind().to_string())?;
-                    parse_manifest(&text, &url, RELEASE_KEY)
-                });
+            let result = fetch_manifest(&url, &device, RELEASE_KEY);
             // The system release this version bundles is offered once this
             // version runs, so the app half is always in place first.
             let offer = match &result {
@@ -584,6 +719,94 @@ mod tests {
         assert_eq!(m.device, "y2");
         assert_eq!(manifest_url("https://example.com/releases/", "y2"), "https://example.com/releases/manifest-y2.json");
         assert_eq!(m.runtime_id, "py3.13-1");
+    }
+
+    /// A package as a release builds it: each file kept as it is, the
+    /// directory at the end.
+    fn package(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let (mut zip, mut directory) = (Vec::new(), Vec::new());
+        let put = |to: &mut Vec<u8>, n: u64, len: usize| to.extend_from_slice(&n.to_le_bytes()[..len]);
+        for (name, data) in files {
+            let record = zip.len() as u64;
+            zip.extend_from_slice(&[0x50, 0x4b, 3, 4]);
+            for (n, len) in [(20, 2), (0, 2), (0, 2), (0, 4), (0, 4), (data.len() as u64, 4), (data.len() as u64, 4), (name.len() as u64, 2), (7, 2)] {
+                put(&mut zip, n, len);
+            }
+            zip.extend_from_slice(name.as_bytes());
+            zip.extend_from_slice(b"padding");
+            zip.extend_from_slice(data);
+            directory.extend_from_slice(&[0x50, 0x4b, 1, 2]);
+            for (n, len) in [(20, 2), (20, 2), (0, 2), (0, 2), (0, 4), (0, 4), (data.len() as u64, 4), (data.len() as u64, 4), (name.len() as u64, 2), (0, 2), (0, 2), (0, 2), (0, 2), (0, 4), (record, 4)] {
+                put(&mut directory, n, len);
+            }
+            directory.extend_from_slice(name.as_bytes());
+        }
+        let start = zip.len() as u64;
+        zip.extend_from_slice(&directory);
+        zip.extend_from_slice(&[0x50, 0x4b, 5, 6]);
+        for (n, len) in [(0, 2), (0, 2), (files.len() as u64, 2), (files.len() as u64, 2), (directory.len() as u64, 4), (start, 4), (0, 2)] {
+            put(&mut zip, n, len);
+        }
+        zip
+    }
+
+    fn stretch_of(zip: &[u8], stretch: Stretch) -> Result<Vec<u8>, String> {
+        let (at, n) = match stretch {
+            Stretch::Last(n) => (zip.len().saturating_sub(n as usize), n as usize),
+            Stretch::From(at, n) => (at as usize, n as usize),
+        };
+        zip.get(at..(at + n).min(zip.len())).map(<[u8]>::to_vec).ok_or("past the end".to_owned())
+    }
+
+    #[test]
+    fn an_update_is_read_out_of_the_package_an_owner_installs_from() {
+        // The test manifest's parts, at the sizes it gives them.
+        let m = parse_manifest(TEST_MANIFEST, "https://example.com/releases/manifest.json", TEST_KEY).unwrap();
+        let (app, runtime) = (vec![7u8; m.app.size as usize], vec![9u8; m.runtime.size as usize]);
+        let name = |part: &Part| format!("Sonora-Pocket-Y2-9.9.9/update/{}", part.url.rsplit('/').next().unwrap());
+        let (app_name, runtime_name) = (name(&m.app), name(&m.runtime));
+        let files: Vec<(&str, &[u8])> = vec![
+            ("Sonora-Pocket-Y2-9.9.9/Y2ROOT.img", b"an image"),
+            (&app_name, &app),
+            ("Sonora-Pocket-Y2-9.9.9/update/manifest-y2.json", TEST_MANIFEST.as_bytes()),
+            (&runtime_name, &runtime),
+        ];
+        let zip = package(&files);
+        let url = package_url("https://example.com/releases/", "y2");
+        assert_eq!(url, "https://example.com/releases/Sonora-Pocket-Y2.zip");
+        let found = package_manifest(&url, "y2", TEST_KEY, &|s| stretch_of(&zip, s)).unwrap();
+        assert_eq!(found.version, "9.9.9");
+        // Each part is a stretch of the package, and that stretch is the file.
+        for (part, data) in [(&found.app, &app), (&found.runtime, &runtime)] {
+            assert_eq!(part.url, url);
+            let at = part.at.unwrap() as usize;
+            assert_eq!(&zip[at..at + part.size as usize], data.as_slice());
+        }
+        // A package for another player, or one changed on the way, gives nothing.
+        assert!(package_manifest(&url, "other", TEST_KEY, &|s| stretch_of(&zip, s)).is_err());
+        let mut cut = zip.clone();
+        cut.truncate(zip.len() - 30);
+        assert!(package_manifest(&url, "y2", TEST_KEY, &|s| stretch_of(&cut, s)).is_err());
+        let short = package(&[(&app_name, &app[1..]), ("u/update/manifest-y2.json", TEST_MANIFEST.as_bytes()), (&runtime_name, &runtime)]);
+        assert!(package_manifest(&url, "y2", TEST_KEY, &|s| stretch_of(&short, s)).is_err());
+    }
+
+    /// A release's package, before it is published: the update in it is
+    /// the one the release key signed, and each part is where the package
+    /// says. `SONORA_POCKET_PACKAGE=dist/Sonora-Pocket-Y2.zip cargo test -p
+    /// sonora-update a_built_package -- --ignored`
+    #[test]
+    #[ignore]
+    fn a_built_package_holds_its_update() {
+        let path = std::env::var("SONORA_POCKET_PACKAGE").expect("SONORA_POCKET_PACKAGE names the package");
+        let zip = fs::read(&path).unwrap();
+        let device = std::env::var("SONORA_POCKET_DEVICE").unwrap_or("y2".into());
+        let found = package_manifest("https://example.com/p.zip", &device, RELEASE_KEY, &|s| stretch_of(&zip, s)).unwrap();
+        for part in [&found.app, &found.runtime] {
+            let at = part.at.unwrap() as usize;
+            assert_eq!(hex(digest::digest(&digest::SHA256, &zip[at..at + part.size as usize]).as_ref()), part.sha256);
+        }
+        println!("version {} for {}", found.version, found.device);
     }
 
     #[test]
