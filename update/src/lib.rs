@@ -701,13 +701,13 @@ mod install_tests {
     fn installed(name: &str, with_previous: bool) -> PathBuf {
         let root = std::env::temp_dir().join(format!("sonora-guard-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for version in [VERSION, "0.0.1"] {
+        for version in [VERSION, "0.0.0"] {
             fs::create_dir_all(root.join("versions").join(version)).unwrap();
             fs::write(root.join("versions").join(version).join(PROGRAM), "").unwrap();
         }
         point(&root, "current", &Path::new("versions").join(VERSION)).unwrap();
         if with_previous {
-            point(&root, "previous", Path::new("versions/0.0.1")).unwrap();
+            point(&root, "previous", Path::new("versions/0.0.0")).unwrap();
         }
         root
     }
@@ -723,7 +723,7 @@ mod install_tests {
             assert_eq!(guard_start(&root, Some(&on("1.0.0-test.1"))), Start::Go);
         }
         assert_eq!(guard_start(&root, Some(&on("1.0.0-test.1"))), Start::RolledBack);
-        assert_eq!(pointed(&root, "current").as_deref(), Some("0.0.1"));
+        assert_eq!(pointed(&root, "current").as_deref(), Some("0.0.0"));
         fs::remove_dir_all(root).unwrap();
 
         // After a system update: an older Sonora would not help.
