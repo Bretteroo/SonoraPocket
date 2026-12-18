@@ -852,14 +852,14 @@ fn the_playing_bars_move_while_shown_and_rest_otherwise() {
     }
     let _ = app.tick(0.0);
     let wake = app.wake_in().expect("the bars ask for another frame");
-    assert!(wake <= 1.0 / 30.0 + 0.001);
+    assert!(wake <= 1.0 / 60.0 + 0.001);
     let before = playing_bars(app.beat);
     let mut drawn = 0;
     for _ in 0..30 {
         drawn += app.tick(1.0 / 60.0) as u32;
     }
-    // Half a second at thirty a second, not at sixty.
-    assert!((14..=16).contains(&drawn), "{drawn}");
+    // Half a second at sixty a second.
+    assert!((29..=30).contains(&drawn), "{drawn}");
     assert_ne!(playing_bars(app.beat), before);
     assert!(playing_bars(app.beat).iter().all(|h| (0.3..=1.0).contains(h)));
 
@@ -1856,6 +1856,11 @@ fn about_is_one_page_of_words_naming_every_speaker_and_it_scrolls() {
     assert!(list(&app).entries.is_empty(), "no rows to choose");
     let words = app.prose(list(&app));
     assert!(words.contains("Studio (L): Era 100") && words.contains("Studio (R): Era 100") && words.contains("-----"), "{words}");
+    // The system under the app is named once the host says what it is.
+    assert!(!words.contains("Madeup OS"));
+    app.set_system("Madeup OS 1.2.3".into());
+    assert_eq!(app.prose(list(&app)).lines().nth(1), Some("Madeup OS 1.2.3"));
+    assert_eq!(app.about_sonora_lines()[1], "Madeup OS 1.2.3");
     let mut fonts = Fonts::new();
     let mut draw = DrawList::default();
     app.draw(&mut draw, &mut fonts);

@@ -66,6 +66,12 @@ pub trait Device: Send + Sync + 'static {
         None
     }
 
+    /// What the system under the app is called, shown under About with
+    /// its release.
+    fn system_name(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The system's own updater, where a Sonora Pocket release may bundle
     /// a system release for it to install.
     fn system_updater(&self) -> Option<Arc<dyn SystemUpdater>> {

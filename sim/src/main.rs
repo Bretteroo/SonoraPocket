@@ -20,6 +20,7 @@
 //!   --settings FILE   keep settings in this file
 //!   --style ID        start in this style (basic-black, city-lights, ...)
 //!   --locale TAG      start in this language
+//!   --system TEXT     the system the player says it runs, for the About pages
 //!   --snapshot FILE   write one frame to a PNG and exit, opening no window;
 //!                     sends no commands unless --send is given too
 //!   --keys LIST       with --snapshot: press these first, comma separated:
@@ -70,7 +71,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 /// The player redraws at about this rate while something moves.
-const FRAME: Duration = Duration::from_millis(33);
+const FRAME: Duration = Duration::from_millis(16);
 const WINDOW_SCALE: u32 = 2;
 
 /// The app and where its requests go.
@@ -245,6 +246,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // A snapshot looks at the app itself, not at it coming on (--boot-at
     // brings that back just before the frame is taken).
+    if let Some(system) = value("--system") {
+        host.app.set_system(system.to_owned());
+    }
     if flag("--snapshot") {
         host.app.skip_boot();
     }

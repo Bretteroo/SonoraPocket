@@ -723,6 +723,8 @@ pub struct App {
     share_draft: (String, Vec<String>),
     /// Frames drawn in the last second, as the host counts them.
     pub(crate) fps: f32,
+    /// The system under the app, its name and release, where the host says.
+    system: Option<String>,
     /// The words of the song in hand, once looked up, by its key; and the lookup out.
     pub(crate) lyrics: Option<(String, lyrics::Answer)>,
     lyrics_token: Option<(u64, String)>,
@@ -1002,6 +1004,7 @@ impl App {
             time_tokens: HashMap::new(),
             share_draft: (String::new(), Vec::new()),
             fps: 0.0,
+            system: None,
             lyrics: None,
             lyrics_token: None,
             lyrics_hand: f32::MAX,
@@ -2314,6 +2317,12 @@ impl App {
         self.offer_waiting = false;
         self.push(Kind::UpdateOffer, self.t(Key::UpdateTitle).to_owned(), None);
         true
+    }
+
+    /// Tell the app the name and release of the system it runs on, which
+    /// the About pages show.
+    pub fn set_system(&mut self, system: String) {
+        self.system = Some(system);
     }
 
     /// Tell the app how many frames the host drew in the last second.
@@ -5564,6 +5573,7 @@ impl App {
     /// What About Sonora says under the logo, a line each.
     pub(crate) fn about_sonora_lines(&self) -> Vec<String> {
         let mut lines = vec![format!("Sonora Pocket {} \u{b7} {}", env!("CARGO_PKG_VERSION"), self.device.name)];
+        lines.extend(self.system.clone());
         lines.push(strings::fill(self.t(Key::AboutPocketLicense), &[("license", "AGPL-3.0-only")]));
         lines.push(SOURCE.trim_start_matches("https://").to_owned());
         lines.extend(self.t(Key::AboutPocketTrademark).lines().map(str::to_owned));
@@ -5584,6 +5594,9 @@ impl App {
             format!("{SOURCE}/blob/main/THIRD-PARTY-NOTICES.md"),
             self.t(Key::AboutPocketTrademark).to_owned(),
         ];
+        if let Some(system) = &self.system {
+            lines.insert(1, system.clone());
+        }
         for h in &self.state.households {
             let mut players = h.players.clone();
             players.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.role.cmp(&b.role)));
@@ -8238,8 +8251,8 @@ impl App {
     /// Seconds until `tick` next has something to do without new input or
     /// events. `Some(0.0)` means every frame; `None` means nothing is due.
     /// True while something glides under the hand: the drum turning, the
-    /// keyboard moving, a style fading in. The host then draws as fast as
-    /// the panel refreshes, and otherwise about thirty times a second.
+    /// keyboard moving, a style fading in. The picture in motion then takes
+    /// less of each tick, so the glide's frames come on time.
     pub fn gliding(&self) -> bool {
         let moving = match self.top() {
             Screen::List(l) => l.drum.moving(),
@@ -8300,7 +8313,7 @@ impl App {
         }
         // A message's line drains smoothly.
         if (self.toast_left > 0.0 && (self.toast_timed || self.toast_left > TOAST_SHOWN - TOAST_IN)) || self.toast_leaving.is_some() {
-            sooner(1.0 / 30.0);
+            sooner(0.0);
         }
         if let Some((_, age)) = self.volume_local {
             sooner(VOLUME_HOLD - age);

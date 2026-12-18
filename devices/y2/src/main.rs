@@ -98,6 +98,10 @@ impl Device for Y2 {
         system::here()
     }
 
+    fn system_name(&self) -> Option<&'static str> {
+        Some("Y2Linux")
+    }
+
     fn system_updater(&self) -> Option<Arc<dyn SystemUpdater>> {
         platform::present().then(|| Arc::new(system::Updater) as Arc<dyn SystemUpdater>)
     }

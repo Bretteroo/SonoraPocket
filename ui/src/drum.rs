@@ -65,7 +65,7 @@ const SNAP_PX: f32 = 0.6;
 pub const BASELINE_SHIFT: f32 = 0.34;
 
 /// How many times a second the playing bars are redrawn.
-pub const BEAT_RATE: f32 = 30.0;
+pub const BEAT_RATE: f32 = 60.0;
 
 /// The heights of the three playing bars at `beat` seconds, each as a
 /// share of its full height: from 0.3 to whole and back over 900 ms, eased

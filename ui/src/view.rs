@@ -235,6 +235,8 @@ impl App {
         list.image(Rect::new(((screen_w() - ABOUT_LOGO_W) / 2.0).round(), (ABOUT_LOGO_MIDDLE - lh / 2.0).round(), ABOUT_LOGO_W, lh), crate::splash::WORDMARK_ID, 1.0);
         let cx = screen_w() / 2.0;
         let lines = self.about_sonora_lines();
+        // A gap under the name, and one over the last words (two lines).
+        let last = lines.len().saturating_sub(3);
         let mut y = ABOUT_TEXT_TOP;
         for (n, line) in lines.iter().enumerate() {
             let text = TextStyle { size: if n == 0 { 19.0 } else { 16.0 }, weight: if n == 0 { 500 } else { 400 }, color: style.ink.alpha(if n == 0 { 1.0 } else { style.dim }) };
@@ -242,7 +244,7 @@ impl App {
                 fonts.draw_centered(list, &line, cx, y, text);
                 y += if n == 0 { 24.0 } else { 21.0 };
             }
-            if n == 0 || n == 2 {
+            if n == 0 || n == last {
                 y += 8.0;
             }
         }

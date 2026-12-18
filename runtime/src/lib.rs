@@ -81,17 +81,15 @@ use sonora_ui::text::Fonts;
 
 use device::{Ask, Device, Panel, Platform};
 
-/// The shortest gap from one frame's start to the next: about 30 frames a
-/// second while something changes, and while the hand makes something glide,
-/// as fast as the panel refreshes (about 63 Hz; presenting waits for it, and
-/// this floor only guards against a flip that returns early).
-const FRAME: Duration = Duration::from_millis(33);
+/// The shortest gap from one frame's start to the next. The panel sets the
+/// pace (about 63 Hz; presenting waits for it), and this floor only guards
+/// against a flip that returns early.
+const FRAME: Duration = Duration::from_millis(12);
 /// How often to look for a new version, and how soon after starting.
 const UPDATE_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
 const UPDATE_FIRST: Duration = Duration::from_secs(90);
 /// When the last look was made, in seconds since 1970, under the root.
 const UPDATE_CHECKED: &str = "state/update-checked";
-const GLIDE_FRAME: Duration = Duration::from_millis(12);
 /// How often to look at the clock and the battery when nothing happens.
 const LOOK_EVERY: Duration = Duration::from_secs(20);
 /// The longest the loop sleeps, so an announced shutdown is seen in time.
@@ -338,6 +336,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     // The moving pictures on most of the cores, leaving the rest for the
     // screen, the keys and the backend.
     app.draw_motion_apart(device.motion_threads());
+    if let (Some(name), Some(system)) = (device.system_name(), &system) {
+        app.set_system(format!("{name} {}", system.release));
+    }
     panel.set_brightness(app.settings().brightness);
     app.set_doom_program(doom::program().is_some());
     let mut game: Option<doom::Doom> = None;
@@ -960,7 +961,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         let wake = app.wake_in().filter(|_| screen.lit);
         let moving = wake.is_some_and(|w| w < 0.1);
         let mut wait = match wake {
-            Some(seconds) => Duration::from_secs_f32(seconds).max((if app.gliding() { GLIDE_FRAME } else { FRAME }).saturating_sub(now.elapsed())),
+            Some(seconds) => Duration::from_secs_f32(seconds).max(FRAME.saturating_sub(now.elapsed())),
             None => IDLE_WAKE,
         };
         if let Some(timer) = key_timer {
