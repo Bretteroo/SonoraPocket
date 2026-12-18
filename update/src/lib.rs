@@ -268,17 +268,24 @@ fn package_manifest(url: &str, device: &str, key: &str, fetch: &dyn Fn(Stretch) 
 
 /// A stretch of what `url` names, over the network.
 fn fetch_stretch(url: &str, stretch: Stretch) -> Result<Vec<u8>, String> {
-    let (range, most) = match stretch {
-        Stretch::Last(n) => (format!("bytes=-{n}"), n),
-        Stretch::From(at, n) => (format!("bytes={at}-{}", at + n.max(1) - 1), n),
+    let refused = || "the release's host does not serve parts of a file".to_owned();
+    let (at, most) = match stretch {
+        // Not every host answers "the last n bytes", so the length is
+        // asked for first, with the file's first byte.
+        Stretch::Last(n) => {
+            let response = agent().get(url).set("Range", "bytes=0-0").call().map_err(short)?;
+            let whole = response.header("Content-Range").and_then(|h| h.rsplit('/').next()).and_then(|n| n.trim().parse::<u64>().ok()).filter(|_| response.status() == 206).ok_or_else(refused)?;
+            (whole.saturating_sub(n), n.min(whole))
+        }
+        Stretch::From(at, n) => (at, n),
     };
     if most > 8 * 1024 * 1024 {
         return Err("the package is not readable".into());
     }
-    let response = agent().get(url).set("Range", &range).call().map_err(short)?;
+    let response = agent().get(url).set("Range", &format!("bytes={at}-{}", at + most.max(1) - 1)).call().map_err(short)?;
     // The whole file in answer means the place does not give stretches.
     if response.status() != 206 {
-        return Err("the release's host does not serve parts of a file".into());
+        return Err(refused());
     }
     let mut bytes = Vec::new();
     response.into_reader().take(most).read_to_end(&mut bytes).map_err(|e| e.kind().to_string())?;
@@ -789,6 +796,17 @@ mod tests {
         assert!(package_manifest(&url, "y2", TEST_KEY, &|s| stretch_of(&cut, s)).is_err());
         let short = package(&[(&app_name, &app[1..]), ("u/update/manifest-y2.json", TEST_MANIFEST.as_bytes()), (&runtime_name, &runtime)]);
         assert!(package_manifest(&url, "y2", TEST_KEY, &|s| stretch_of(&short, s)).is_err());
+    }
+
+    /// Whether a host serves stretches of a file as the updater asks for
+    /// them, redirects included. `SONORA_POCKET_PACKAGE_URL=https://...
+    /// cargo test -p sonora-update a_host_serves -- --ignored`
+    #[test]
+    #[ignore]
+    fn a_host_serves_stretches() {
+        let url = std::env::var("SONORA_POCKET_PACKAGE_URL").expect("SONORA_POCKET_PACKAGE_URL names a file");
+        assert_eq!(fetch_stretch(&url, Stretch::Last(100)).unwrap().len(), 100);
+        assert_eq!(fetch_stretch(&url, Stretch::From(10, 30)).unwrap().len(), 30);
     }
 
     /// A release's package, before it is published: the update in it is
