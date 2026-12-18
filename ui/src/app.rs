@@ -1430,6 +1430,7 @@ impl App {
             Kind::Doom | Kind::DoomLeave => return self.doom_prose(&list.kind),
             Kind::LocalRefused(detail) => return detail.clone(),
             Kind::About => return self.about_prose(),
+            Kind::Licenses => return crate::notices::words().to_owned(),
             Kind::SystemUpdateAsk => return strings::fill(self.t(Key::SystemUpdateText), &[("release", self.system_update.release().unwrap_or(""))]),
             Kind::Library(household) => {
                 let error = self.library.get(household).and_then(|l| l.get("index_error")).and_then(|v| v.as_str()).unwrap_or("").to_owned();
@@ -3059,6 +3060,7 @@ impl App {
             .chain([
                 Entry::opens(t(Key::AboutSystem), Kind::About).say(t(Key::SayAbout)),
                 Entry::opens(t(Key::AboutPocket), Kind::AboutSonora),
+                Entry::opens(t(Key::ThirdPartyLicenses), Kind::Licenses),
                 Entry::new(crate::doom::TITLE, Action::DoomOpen).say(t(Key::SayDoom)),
                 // A developer's switch, named as developers name it.
                 Entry::new("Debug", Action::Debug).value(self.on_off(self.settings.debug)),
@@ -3335,7 +3337,7 @@ impl App {
                 row(p.host.clone(), t(Key::Address));
                 rows
             }
-            Kind::About | Kind::AboutSonora => Vec::new(),
+            Kind::About | Kind::AboutSonora | Kind::Licenses => Vec::new(),
             _ => Vec::new(),
         }
     }

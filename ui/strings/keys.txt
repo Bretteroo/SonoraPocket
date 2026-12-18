@@ -284,6 +284,7 @@ RestartAction = c3.set.restartAction
 AboutSystem = desk.about.title
 AboutLicense = about.license
 AboutTrademark = about.trademark
+ThirdPartyLicenses = about.thirdParty
 HardwareVersion = desk.about.hardware
 Address = desk.about.address
 Serial = desk.about.serial

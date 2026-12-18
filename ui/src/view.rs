@@ -321,6 +321,9 @@ impl App {
             if self.charging {
                 bolt(list, x + 10.0, y + 5.5, style.ground_top, style.accent);
             }
+            // The charge as a number, before the picture of it.
+            let percent = format!("{:.0}%", (level.clamp(0.0, 1.0) * 100.0).round());
+            right -= fonts.draw_right(list, &percent, x - 5.0, STATUS_BASELINE, text) + 3.0;
         }
         // CR300's marks, before the battery: a moon while the sleep timer
         // runs, a bell while an alarm is set, a padlock while locked, and a

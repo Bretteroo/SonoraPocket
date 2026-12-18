@@ -28,6 +28,7 @@ pub mod list;
 pub mod lyrics;
 pub mod model;
 pub mod motion;
+pub mod notices;
 pub mod raster;
 pub mod ring;
 pub mod room_icon;

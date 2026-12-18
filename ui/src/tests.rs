@@ -1849,6 +1849,26 @@ fn a_speakers_about_page_asks_for_its_details_and_lists_them() {
 }
 
 #[test]
+fn the_licenses_are_a_page_of_words_on_the_player() {
+    let mut app = app();
+    keys(&mut app, &[Input::Home]);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Third-party licenses");
+    keys(&mut app, &[Input::Select]);
+    assert!(list(&app).entries.is_empty());
+    let words = app.prose(list(&app));
+    assert!(words.contains("Roboto Flex") && words.contains("GNU AFFERO GENERAL PUBLIC LICENSE"));
+    let mut fonts = Fonts::new();
+    let mut draw = DrawList::default();
+    app.draw(&mut draw, &mut fonts);
+    let (lines, fit) = list(&app).lines.get();
+    assert!(lines > 500 && fit > 5, "{lines} lines, {fit} shown");
+    keys(&mut app, &[Input::WheelClockwise; 3]);
+    assert_eq!(list(&app).scroll, 3);
+}
+
+#[test]
 fn about_is_one_page_of_words_naming_every_speaker_and_it_scrolls() {
     let mut app = app();
     let title = app.t(Key::AboutSystem).to_owned();

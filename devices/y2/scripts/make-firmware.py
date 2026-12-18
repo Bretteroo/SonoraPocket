@@ -268,9 +268,9 @@ def main():
         (package / "SOURCES.txt").write_text(
             f"Sonora Pocket {version} for the Innioasis Y2: https://github.com/Bretteroo/SonoraPocket\n"
             f"Built on Y2Linux {versions.get('release_version')} (commit {versions.get('build_git_commit')}),\n"
-            "whose release publishes the corresponding sources of every package in these images,\n"
-            "and this Sonora Pocket release carries them beside this package:\n"
-            "https://github.com/SchulzCode/Y2Linux/releases\n"
+            "whose release publishes the corresponding sources of every package in these images\n"
+            "(the Linux archive and the three Y2Linux-sources archives):\n"
+            "https://github.com/SchulzCode/Y2Linux/releases (the release of that version)\n"
             "The boot splash is Y2Linux's (MIT), changed to show Sonora Pocket's load screen;\n"
             "its source is devices/y2/splash in the Sonora Pocket repository.\n"
         )

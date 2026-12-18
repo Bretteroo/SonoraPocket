@@ -230,6 +230,8 @@ pub enum Kind {
     /// About Sonora: the logo, the version, the license and where the
     /// source is.
     AboutSonora,
+    /// The third-party notices and the app's license, a page of words.
+    Licenses,
 }
 
 impl Kind {
@@ -766,6 +768,9 @@ pub struct ListScreen {
     /// drawing, how many lines there are and how many fit.
     pub scroll: usize,
     pub lines: std::cell::Cell<(usize, usize)>,
+    /// The words last drawn, broken into lines, by what they were and how
+    /// wide: a long page is not broken again for every frame.
+    wrapped: std::cell::RefCell<(u64, Vec<(String, f32)>)>,
     /// How far down the page's words begin, below a picture drawn over
     /// them (a service's logo on its sign-in pages).
     pub prose_drop: std::cell::Cell<f32>,
@@ -794,6 +799,7 @@ impl ListScreen {
             thumbs,
             scroll: 0,
             lines: std::cell::Cell::new((0, 0)),
+            wrapped: Default::default(),
             prose_drop: std::cell::Cell::new(0.0),
             letters: Vec::new(),
         }
@@ -938,12 +944,23 @@ impl ListScreen {
             let text = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.86) };
             // Each line with the space above it; alone, the page scrolls
             // a line at a time from `scroll`.
-            let mut lines: Vec<(String, f32)> = Vec::new();
-            for para in prose.split('\n').filter(|p| !p.trim().is_empty()) {
-                for (n, line) in fonts.wrap(para.trim(), text, column - 34.0, 40).into_iter().enumerate() {
-                    lines.push((line, if n == 0 && !lines.is_empty() { 24.0 } else { 17.0 }));
+            let key = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                (prose, column.to_bits()).hash(&mut hasher);
+                hasher.finish()
+            };
+            let mut wrapped = self.wrapped.borrow_mut();
+            if wrapped.0 != key || wrapped.1.is_empty() {
+                let mut lines: Vec<(String, f32)> = Vec::new();
+                for para in prose.split('\n').filter(|p| !p.trim().is_empty()) {
+                    for (n, line) in fonts.wrap(para.trim(), text, column - 34.0, 40).into_iter().enumerate() {
+                        lines.push((line, if n == 0 && !lines.is_empty() { 24.0 } else { 17.0 }));
+                    }
                 }
+                *wrapped = (key, lines);
             }
+            let lines = &wrapped.1;
             let first = if alone { self.scroll.min(lines.len().saturating_sub(1)) } else { 0 };
             let mut baseline = top + 12.0 - 17.0 + self.prose_drop.get();
             let mut fit = 0;
