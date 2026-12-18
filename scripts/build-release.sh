@@ -83,6 +83,9 @@ cp -r "$top/sonora-src/app/backend" "$top/sonora-src/app/themes" "$top/sonora-sr
 # the player's.
 find "$app/app" -name __pycache__ -prune -exec rm -rf {} +
 cp "$top/LICENSE" "$top/THIRD-PARTY-NOTICES.md" "$app/"
+# The license texts and copyright notices of every crate and font built
+# into the program, which their licenses ask to go with it.
+"$here/make-licenses.py" "$RUST_TARGET" "$PACKAGE" "$app/THIRD-PARTY-LICENSES.txt"
 # Doom: a separate program under the GNU GPL, with its complete source.
 cp "$top/target/doom/$device/sonora-doom" "$app/sonora-doom"
 mkdir -p "$app/doom"

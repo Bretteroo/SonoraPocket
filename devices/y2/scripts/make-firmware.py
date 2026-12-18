@@ -259,6 +259,10 @@ def main():
         check(root_img)
         check(data_img)
 
+        # The licenses go where an owner sees them without a player: beside
+        # the images, as well as in the app's folder on the player.
+        for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md", "THIRD-PARTY-LICENSES.txt"):
+            shutil.copy(staging / "versions" / version / notice, package / notice)
         # What is in the package, and where the sources of what is not
         # Sonora Pocket's are.
         (package / "SOURCES.txt").write_text(

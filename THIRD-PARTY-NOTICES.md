@@ -33,6 +33,8 @@ Direct dependencies. Their own dependencies are recorded in `Cargo.lock`.
 
 Everything else in `Cargo.lock` is under MIT, Apache-2.0, BSD, ISC, Zlib, or Unicode-3.0 terms (the last for the ICU data that URL parsing pulls in), except `webpki-roots`, Mozilla's list of certificate authorities, which is under CDLA-Permissive-2.0, and Symphonia's own crates (`symphonia-*`), which are under MPL-2.0 like Symphonia. `cargo metadata` lists each one.
 
+A release carries the license text and copyright notices of every crate built into the player's program, and of the fonts, in `THIRD-PARTY-LICENSES.txt` (written by `scripts/make-licenses.py` from the crates' published sources), beside this file in the app's folder on the player and at the top of the owners' package.
+
 Symphonia is used unchanged, at the version `Cargo.lock` names. Its source, under MPL-2.0, is at https://github.com/pdeljanov/Symphonia and on crates.io.
 
 ## Tables
