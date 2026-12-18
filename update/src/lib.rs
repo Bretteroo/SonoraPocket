@@ -37,14 +37,15 @@ use sonora_ui::app::Update;
 
 /// Where releases are published, unless `<root>/update-url` names
 /// another place. A release is one package for each player, the one its
-/// owner installs from (`Sonora-Pocket-<PLAYER>.zip`), and the update is
-/// read out of it: the manifest, and the parts the manifest names, each
-/// fetched by itself, so a player downloads only what it will install.
-/// A place named in `update-url` may be a package (it ends in `.zip`) or a
-/// manifest lying beside its files.
+/// owner installs from (`Sonora-Pocket-<PLAYER>-<VERSION>.zip`), under a
+/// tag `v<VERSION>`; `latest` there leads to the newest one's tag. The
+/// update is read out of the package: the manifest, and the parts the
+/// manifest names, each fetched by itself, so a player downloads only what
+/// it will install. A place named in `update-url` may be a package (it
+/// ends in `.zip`) or a manifest lying beside its files.
 const RELEASES: &str = match option_env!("SONORA_POCKET_RELEASES") {
     Some(url) => url,
-    None => "https://github.com/Bretteroo/SonoraPocket/releases/latest/download",
+    None => "https://github.com/Bretteroo/SonoraPocket/releases",
 };
 /// The app's program, in each version's folder.
 pub const PROGRAM: &str = "sonora-pocket";
@@ -171,9 +172,25 @@ fn manifest_url(releases: &str, device: &str) -> String {
     format!("{}/manifest-{device}.json", releases.trim_end_matches('/'))
 }
 
-/// Player `device`'s package at `releases`.
-fn package_url(releases: &str, device: &str) -> String {
-    format!("{}/Sonora-Pocket-{}.zip", releases.trim_end_matches('/'), device.to_ascii_uppercase())
+/// Player `device`'s package in the release tagged `tag` at `releases`.
+fn package_url(releases: &str, tag: &str, device: &str) -> Option<String> {
+    let version = tag.strip_prefix('v').filter(|v| plain_name(v))?;
+    Some(format!("{}/download/{tag}/Sonora-Pocket-{}-{version}.zip", releases.trim_end_matches('/'), device.to_ascii_uppercase()))
+}
+
+/// The newest release's package for `device`: `latest` answers with the
+/// address of that release's own page, which ends in its tag.
+fn latest_package(releases: &str, device: &str) -> Result<String, String> {
+    let nowhere = || "the newest release was not found".to_owned();
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(30)).build();
+    let response = match agent.get(&format!("{}/latest", releases.trim_end_matches('/'))).call() {
+        Ok(response) => response,
+        Err(ureq::Error::Status(_, response)) => response,
+        Err(error) => return Err(short(error)),
+    };
+    let to = response.header("Location").filter(|_| (300..400).contains(&response.status())).ok_or_else(nowhere)?;
+    let tag = to.trim_end_matches('/').rsplit_once("/tag/").map(|(_, tag)| tag).ok_or_else(nowhere)?;
+    package_url(releases, tag, device).ok_or_else(nowhere)
 }
 
 /// A stretch of a file somewhere else: its last bytes, or some from a place.
@@ -551,8 +568,9 @@ impl Updater {
         Updater { root: root.to_owned(), news, wake: Arc::new(wake), found: Arc::default(), system_found: Arc::default(), busy: Arc::default(), device: device.to_owned(), system }
     }
 
-    fn url(&self) -> String {
-        fs::read_to_string(self.root.join("update-url")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| package_url(RELEASES, &self.device))
+    /// The place this player was told to look, if it was told.
+    fn url(&self) -> Option<String> {
+        fs::read_to_string(self.root.join("update-url")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
     }
 
     /// Look for a newer version. The answer comes as news.
@@ -565,7 +583,7 @@ impl Updater {
         let (system_found, pending) = (self.system_found.clone(), self.root.join(SYSTEM_PENDING));
         let refused = fs::read_to_string(self.root.join("state/refused")).ok().map(|s| s.trim().to_owned());
         thread::spawn(move || {
-            let result = fetch_manifest(&url, &device, RELEASE_KEY);
+            let result = url.map_or_else(|| latest_package(RELEASES, &device), Ok).and_then(|url| fetch_manifest(&url, &device, RELEASE_KEY));
             // The system release this version bundles is offered once this
             // version runs, so the app half is always in place first.
             let offer = match &result {
@@ -779,8 +797,10 @@ mod tests {
             (&runtime_name, &runtime),
         ];
         let zip = package(&files);
-        let url = package_url("https://example.com/releases/", "y2");
-        assert_eq!(url, "https://example.com/releases/Sonora-Pocket-Y2.zip");
+        let url = package_url("https://example.com/releases/", "v9.9.9", "y2").unwrap();
+        assert_eq!(url, "https://example.com/releases/download/v9.9.9/Sonora-Pocket-Y2-9.9.9.zip");
+        assert_eq!(package_url("https://example.com/releases", "9.9.9", "y2"), None, "a tag is v and the version");
+        assert_eq!(package_url("https://example.com/releases", "v../x", "y2"), None);
         let found = package_manifest(&url, "y2", TEST_KEY, &|s| stretch_of(&zip, s)).unwrap();
         assert_eq!(found.version, "9.9.9");
         // Each part is a stretch of the package, and that stretch is the file.
@@ -807,6 +827,16 @@ mod tests {
         let url = std::env::var("SONORA_POCKET_PACKAGE_URL").expect("SONORA_POCKET_PACKAGE_URL names a file");
         assert_eq!(fetch_stretch(&url, Stretch::Last(100)).unwrap().len(), 100);
         assert_eq!(fetch_stretch(&url, Stretch::From(10, 30)).unwrap().len(), 30);
+    }
+
+    /// The newest release of a project on the host, found as the updater
+    /// finds it. `SONORA_POCKET_RELEASES_AT=https://github.com/OWNER/REPO/releases
+    /// cargo test -p sonora-update the_newest_release -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn the_newest_release_is_found() {
+        let at = std::env::var("SONORA_POCKET_RELEASES_AT").expect("SONORA_POCKET_RELEASES_AT names a project's releases");
+        println!("{:?}", latest_package(&at, "y2"));
     }
 
     /// A release's package, before it is published: the update in it is

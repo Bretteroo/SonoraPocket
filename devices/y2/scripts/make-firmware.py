@@ -285,14 +285,14 @@ def main():
         files = sorted(p.name for p in package.iterdir())
         (package / "SHA256SUMS").write_text("".join(f"{sha256(package / f)}  {f}\n" for f in files))
 
-        # One file is the whole release. Its name carries no version, so
-        # the newest is always at one address, and a player's updater reads
-        # its update out of it: the signed manifest and the two archives lie
-        # in update/, kept as they are (not compressed), so each can be
-        # fetched by itself as a stretch of the package.
+        # One file is the whole release, published under the tag
+        # v<version>. A player's updater reads its update out of it: the
+        # signed manifest and the two archives lie in update/, kept as they
+        # are (not compressed), so each can be fetched by itself as a
+        # stretch of the package.
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
-        zipped = out / "Sonora-Pocket-Y2.zip"
+        zipped = out / f"{name}.zip"
         with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             for f in sorted(package.iterdir()):
                 z.write(f, f"{name}/{f.name}")
