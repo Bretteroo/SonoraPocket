@@ -534,7 +534,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 backend.look();
             }
         }
-        if screen.lit && now - last_cable >= CABLE_EVERY {
+        if now - last_cable >= CABLE_EVERY {
             last_cable = now;
             app.set_charging(panel.charging());
         }
@@ -1033,9 +1033,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         if playing_here {
             wait = wait.min(Duration::from_millis(250));
         }
-        if screen.lit {
-            wait = wait.min(CABLE_EVERY);
-        }
+        // The cable is looked at every second, the screen lit or not, so
+        // a charger plugged in is felt at once.
+        wait = wait.min(CABLE_EVERY);
         if scripted {
             wait = wait.min(next_key.saturating_duration_since(Instant::now()));
         }

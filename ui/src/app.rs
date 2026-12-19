@@ -823,6 +823,8 @@ pub struct App {
     pub(crate) battery: Option<f32>,
     /// Power is coming in by cable: a bolt in the battery.
     pub(crate) charging: bool,
+    /// Whether the cable has been looked at yet since the app started.
+    cable_known: bool,
     /// The style in motion, running, and the frame it last made.
     motion: Option<motion::Engine>,
     motion_frame: u64,
@@ -1088,6 +1090,7 @@ impl App {
             clock: String::new(),
             battery: None,
             charging: false,
+            cable_known: false,
             motion: None,
             motion_frame: 0,
             motion_run: MotionRun::default(),
@@ -2427,6 +2430,12 @@ impl App {
     }
 
     pub fn set_charging(&mut self, on: bool) {
+        // A charger plugged in is felt in the hand, as a phone's is; not
+        // one already in when the app starts.
+        if on && !self.charging && self.cable_known {
+            self.buzz(PLUGGED_MS);
+        }
+        self.cable_known = true;
         if on != self.charging {
             self.charging = on;
             self.dirty = true;
@@ -6744,6 +6753,11 @@ impl App {
 
     /// One tick of the motor at the strength chosen, if any.
     fn tick_motor(&mut self) {
+        self.buzz(TICK_MS);
+    }
+
+    /// The motor for `ms` at the strength chosen for it, if any.
+    fn buzz(&mut self, ms: u16) {
         // Light is the lowest rung of the motor's supply; Strong is its
         // full voltage, as the stock firmware drives it.
         let strength = match self.settings.haptics.as_str() {
@@ -6751,7 +6765,7 @@ impl App {
             "strong" => 0xffff,
             _ => return,
         };
-        self.host_actions.push(HostAction::Rumble(TICK_MS, strength));
+        self.host_actions.push(HostAction::Rumble(ms, strength));
     }
 
     /// Note a page turned to Now Playing from Home, so its lines come in
@@ -8733,6 +8747,8 @@ const NOW_DIM: [u32; 7] = [0, 15, 30, 60, 120, 300, 600];
 const NOW_DIM_SLEEP: [u32; 7] = [0, 60, 300, 600, 1800, 3600, 7200];
 /// One tick of the motor: the length of the stock firmware's key press.
 const TICK_MS: u16 = 60;
+/// The buzz that says a charger is plugged in.
+const PLUGGED_MS: u16 = 180;
 
 
 fn off_or_label(seconds: u32, off: &str) -> String {

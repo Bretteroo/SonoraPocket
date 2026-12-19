@@ -2567,6 +2567,23 @@ fn a_button_ticks_the_motor_at_the_strength_chosen_and_the_wheel_does_not() {
 }
 
 #[test]
+fn a_charger_plugged_in_is_felt_but_not_one_in_at_the_start() {
+    let mut app = app();
+    app.settings.haptics = "strong".into();
+    app.set_charging(true);
+    assert!(app.take_host_actions().is_empty(), "already in when the app started");
+    app.set_charging(true);
+    app.set_charging(false);
+    assert!(app.take_host_actions().is_empty(), "taken out: nothing");
+    app.set_charging(true);
+    assert_eq!(app.take_host_actions(), [HostAction::Rumble(180, 0xffff)]);
+    app.set_charging(false);
+    app.settings.haptics = "off".into();
+    app.set_charging(true);
+    assert!(app.take_host_actions().is_empty(), "haptics off");
+}
+
+#[test]
 fn haptics_are_light_until_chosen_otherwise() {
     assert_eq!(Settings::default().haptics, "light");
 }
