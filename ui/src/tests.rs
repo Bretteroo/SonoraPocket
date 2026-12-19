@@ -1154,6 +1154,31 @@ fn a_queue_row_moves_and_the_queue_is_saved_by_name() {
 }
 
 #[test]
+fn a_service_home_of_shelves_opens_each_from_what_came_with_it() {
+    let mut app = app();
+    open_music(&mut app);
+    focus(&mut app, "Tidewater Music");
+    keys(&mut app, &[Input::Select]);
+    let asked = app.take_requests();
+    assert!(matches!(&asked[0], Request::Get { path, .. } if path.contains("/browse?") && !path.contains("plain")), "the home, as CR300 asks: {asked:?}");
+    let home = r#"{"items": [
+        {"id": "shelf:a", "title": "Fresh Picks", "item_type": "container", "is_container": true, "children": [
+            {"id": "st:1", "title": "Morning Tide", "item_type": "stream", "uri": "x-sonosapi-hls:st1?sid=9"},
+            {"id": "st:2", "title": "Night Harbor", "item_type": "stream", "uri": "x-sonosapi-hls:st2?sid=9"}]},
+        {"title": "", "children": [{"id": "st:3", "title": "Lone Buoy", "item_type": "stream", "uri": "x-sonosapi-hls:st3?sid=9"}]},
+        {"id": "loose", "title": "Genres", "item_type": "container", "is_container": true}], "total": 3}"#;
+    app.event(Event::Reply { token: asked_token(&asked), result: Ok(home.into()) });
+    assert_eq!(titles(&app), ["Search", "Fresh Picks", "Lone Buoy", "Genres"]);
+    let shelf = list(&app).entries.iter().find(|e| e.title == "Fresh Picks").unwrap();
+    assert!(!shelf.item, "a shelf is a plain row, with no picture");
+    focus(&mut app, "Fresh Picks");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.take_requests().iter().all(|r| !matches!(r, Request::Get { path, .. } if path.contains("/browse?"))), "nothing is asked of the service");
+    app.tick(0.0);
+    assert_eq!(titles(&app), ["Morning Tide", "Night Harbor"]);
+}
+
+#[test]
 fn a_service_and_the_library_are_searched_by_category_from_the_wheel_keyboard() {
     let mut app = app();
     open_music(&mut app);

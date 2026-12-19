@@ -539,6 +539,13 @@ pub struct App {
     host_actions: Vec<HostAction>,
     next_id: u64,
     pending: HashMap<u64, (u64, Fetch)>,
+    /// The rows of a service's shelves, by service and shelf: they came
+    /// with the service's home, and a shelf opened is shown from them,
+    /// since a service need not answer for a shelf's own id.
+    shelves: HashMap<(i64, String), Vec<serde_json::Value>>,
+    /// Answers already in hand (a shelf's rows), taken as replies at the
+    /// next tick.
+    held_replies: Vec<(u64, String)>,
     /// Sounds made since the host last took them.
     sounds: Vec<Sound>,
     pub(crate) images: Images,
@@ -934,6 +941,8 @@ impl App {
             host_actions: Vec::new(),
             next_id: 1,
             pending: HashMap::new(),
+            shelves: HashMap::new(),
+            held_replies: Vec::new(),
             sounds: Vec::new(),
             images: Images::default(),
             worn: style::ALL[style::BASIC_BLACK],
@@ -3389,13 +3398,24 @@ impl App {
             list.set_entries(rows);
             return;
         }
+        // A shelf of a service's home: its rows came with the home.
+        if let Kind::Service { sid, item } = &list.kind {
+            if let Some(rows) = self.shelves.get(&(*sid, item.clone())).filter(|_| start == 0) {
+                let token = self.next_id;
+                self.next_id += 1;
+                self.pending.insert(token, (list.id, Fetch::Page));
+                list.fetching = true;
+                self.held_replies.push((token, serde_json::json!({ "items": rows, "total": rows.len() }).to_string()));
+                return;
+            }
+        }
         let zone = encode(&self.browse_room());
         let (path, fetch) = match &list.kind {
             Kind::Queue => (format!("/api/queue/{zone}?start={start}&count={PAGE}"), Fetch::Page),
             Kind::Browse(id) => (format!("/api/browse?object_id={}&zone={zone}&start={start}&count={PAGE}", encode(id)), Fetch::Page),
             Kind::Service { sid, item } => {
                 let account = self.service_account.get(sid).map(|a| format!("&account={}", encode(a))).unwrap_or_default();
-                (format!("/api/services/{sid}/browse?zone={zone}&item={}&index={start}&count={PAGE}&plain=true{account}", encode(item)), Fetch::Page)
+                (format!("/api/services/{sid}/browse?zone={zone}&item={}&index={start}&count={PAGE}{account}", encode(item)), Fetch::Page)
             }
             Kind::Favorites => (format!("/api/favorites?zone={zone}"), Fetch::Whole),
             Kind::Playlists => (format!("/api/playlists?zone={zone}"), Fetch::Whole),
@@ -3797,6 +3817,32 @@ impl App {
                     if let Some(error) = value.get("error") {
                         message = error.get("message").and_then(|m| m.as_str()).unwrap_or("").to_owned();
                     }
+                    // A service's home that comes as shelves (Sonos Radio's):
+                    // a shelf with an id is one plain row that opens it, with
+                    // its rows kept for it, and one without lists its rows
+                    // here; the rows on no shelf follow (CR300's shelves).
+                    let mut shelved = Vec::new();
+                    if let (Some(sid), Some(items)) = (sid, value.get("items").and_then(|v| v.as_array())) {
+                        if items.iter().any(|i| i.get("children").and_then(|c| c.as_array()).is_some_and(|c| !c.is_empty())) {
+                            for shelf in items.iter().filter(|i| i.get("children").and_then(|c| c.as_array()).is_some_and(|c| !c.is_empty())) {
+                                let children = shelf["children"].as_array().cloned().unwrap_or_default();
+                                let id = shelf.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                                if id.is_empty() {
+                                    for child in children {
+                                        if let Ok(item) = serde_json::from_value::<model::Item>(child) {
+                                            shelved.push(self.item_entry(item, Some(sid), None));
+                                        }
+                                    }
+                                } else {
+                                    let title = shelf.get("title").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                                    self.shelves.insert((sid, id.to_owned()), children);
+                                    shelved.push(Entry::opens(title, Kind::Service { sid, item: id.to_owned() }));
+                                }
+                            }
+                        }
+                    }
+                    let shelf_count = shelved.len();
+                    entries.extend(shelved);
                     let mut page: model::Page = serde_json::from_value(value).unwrap_or_default();
                     // A library folder's rows in the order chosen, a page
                     // at a time; folders stay ahead of files.
@@ -3811,6 +3857,10 @@ impl App {
                     let base = if append || splice.is_some() { start } else { 0 };
                     let count = page.items.len();
                     total = if matches!(fetch, Fetch::Whole) { count } else { page.total };
+                    if shelf_count > 0 {
+                        page.items.retain(|i| i.children.is_empty());
+                        total = total.max(entries.len() + page.items.len());
+                    }
                     for (i, item) in page.items.into_iter().enumerate() {
                         if kind == Kind::PlaylistPick {
                             entries.push(Entry::new(item.title.clone(), Action::AddToPlaylist(item.id.clone(), item.title.clone())));
@@ -7970,6 +8020,9 @@ impl App {
     /// so a long pause does not jump them. Returns true if the screen should
     /// be drawn again.
     pub fn tick(&mut self, real_dt: f32) -> bool {
+        for (token, body) in std::mem::take(&mut self.held_replies) {
+            self.reply(token, Ok(body));
+        }
         let real_dt = real_dt.max(0.0);
         let dt = real_dt.min(0.25);
         self.fm_watch();
@@ -8348,6 +8401,9 @@ impl App {
     }
 
     pub fn wake_in(&self) -> Option<f32> {
+        if !self.held_replies.is_empty() {
+            return Some(0.0);
+        }
         let moving = match self.top() {
             Screen::List(l) => l.drum.moving(),
             Screen::Entry(e) => e.moving(),

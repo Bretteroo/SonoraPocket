@@ -344,6 +344,8 @@ pub struct Item {
     /// A collection with no address of its own, played by these songs.
     #[serde(skip)]
     pub songs: Vec<Item>,
+    /// A shelf of a service's home: the rows on it.
+    pub children: Vec<serde_json::Value>,
 }
 
 impl Item {
