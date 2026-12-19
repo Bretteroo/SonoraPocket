@@ -315,6 +315,16 @@ fn main() {
         .iter()
         .map(|t| (0..12).map(|m| dates[t]["months"][m].as_str().unwrap_or("").to_owned()).collect())
         .collect();
+    // A date in short (Intl's dateStyle 'medium'), for an episode's release.
+    let medium: Vec<String> = tags.iter().map(|t| dates[t]["medium"].as_str().unwrap_or_else(|| panic!("{} has no medium dates: run node scripts/make-dates.mjs", dates_file.display())).to_owned()).collect();
+    let medium_months: Vec<Vec<String>> = tags
+        .iter()
+        .map(|t| (0..12).map(|m| dates[t]["mediumMonths"][m].as_str().unwrap_or("").to_owned()).collect())
+        .collect();
+    writeln!(code, "/// Each locale's date in short: {{y}} the year, {{m}} the month, {{d}} the day, {{dd}} the day in two digits.").unwrap();
+    writeln!(code, "pub const MEDIUM_DATE: [&str; {}] = {:?};", medium.len(), medium).unwrap();
+    writeln!(code, "/// Each locale's months as its short date writes them, January first.").unwrap();
+    writeln!(code, "pub const MEDIUM_MONTHS: [[&str; 12]; {}] = {:?};", medium_months.len(), medium_months).unwrap();
     writeln!(code, "/// Each locale's day as words: {{w}} the weekday, {{m}} the month, {{d}} the day.").unwrap();
     writeln!(code, "pub const DATE_PATTERN: [&str; {}] = {:?};", pattern.len(), pattern).unwrap();
     writeln!(code, "/// Each locale's months, January first.").unwrap();

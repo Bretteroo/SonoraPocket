@@ -105,7 +105,7 @@ fn rooms_list_groups_and_starts_on_the_remembered_room() {
     assert_eq!(list(&app).entries[0].value, "2", "a group says how many rooms it holds");
     let focused = list(&app).focused().unwrap();
     assert_eq!(focused.title, "Study");
-    assert_eq!(focused.detail, "Window Seat \u{b7} The Low Tides");
+    assert_eq!(focused.detail, "Window Seat \u{b7} The Low Tides \u{b7} Glass Harbor", "the song, who by and what from, as CR300's rows say it");
     assert_eq!(focused.mark, Mark::Playing);
     assert_eq!(list(&app).entries[2].detail, "No Music Selected");
     assert_eq!(list(&app).entries[1].detail, "Line-in");
@@ -345,7 +345,7 @@ fn a_zone_event_updates_the_rows_in_place() {
     zone.transport.state = "PAUSED_PLAYBACK".into();
     app.event(Event::Zone(Box::new(zone)));
     let row = list(&app).focused().unwrap();
-    assert_eq!(row.detail, "Salt and Static \u{b7} The Low Tides");
+    assert_eq!(row.detail, "Salt and Static \u{b7} The Low Tides \u{b7} Glass Harbor");
     assert_eq!(row.mark, Mark::Paused);
 }
 
@@ -2190,6 +2190,7 @@ fn a_soundbar_on_tv_says_its_input_and_format_and_never_its_own_id() {
     let app = app();
     let tv = crate::model::Transport {
         source: "tv".into(),
+        track_uri: "x-sonos-htastream:RINCON_000000000000001400:spdif".into(),
         container_title: "RINCON_000000000000001400".into(),
         tv_input: "HDMI".into(),
         tv_format_code: Some(84934718),
@@ -2198,11 +2199,12 @@ fn a_soundbar_on_tv_says_its_input_and_format_and_never_its_own_id() {
         ..Default::default()
     };
     assert_eq!(app.summary(&tv), "TV \u{b7} HDMI \u{b7} Dolby Multichannel PCM 5.1");
-    assert_eq!(app.now_lines(&tv), ["TV".to_owned(), "HDMI".into(), "Dolby Multichannel PCM 5.1".into()]);
+    // The input is Now Playing's first line, as CR300 has it.
+    assert_eq!(app.now_lines(&tv), ["HDMI".to_owned(), "Dolby Multichannel PCM 5.1".into(), String::new()]);
     let silent = crate::model::Transport { tv_signal: Some(false), ..tv.clone() };
-    assert_eq!(app.now_lines(&silent)[2], "No Signal");
+    assert_eq!(app.now_lines(&silent)[1], "No Signal");
     let unknown = crate::model::Transport { tv_format_code: Some(1), ..tv };
-    assert_eq!(app.now_lines(&unknown)[2], "Silence", "a code not in the table: the speaker's own words");
+    assert_eq!(app.now_lines(&unknown)[1], "Silence", "a code not in the table: the speaker's own words");
 }
 
 #[test]
@@ -2701,7 +2703,7 @@ fn a_starting_streams_placeholder_is_never_shown_as_it_is() {
     assert_eq!(app.summary(&named), "Harbor FM", "the station's name before the placeholder");
     let song = Transport { title: "Window Seat".into(), ..named.clone() };
     assert_eq!(app.now_lines(&song)[1], "", "under a song it says nothing");
-    assert_eq!(app.stream_words("ZPSTR_SOMETHING_NEW"), "Something new...");
+    assert_eq!(crate::now_lines::stream_text("ZPSTR_SOMETHING_NEW", &app.say()), "Something new...");
 }
 
 #[test]

@@ -96,7 +96,7 @@ impl App {
             ring::Mark {
                 key: g.coordinator.clone(),
                 rooms: g.members.len().max(1),
-                playing: zone.is_some_and(|z| z.transport.is_playing),
+                playing: zone.is_some_and(|z| crate::now_lines::sounding(&z.transport)),
                 glyph: None,
             }
         };
@@ -119,6 +119,9 @@ impl App {
         } else {
             match zone {
                 Some(z) if z.transport.source == "tv" => Middle::Tv,
+                // A room with no music has the note, whatever cover its
+                // speaker still names.
+                Some(z) if !model::has_music(&z.transport) => Middle::Note,
                 Some(z) => self
                     .cover_paths(z)
                     .into_iter()
@@ -168,7 +171,7 @@ impl App {
             return None;
         }
         let zone = self.ring_zone()?;
-        if zone.transport.source == "tv" {
+        if zone.transport.source == "tv" || !model::has_music(&zone.transport) {
             return None;
         }
         self.cover_paths(zone).into_iter().find(|p| !matches!(self.art.get(&Self::art_id(p)), Some((Art::Failed, _))))

@@ -7,7 +7,6 @@ use crate::color::Color;
 use crate::draw::{DrawList, Rect};
 use crate::drum::BASELINE_SHIFT;
 use crate::list::{Kind, STATUS_H};
-use crate::model::{format_time, parse_time};
 use crate::strings::{self, Key};
 use crate::style::{self, Style};
 use crate::text::{Fonts, TextStyle};
@@ -147,6 +146,9 @@ impl App {
                         screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), &prose);
                         if prose.is_empty() {
                             self.draw_side(list, fonts, style, screen);
+                        }
+                        if screen.kind == Kind::Queue {
+                            self.draw_queue_from(list, fonts, style);
                         }
                     }
                 }
@@ -593,7 +595,9 @@ impl App {
             (Some(format!("{}:", self.t(Key::InfoSong))), song),
             (Some(format!("{}:", self.t(Key::InfoArtist))), artist),
             (None, self.source_name()),
-            // What comes after it, named and set as the rows above are.
+            // The songs on either side of it in the queue, named and set
+            // as the rows above are.
+            (Some(format!("{}:", self.t(Key::Previous))), self.previous_up().unwrap_or_default()),
             (Some(format!("{}:", self.t(Key::NextUp))), self.next_up().unwrap_or_default()),
         ]
         .into_iter()
@@ -648,6 +652,27 @@ impl App {
         }
         *self.scroll_runs.borrow_mut() = runs;
         y
+    }
+
+    /// Where the music in the queue comes from, at the foot of the queue
+    /// page's left half: the service's logo and name, and the place in
+    /// the queue (CR300's QueueFrom).
+    fn draw_queue_from(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
+        let words = self.queue_from();
+        if words.is_empty() {
+            return;
+        }
+        let look = TextStyle { size: 12.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        let side = (20.0 * 0.8_f32).round();
+        let mid = screen_h() - 4.0 * 0.8 - 6.0 - side / 2.0;
+        let (mut x, right) = (21.0, SIDE_LIST_AT - 12.0);
+        let logo = self.controlled().and_then(|z| self.service_logo(z)).map(|p| App::art_id(&p)).filter(|id| self.images.contains(*id));
+        if let Some(id) = logo {
+            list.image(Rect::new(x, (mid - side / 2.0).round(), side, side), id, 1.0);
+            x += side + 8.0 * 0.8;
+        }
+        let line = fonts.fit(&words, look, right - x).into_owned();
+        fonts.draw(list, &line, x, mid + look.size * BASELINE_SHIFT, look);
     }
 
     /// The column at a list's left: the page's own panel, or the row on
@@ -764,9 +789,9 @@ impl App {
                     y += 14.5 * 0.8 * 1.36;
                 }
                 y += 6.0;
-                let playing = self.controlled().map(|z| [crate::model::words(&z.transport.title), crate::model::words(&z.transport.artist)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")).filter(|s| !s.is_empty());
+                let playing = self.controlled().map(|z| crate::now_lines::group_line(&crate::now_lines::without_addresses(&z.transport), &self.say())).unwrap_or_else(|| self.t(Key::NoMusic).to_owned());
                 let track = TextStyle { color: style.accent, ..dim };
-                for line in fonts.wrap(&playing.unwrap_or_else(|| self.t(Key::NoMusic).to_owned()), track, width, 3) {
+                for line in fonts.wrap(&playing, track, width, 3) {
                     fonts.draw(list, &line, left, y, track);
                     y += 14.5 * 0.8 * 1.36;
                 }

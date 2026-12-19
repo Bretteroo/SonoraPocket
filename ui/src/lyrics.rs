@@ -52,14 +52,14 @@ pub fn song_of(t: &Transport) -> Option<Song> {
     if title.is_empty() || artist.is_empty() {
         return stream_song(&t.stream_content);
     }
-    let duration = crate::model::parse_time(&t.track_duration).unwrap_or(0.0);
+    let duration = crate::now_lines::duration(t);
     Some(Song { title: title.to_owned(), artist: artist.to_owned(), album: t.album.trim().to_owned(), duration, turned: None })
 }
 
 /// What most stations put on their information line: "Artist - Song".
 fn stream_song(text: &str) -> Option<Song> {
     let text = text.trim();
-    if text.is_empty() || text.starts_with("ZPSTR_") || text.starts_with("TYPE=") {
+    if text.is_empty() || text.starts_with("ZPSTR_") || crate::now_lines::keyed_stream(text) {
         return None;
     }
     let (first, second) = [" - ", " \u{2013} ", " \u{2014} "].iter().filter_map(|d| text.split_once(d)).min_by_key(|(a, _)| a.len())?;

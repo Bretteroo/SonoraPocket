@@ -550,6 +550,9 @@ impl App {
         let index = local.index;
         let station = local.station;
         let mode = local.mode.clone();
+        // What was asked for, by its address and its name, and the show a
+        // station says is on: a speaker's transport has all three.
+        let (asked, name, show) = (local.asked.uri.clone(), local.asked.title.clone(), local.show.clone());
         let crossfade = self.settings.local_crossfade;
         // The tuner goes on to the station above or below.
         let fm = local.fm().is_some();
@@ -589,7 +592,19 @@ impl App {
         t.play_mode = if station || mode.is_empty() { "NORMAL".to_owned() } else { mode };
         t.queue_length = count as u32;
         t.track_number = index.map_or(0, |i| i as u32 + 1);
-        t.media_uri = if count > 0 { format!("x-rincon-queue:{LOCAL_UUID}#0") } else { String::new() };
+        // A list is a queue; anything else is told by the address asked
+        // for, as a speaker's is by what it was set to play: a service's
+        // broadcast then reads as one (`now_lines`).
+        t.media_uri = if count > 0 {
+            format!("x-rincon-queue:{LOCAL_UUID}#0")
+        } else if loaded {
+            asked
+        } else {
+            String::new()
+        };
+        // A station's own name apart from what plays on it, and its show.
+        t.container_title = if loaded && count == 0 && t.source == "radio" { name } else { String::new() };
+        t.stream_show = if loaded && count == 0 { show } else { String::new() };
         if !loaded {
             t.track_uri.clear();
         }
@@ -765,7 +780,7 @@ impl App {
         if t.title.is_empty() {
             t.title = answer.host.clone();
         }
-        t.artist = if track.show.is_empty() { pick(&track.artist, &listed.artist, &asked.artist) } else { track.show.clone() };
+        t.artist = pick(&track.artist, &listed.artist, &asked.artist);
         t.album = pick(&track.album, &listed.album, &asked.album);
         t.stream_content.clear();
         t.album_art_uri = pick(&track.art, &listed.art, &asked.art);
@@ -822,8 +837,8 @@ impl App {
         false
     }
 
-    /// What the stream says is on, or nothing: it takes the second line of
-    /// Now Playing, as a speaker's own reading of the stream does.
+    /// What the stream says is on, or nothing: the stream's text, shown
+    /// where a speaker's own reading of the stream is (`now_lines`).
     fn local_title(&mut self, token: u64, title: String) {
         let Some(local) = &mut self.local else { return };
         if local.title_token != Some(token) {
@@ -838,17 +853,12 @@ impl App {
         } else {
             local.title_misses = 0;
         }
-        let show = local.show.clone();
         let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == LOCAL_UUID) else { return };
         let t = &mut zone.transport;
         if t.stream_content == title {
             return;
         }
         t.stream_content = title;
-        // The show on air stands in the same line while nothing is named.
-        if !show.is_empty() {
-            t.artist = if t.stream_content.is_empty() { show } else { String::new() };
-        }
         self.refresh(|_| false);
         self.dirty = true;
     }
@@ -873,6 +883,16 @@ impl App {
         let item = local.queue.get(local.step(1, false).filter(|i| Some(*i) != local.index).or_else(|| local.step(1, true))?)?;
         let words: Vec<&str> = [model::words(&item.title), model::words(&item.artist)].into_iter().filter(|s| !s.is_empty()).collect();
         (!words.is_empty()).then(|| words.join(" \u{b7} "))
+    }
+
+    /// The track before this one in the room's list, where the list
+    /// plays and this is not its first (CR300's prevTrack).
+    pub(super) fn local_previous_words(&self) -> Option<String> {
+        let local = self.local.as_ref()?;
+        let t = &self.zone(LOCAL_UUID)?.transport;
+        let item = local.queue.get(crate::now_lines::previous_track(t)? as usize)?;
+        let words = crate::now_lines::named(model::words(&item.title), model::words(&item.artist));
+        (!local.station && !words.is_empty()).then_some(words)
     }
 
     /// The service's id for the track playing.
@@ -1965,9 +1985,26 @@ mod tests {
     }
 
     #[test]
-    fn a_radio_stream_on_this_device_shows_what_the_stream_says_is_on() {
+    fn a_radio_address_on_this_device_reads_as_cr300_reads_one() {
+        // Only a service's broadcast has a line for its stream's text on
+        // Now Playing; a station played by its own address has its name.
         let mut app = app();
         app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/reggae","title":"Harbor Reggae"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/k7","upstream":"http://example.invalid/reggae"}"#);
+        app.take_requests();
+        app.tick(1.0);
+        app.tick(2.5);
+        title(&mut app, "Night Tide - Low Sun");
+        let t = app.controlled().unwrap().transport.clone();
+        assert_eq!(t.stream_content, "Night Tide - Low Sun");
+        assert_eq!(app.now_lines(&t), ["Harbor Reggae".to_owned(), String::new(), String::new()]);
+        assert_eq!(app.summary(&t), "Harbor Reggae");
+    }
+
+    #[test]
+    fn a_radio_stream_on_this_device_shows_what_the_stream_says_is_on() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-sonosapi-stream:s100?sid=254&flags=8224","title":"Harbor Reggae"}"#);
         answer(&mut app, r#"{"url":"/api/stream/audio/k7","upstream":"http://example.invalid/reggae"}"#);
         app.take_requests();
         // Not at once: the stream opens with its own name.

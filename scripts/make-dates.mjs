@@ -5,7 +5,12 @@
 // words), and the player has no such table, so Node's is read here, once,
 // when Sonora is taken. Writes ui/styles/dates.json:
 //
-//   { "<tag>": { "pattern": "{w}, {m} {d}", "months": ["January", ...] } }
+//   { "<tag>": { "pattern": "{w}, {m} {d}", "months": ["January", ...],
+//                "medium": "{m} {d}, {y}", "mediumMonths": ["Jan", ...] } }
+//
+// `medium` is a date as Now Playing writes an episode's (dateStyle
+// 'medium'): {y} the year, {m} the month as `mediumMonths` has it, {d} the
+// day and {dd} the day in two digits.
 //
 //   node scripts/make-dates.mjs
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
@@ -23,7 +28,11 @@ for (const tag of tags) {
   const pattern = format.formatToParts(new Date(Date.UTC(2024, 0, 22)))
     .map((p) => ({ weekday: '{w}', month: '{m}', day: '{d}' })[p.type] ?? p.value).join('')
   const months = Array.from({ length: 12 }, (_, m) => format.formatToParts(new Date(Date.UTC(2024, m, 22))).find((p) => p.type === 'month').value)
-  dates[tag] = { pattern, months }
+  const short = new Intl.DateTimeFormat(tag, { dateStyle: 'medium', timeZone: 'UTC' })
+  const medium = short.formatToParts(new Date(Date.UTC(2024, 0, 5)))
+    .map((p) => ({ year: '{y}', month: '{m}', day: p.value.length > 1 ? '{dd}' : '{d}' })[p.type] ?? p.value).join('')
+  const mediumMonths = Array.from({ length: 12 }, (_, m) => short.formatToParts(new Date(Date.UTC(2024, m, 5))).find((p) => p.type === 'month').value)
+  dates[tag] = { pattern, months, medium, mediumMonths }
 }
 mkdirSync(out, { recursive: true })
 writeFileSync(join(out, 'dates.json'), JSON.stringify(dates, null, 1) + '\n')

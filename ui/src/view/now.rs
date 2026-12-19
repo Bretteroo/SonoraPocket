@@ -267,9 +267,8 @@ impl App {
         let rolls = all_titles.len() > title_lines;
         // How far it rolls: all its lines and one empty one after them.
         let roll = (all_titles.len() + 1) as f32 * title_lh;
-        let paused = t.state == "PAUSED_PLAYBACK";
         let open = crate::ease::ease(self.format_open);
-        let format = if t.is_playing || paused { crate::audio_format::of(t).filter(|_| open > 0.0) } else { None };
+        let format = crate::now_lines::format_tags(t).filter(|_| open > 0.0);
         let source = self.source_line();
         let station = self.station_line();
         let logo = self.controlled().and_then(|z| self.service_logo(z)).map(|p| App::art_id(&p)).filter(|id| self.images.contains(*id));
@@ -331,7 +330,7 @@ impl App {
             let row = logo_side.max(source_style.size * 1.3);
             let mid = top + row / 2.0;
             let mut sx = x;
-            if t.is_playing {
+            if crate::now_lines::playing(t) {
                 for (n, share) in crate::drum::playing_bars(self.beat).iter().enumerate() {
                     let bar = (12.0 * k * share).round();
                     list.fill(Rect::new(sx + n as f32 * 4.0, (mid + 6.0 * k - bar).round(), 2.5, bar), 1.0, style.accent);
@@ -462,7 +461,7 @@ impl App {
             if let Some(next) = self.next_up() {
                 let nx = STAGE_COVER_AT.0;
                 let at = list.cmds.len();
-                self.draw_next(list, fonts, style, &next, nx, next_baseline, right - nx, next_size);
+                self.draw_next(list, fonts, style, Key::NextUp, &next, nx, next_baseline, right - nx, next_size);
                 // Gone by the time the place in the song has come up.
                 let shown = ((mid - raised) / 20.0).clamp(0.0, 1.0);
                 list.shift_fade(at, list.cmds.len(), 0.0, shown);
@@ -504,13 +503,21 @@ impl App {
             let at = list.cmds.len();
             let bottom = draw_source(list, fonts, y);
             group(list, SOURCE, at, x, y);
-            if let Some(next) = self.next_up() {
-                let foot = screen_h() - 22.0 * k;
-                if foot - 14.0 > bottom {
-                    let at = list.cmds.len();
-                    self.draw_next(list, fonts, style, &next, x, foot, w, 12.0);
-                    group(list, NEXT, at, x, foot);
+            // The songs on either side of this one, at the column's foot:
+            // the one before (beside the menu only) over the one after.
+            let beside: Vec<(Key, String)> = [(Key::Previous, self.previous_up()), (Key::NextUp, self.next_up())].into_iter().filter_map(|(key, words)| Some((key, words?))).collect();
+            let foot = screen_h() - 22.0 * k;
+            let step = (12.5 * 1.32 + 4.0) * k;
+            let room = ((foot - 14.0 - bottom) / step).floor() as isize + 1;
+            if room > 0 && !beside.is_empty() {
+                // With room for one line only, the one after has it.
+                let lines = &beside[beside.len().saturating_sub(room as usize)..];
+                let at = list.cmds.len();
+                let first = foot - step * (lines.len() - 1) as f32;
+                for (n, (key, words)) in lines.iter().enumerate() {
+                    self.draw_next(list, fonts, style, *key, words, x, first + step * n as f32, w, 12.0);
                 }
+                group(list, NEXT, at, x, first);
             }
         }
         for i in [SOURCE, TITLE, ARTIST, ALBUM, TAGS, RATINGS] {
@@ -521,43 +528,36 @@ impl App {
         Words { parts, seek }
     }
 
-    /// "Next" and what plays next, the word fainter.
-    fn draw_next(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, next: &str, x: f32, baseline: f32, w: f32, size: f32) {
+    /// "Next:" or "Previous:" and the song it is, the word fainter.
+    fn draw_next(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, which: Key, next: &str, x: f32, baseline: f32, w: f32, size: f32) {
         let look = TextStyle { size, weight: 400, color: style.ink.alpha(style.dim) };
         let label = TextStyle { color: style.ink.alpha(style.dim * 0.7), ..look };
-        let word = self.t(Key::NextUp);
-        let lw = fonts.draw(list, word, x, baseline, label) + size * 0.5;
+        let word = format!("{}:", self.t(which));
+        let lw = fonts.draw(list, &word, x, baseline, label) + size * 0.5;
         let line = fonts.fit(next, look, w - lw).into_owned();
         fonts.draw(list, &line, x + lw, baseline, look);
     }
 
     /// The place in the song on one line: the time gone, the track, the
-    /// time left. A stream with no end has its track whole and says it is
-    /// live; a soundbar on TV has the track alone.
+    /// time left (CR300's Seek). With no length the times are "--:--"; a
+    /// stream with no end says it is live and has its track whole while it
+    /// plays. A song whose place can be set has a mark at the place.
     fn draw_seek(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, seek: Seek, t: &Transport) {
         let times = TextStyle { size: seek.size, weight: 400, color: style.ink.alpha(style.dim) };
         let gap = seek.size;
         let shift = seek.size * BASELINE_SHIFT;
         let half = seek.track / 2.0;
-        match parse_time(&t.track_duration).filter(|d| *d > 0.0) {
-            Some(duration) => {
-                let at = self.position.clamp(0.0, duration);
-                let gone_w = fonts.draw(list, &format_time(at), seek.x, seek.mid + shift, times);
-                let left_w = fonts.draw_right(list, &format!("-{}", format_time(duration - at)), seek.x + seek.w, seek.mid + shift, times);
-                let track = Rect::new(seek.x + gone_w + gap, (seek.mid - half).round(), (seek.w - gone_w - left_w - gap * 2.0).max(0.0), seek.track);
-                list.fill(track, half, style.ink.alpha(0.18));
-                let done = (track.w * at / duration).round();
-                if done >= 1.0 {
-                    list.fill(Rect::new(track.x, track.y, done, seek.track), half, style.accent);
-                }
-            }
-            None => {
-                let label = if t.source != "tv" && t.loaded() { self.t(Key::Live) } else { "" };
-                let label_w = if label.is_empty() { 0.0 } else { fonts.draw(list, label, seek.x, seek.mid + shift, times) + gap };
-                let track = Rect::new(seek.x + label_w, (seek.mid - half).round(), seek.w - label_w, seek.track);
-                let lit = t.is_playing && t.source != "tv";
-                list.fill(track, half, if lit { style.accent } else { style.ink.alpha(0.1) });
-            }
+        let (gone, left, filled) = crate::now_lines::seek(t, self.position, &self.say());
+        let gone_w = fonts.draw(list, &gone, seek.x, seek.mid + shift, times);
+        let left_w = fonts.draw_right(list, &left, seek.x + seek.w, seek.mid + shift, times);
+        let track = Rect::new(seek.x + gone_w + gap, (seek.mid - half).round(), (seek.w - gone_w - left_w - gap * 2.0).max(0.0), seek.track);
+        list.fill(track, half, style.ink.alpha(0.18));
+        let done = (track.w * filled).round();
+        if done >= 1.0 {
+            list.fill(Rect::new(track.x, track.y, done, seek.track), half, style.accent);
+        }
+        if crate::now_lines::seekable(t) {
+            list.disc(track.x + done, seek.mid, 4.0, style.ink);
         }
     }
 

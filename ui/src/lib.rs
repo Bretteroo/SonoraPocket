@@ -29,6 +29,7 @@ pub mod lyrics;
 pub mod model;
 pub mod motion;
 pub mod notices;
+pub mod now_lines;
 pub mod raster;
 pub mod ring;
 pub mod room_icon;

@@ -31,6 +31,12 @@ pub struct Info {
     pub station: bool,
     /// A song on a station: its own lines.
     pub track_on_station: bool,
+    /// From a queue: never a book's chapter.
+    pub from_queue: bool,
+    /// What plays, as the speaker has it: who reads it, and whether it
+    /// calls it a book.
+    pub narrator: String,
+    pub book: bool,
     pub extended: Value,
     pub meta: Value,
     pub favorites: Option<Vec<Item>>,
@@ -120,6 +126,7 @@ impl Info {
             sid,
             provider_id: if pid.is_empty() { item.id.clone() } else { pid },
             station: radio_uri || item.item_type == "program" || item.item_type == "stream" || item.kind == "station",
+            from_queue: !item.kind.is_empty() && item.item_type.is_empty(),
             ..Default::default()
         }
     }
@@ -140,6 +147,9 @@ impl Info {
             provider_id: provider_id(&t.track_uri),
             station,
             track_on_station: station && (!t.artist.is_empty() || !t.album.is_empty()) && !t.title.is_empty() && t.title != t.container_title,
+            from_queue: t.source == "queue",
+            narrator: t.narrator.clone(),
+            book: t.track_kind == "audiobook",
             ..Default::default()
         }
     }
@@ -157,7 +167,9 @@ impl Info {
     }
 
     pub fn episode(&self) -> bool {
-        self.meta_text("semantic_type").starts_with("episode.")
+        let meta = self.meta_text("semantic_type");
+        let said = if meta.is_empty() { self.item.as_ref().map(|i| i.semantic_type.clone()).unwrap_or_default() } else { meta };
+        said.starts_with("episode.")
     }
 
     /// The favorite this already is, if it is one.
@@ -184,15 +196,25 @@ impl Info {
         let kind = self.kind();
         let m = |k: &str| self.meta_text(k);
         let or = |a: String, b: &str| if a.is_empty() { b.to_owned() } else { a };
+        // The browsed row's own word, where the page is about a row.
+        let it = |pick: fn(&Item) -> &String| self.item.as_ref().map(|i| pick(i).as_str()).unwrap_or("");
+        let said_book = self.item.is_none() && (!self.narrator.is_empty() || self.book);
+        let chapter = !self.from_queue && (!m("author").is_empty() || !m("narrator").is_empty() || !it(|i| &i.author).is_empty() || said_book);
         let lines = if self.station && !self.track_on_station {
             let name = if !self.container_title.is_empty() { self.container_title.clone() } else { self.title.clone() };
             vec![(Line::Station, name)]
         } else if self.track_on_station {
             vec![(Line::Song, self.title.clone()), (Line::Artist, self.artist.clone()), (Line::Album, self.album.clone())]
         } else if kind == "audiobook" {
-            vec![(Line::Book, or(m("title"), &self.title)), (Line::Author, m("author"))]
+            vec![(Line::Book, or(m("title"), it(|i| &i.title))), (Line::Author, or(m("author"), it(|i| &i.author)))]
+        } else if chapter {
+            vec![
+                (Line::Chapter, or(m("title"), &self.title)),
+                (Line::Author, or(or(m("author"), it(|i| &i.author)), &self.artist)),
+                (Line::Narrator, or(or(m("narrator"), it(|i| &i.narrator)), &self.narrator)),
+            ]
         } else if self.episode() {
-            vec![(Line::Episode, or(m("title"), &self.title)), (Line::Podcast, m("podcast"))]
+            vec![(Line::Episode, or(m("title"), &self.title)), (Line::Podcast, or(m("podcast"), it(|i| &i.podcast))), (Line::Provider, or(m("producer"), &self.artist))]
         } else if kind == "album" {
             vec![(Line::Album, or(m("title"), &self.title)), (Line::Artist, or(m("artist"), &self.artist))]
         } else if kind == "artist" {
@@ -257,6 +279,9 @@ pub enum Line {
     Author,
     Episode,
     Podcast,
+    Chapter,
+    Narrator,
+    Provider,
 }
 
 #[cfg(test)]
@@ -270,6 +295,38 @@ mod tests {
         assert_eq!(provider_id("x-file-cifs://nas/a.flac"), "");
         assert_eq!(sid_of("x-sonosapi-stream:s1234?sid=254&flags=8224"), 254);
         assert_eq!(favorite_key("x-sonosapi-stream:s%3A12?sid=254&sn=0"), favorite_key("x-sonosapi-stream:s%3a12?flags=1&sid=254"));
+    }
+
+    #[test]
+    fn the_lines_say_what_it_is_as_cr300s_info_window_does() {
+        let playing = |f: fn(&mut Transport)| {
+            let mut t = Transport { source: "queue".into(), title: "Low Tide".into(), artist: "Ada Kestrel".into(), album: "Field Notes".into(), ..Default::default() };
+            f(&mut t);
+            Info::of_transport(&t)
+        };
+        let lines = |info: &Info| info.lines().into_iter().map(|(line, value)| (line, value)).collect::<Vec<_>>();
+        let s = |a: &str| a.to_owned();
+        // A queue's song, with the station the service would start from it.
+        let mut song = playing(|_| {});
+        song.extended = serde_json::json!({"related_play": {"title": "Low Tide Radio"}});
+        assert_eq!(lines(&song), [(Line::Song, s("Low Tide")), (Line::Artist, s("Ada Kestrel")), (Line::Album, s("Field Notes")), (Line::Station, s("Low Tide Radio"))]);
+        // Anything not from the queue is a station: its name alone, or the
+        // song it names with an artist or an album.
+        let station = playing(|t| { t.source = "service_stream".into(); t.title = "Harbor FM".into(); t.artist.clear(); t.album.clear(); t.container_title = "Harbor FM".into(); });
+        assert_eq!(lines(&station), [(Line::Station, s("Harbor FM"))]);
+        let on_station = playing(|t| { t.source = "service_radio".into(); t.container_title = "Quiet Hours".into(); });
+        assert_eq!(lines(&on_station), [(Line::Song, s("Low Tide")), (Line::Artist, s("Ada Kestrel")), (Line::Album, s("Field Notes"))]);
+        // An episode in the queue: the service's words for it.
+        let mut episode = playing(|t| { t.artist.clear(); t.album.clear(); });
+        episode.meta = serde_json::json!({"semantic_type": "episode.podcast", "title": "Episode 12: Tides", "podcast": "The Shoreline Hour", "producer": "Pier Audio"});
+        assert_eq!(lines(&episode), [(Line::Episode, s("Episode 12: Tides")), (Line::Podcast, s("The Shoreline Hour")), (Line::Provider, s("Pier Audio"))]);
+        // A Connect session on S2 is a song, and a chapter where the
+        // speaker says who reads it.
+        let chapter = playing(|t| { t.source = "external_session".into(); t.media_uri = "x-sonos-vli:RINCON_X:1,spotify:abc".into(); t.narrator = "June Marsh".into(); });
+        assert_eq!(lines(&chapter), [(Line::Chapter, s("Low Tide")), (Line::Author, s("Ada Kestrel")), (Line::Narrator, s("June Marsh"))]);
+        // A browsed book: its name and who wrote it, from the row or the service.
+        let row = Item { title: "The Long Shore".into(), item_type: "audiobook".into(), author: "Ada Kestrel".into(), uri: "x-rincon-cpcontainer:book1?sid=9".into(), ..Default::default() };
+        assert_eq!(lines(&Info::of_item(&row, None)), [(Line::Book, s("The Long Shore")), (Line::Author, s("Ada Kestrel"))]);
     }
 
     #[test]

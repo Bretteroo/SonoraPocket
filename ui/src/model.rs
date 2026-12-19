@@ -173,6 +173,15 @@ pub struct Transport {
     pub narrator: String,
     pub book: String,
     pub stream_content: String,
+    /// The show a station says is on air.
+    #[serde(deserialize_with = "or_default")]
+    pub stream_show: String,
+    /// The song the speaker says comes next, where the queue it plays is
+    /// not its own (a Connect session's).
+    #[serde(deserialize_with = "or_default")]
+    pub next_title: String,
+    #[serde(deserialize_with = "or_default")]
+    pub next_artist: String,
     pub tv_signal_text: String,
     /// A soundbar on its TV input: the input's name (HDMI, Optical), the
     /// code of the audio format it receives, and whether anything comes
@@ -225,7 +234,8 @@ impl Transport {
         matches!(self.source.as_str(), "tv" | "line_in")
     }
 
-    fn playing_state(&self) -> bool {
+    /// Playing, or filling its buffer to.
+    pub fn playing_state(&self) -> bool {
         matches!(self.state.as_str(), "PLAYING" | "TRANSITIONING") || (self.state.is_empty() && self.is_playing)
     }
 
@@ -322,6 +332,15 @@ pub struct Item {
     pub browse_id: String,
     pub service_id: Option<i64>,
     pub origin: String,
+    /// What a service says of a book or an episode.
+    #[serde(deserialize_with = "or_default")]
+    pub author: String,
+    #[serde(deserialize_with = "or_default")]
+    pub narrator: String,
+    #[serde(deserialize_with = "or_default")]
+    pub podcast: String,
+    #[serde(deserialize_with = "or_default")]
+    pub semantic_type: String,
     /// A collection with no address of its own, played by these songs.
     #[serde(skip)]
     pub songs: Vec<Item>,

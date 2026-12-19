@@ -25,6 +25,7 @@ use crate::style::{self, Picture, Style};
 use crate::zones;
 use crate::motion;
 use crate::lyrics::{self, Answer};
+use crate::now_lines::{self, Provider, Say};
 
 /// Rows asked for at a time.
 const PAGE: usize = 100;
@@ -434,6 +435,9 @@ struct Ratings {
     sid: i64,
     item: String,
     buttons: Vec<Rating>,
+    /// What else the service says of the item: an episode's podcast, a
+    /// chapter's author (CR300's `provider`).
+    provider: Provider,
     /// Seconds since they were read.
     age: f32,
 }
@@ -631,6 +635,9 @@ pub struct App {
     /// The song after the one playing, as read from the queue: the room,
     /// its place, and its words; and the read under way.
     next_song: Option<(String, u32, String)>,
+    /// The song before the one playing, likewise.
+    prev_song: Option<(String, u32, String)>,
+    prev_token: Option<(u64, String, u32)>,
     /// Rooms ticked or unticked in Group Rooms that the speakers have not
     /// yet said they joined or left: what was asked, and for how long.
     group_wanted: HashMap<String, (bool, f32)>,
@@ -984,6 +991,8 @@ impl App {
             say_on: (0, 0),
             letter_tokens: HashMap::new(),
             next_song: None,
+            prev_song: None,
+            prev_token: None,
             group_wanted: HashMap::new(),
             next_retry: 0.0,
             ratings: None,
@@ -1222,12 +1231,12 @@ impl App {
             self.motion_veil = if veil > self.motion_veil { (self.motion_veil + step).min(1.0) } else { (self.motion_veil - step).max(0.0) };
             self.dirty = true;
         }
-        let playing = self.controlled().is_some_and(|z| z.transport.is_playing);
+        let playing = self.controlled().is_some_and(|z| now_lines::playing(&z.transport));
         let song = self.controlled().and_then(|z| {
-            let length = model::parse_time(&z.transport.track_duration).filter(|d| *d > 0.0)?;
-            Some((self.position / length, if z.transport.is_playing { 1.0 / length } else { 0.0 }))
+            let length = Some(now_lines::duration(&z.transport)).filter(|d| *d > 0.0)?;
+            Some(((self.position / length).min(1.0), if z.transport.is_playing && !z.transport.position_waiting { 1.0 / length } else { 0.0 }))
         });
-        let (album, room) = self.controlled().map(|z| (z.transport.album.clone(), z.uuid.clone())).unwrap_or_default();
+        let (album, room) = self.controlled().map(|z| (now_lines::motion_subject(&z.transport).to_owned(), z.uuid.clone())).unwrap_or_default();
         let cover = self.cover().filter(|c| c.1).map(|c| c.0);
         let (lens, quiet, place) = match self.top() {
             Screen::List(l) => (true, false, if l.entries.len() > 1 { l.drum.focus() as f32 / (l.entries.len() - 1) as f32 } else { 0.0 }),
@@ -1567,12 +1576,40 @@ impl App {
             return self.local_next_words();
         }
         let zone = self.controlled()?;
-        let t = &zone.transport;
-        if !t.on_queue() || t.is_external_session || t.track_number == 0 || t.track_number >= t.queue_length {
-            return None;
+        let t = now_lines::without_addresses(&zone.transport);
+        if self.on_lyrics() {
+            return self.beside(&self.next_song, now_lines::lyrics_around(&t).1);
         }
-        let (room, place, words) = self.next_song.as_ref()?;
-        (*room == zone.uuid && *place == t.track_number + 1 && !words.is_empty()).then(|| words.clone())
+        match now_lines::next_track(&t) {
+            now_lines::Next::Said(words) => Some(words),
+            now_lines::Next::Queue(at) => self.beside(&self.next_song, Some(at)),
+            now_lines::Next::None => None,
+        }
+    }
+
+    /// What played before this song in the queue, for the line over the
+    /// next one's.
+    pub(crate) fn previous_up(&self) -> Option<String> {
+        if self.is_local() {
+            return self.local_previous_words();
+        }
+        let zone = self.controlled()?;
+        let t = &zone.transport;
+        let at = if self.on_lyrics() { now_lines::lyrics_around(t).0 } else { now_lines::previous_track(t) };
+        self.beside(&self.prev_song, at)
+    }
+
+    fn on_lyrics(&self) -> bool {
+        matches!(self.top(), Screen::List(l) if l.kind == Kind::Lyrics)
+    }
+
+    /// The words read for the queue's song at `at` (from 0) of the room in
+    /// hand, if that is the song `read` holds.
+    fn beside(&self, read: &Option<(String, u32, String)>, at: Option<u32>) -> Option<String> {
+        let zone = self.controlled()?;
+        let at = at.filter(|at| *at < zone.transport.queue_length)?;
+        let (room, place, words) = read.as_ref()?;
+        (*room == zone.uuid && *place == at + 1 && !words.is_empty()).then(|| words.clone())
     }
 
     /// A long list in letter order, other than an album's or a playlist's
@@ -1849,63 +1886,81 @@ impl App {
         self.refresh(|_| false);
     }
 
-    /// Ask the queue for the song after this one, while Now Playing shows.
+    /// Ask the queue for the songs after and before this one, while Now
+    /// Playing or the lyrics page shows them.
     fn want_next_song(&mut self) {
-        if !self.shows_now() || self.next_token.is_some() || self.is_local() {
+        if !(self.shows_now() || self.on_lyrics()) || self.is_local() {
             return;
         }
         let Some(zone) = self.controlled() else { return };
         let t = &zone.transport;
-        if !t.on_queue() || t.track_number == 0 || t.track_number >= t.queue_length {
-            return;
+        let (before, after) = if self.on_lyrics() {
+            now_lines::lyrics_around(t)
+        } else {
+            let after = match now_lines::next_track(t) {
+                now_lines::Next::Queue(at) => Some(at),
+                _ => None,
+            };
+            (now_lines::previous_track(t), after)
+        };
+        let (room, length) = (zone.uuid.clone(), t.queue_length);
+        for (at, next) in [(after, true), (before, false)] {
+            let Some(at) = at.filter(|at| *at < length) else { continue };
+            let place = at + 1;
+            let (read, asked) = if next { (&self.next_song, &self.next_token) } else { (&self.prev_song, &self.prev_token) };
+            // Asked already, unless the answer was empty: a wake before the
+            // network is back, or a backend still starting, is asked again.
+            if asked.is_some() || read.as_ref().is_some_and(|(r, p, words)| *r == room && *p == place && (!words.is_empty() || self.next_retry > 0.0)) {
+                continue;
+            }
+            let token = self.next_id;
+            self.next_id += 1;
+            let asked = Some((token, room.clone(), place));
+            if next {
+                self.next_token = asked;
+            } else {
+                self.prev_token = asked;
+            }
+            self.requests.push(Request::Get { token, path: format!("/api/queue/{}?start={at}&count=1", encode(&room)) });
         }
-        let place = t.track_number + 1;
-        // Asked already, unless the answer was empty: a wake before the
-        // network is back, or a backend still starting, is asked again.
-        if self.next_song.as_ref().is_some_and(|(r, p, words)| *r == zone.uuid && *p == place && (!words.is_empty() || self.next_retry > 0.0)) {
-            return;
-        }
-        let (room, start) = (zone.uuid.clone(), t.track_number);
-        let token = self.next_id;
-        self.next_id += 1;
-        self.next_token = Some((token, room.clone(), place));
-        self.requests.push(Request::Get { token, path: format!("/api/queue/{}?start={start}&count=1", encode(&room)) });
+    }
+
+    /// How this app says what plays: its language and its clock.
+    pub(crate) fn say(&self) -> Say {
+        Say { locale: self.locale(), utc_offset: self.utc_offset().unwrap_or(0) }
+    }
+
+    /// What the service says of the item `t` is, once read: the room in
+    /// hand's, for the item it plays now.
+    fn provider_for(&self, t: &Transport) -> Option<&Provider> {
+        let zone = self.controlled()?;
+        self.ratings.as_ref().filter(|r| r.key == Self::ratings_key(zone) && zone.transport.track_uri == t.track_uri).map(|r| &r.provider)
+    }
+
+    /// Whether Now Playing has something to show for the room in hand
+    /// (CR300's `shown`).
+    pub(crate) fn now_shown(&self) -> bool {
+        let Some(zone) = self.controlled() else { return false };
+        let t = now_lines::without_addresses(&zone.transport);
+        now_lines::shown(&t, &now_lines::now_lines(&t, self.provider_for(&t), &self.say()))
     }
 
     /// Where the music comes from, and the place in the queue (CR300's
     /// source line).
     pub(crate) fn source_line(&self) -> String {
         let Some(zone) = self.controlled() else { return String::new() };
-        let t = &zone.transport;
-        let place = if t.source == "queue" && !t.is_external_session && t.track_number > 0 && t.queue_length > 0 { format!("{} / {}", t.track_number, t.queue_length) } else { String::new() };
-        [self.source_name(), place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  \u{b7}  ")
+        now_lines::source_line(&zone.transport, self.now_shown(), &self.say())
     }
 
     /// The service playing, by its own name, or the kind of source.
     pub(crate) fn source_name(&self) -> String {
-        let Some(zone) = self.controlled() else { return String::new() };
-        let t = &zone.transport;
-        if !t.service_name.is_empty() {
-            t.service_name.clone()
-        } else {
-            let key = match t.source.as_str() {
-                "" => None,
-                "queue" => Some(Key::SourceQueue),
-                "grouped" => Some(Key::SourceGrouped),
-                "line_in" => Some(Key::SourceLineIn),
-                "radio" | "service_stream" | "service_radio" | "service_hls" => Some(Key::SourceRadio),
-                "service_track" => Some(Key::SourceServiceTrack),
-                "service_container" => Some(Key::SourceServiceContainer),
-                "library_track" => Some(Key::SourceLibraryTrack),
-                "http_stream" => Some(Key::SourceStream),
-                "external_session" => Some(Key::SourceExternal),
-                "tv" => Some(Key::SourceTv),
-                "playlist" => Some(Key::SourcePlaylist),
-                "idle" => Some(Key::SourceIdle),
-                _ => Some(Key::SourceUnknown),
-            };
-            key.map(|k| self.t(k).to_owned()).unwrap_or_default()
-        }
+        self.controlled().map(|z| now_lines::source_name(&z.transport, &self.say())).unwrap_or_default()
+    }
+
+    /// Where the music in the queue comes from and the place in it, for
+    /// the foot of the queue page.
+    pub(crate) fn queue_from(&self) -> String {
+        self.controlled().map(|z| now_lines::queue_from(&z.transport, &self.say())).unwrap_or_default()
     }
 
     /// The song and the artist the lyrics page names: those the words are
@@ -1921,16 +1976,9 @@ impl App {
     /// The station a song comes from, where the page does not say it
     /// already (CR300's stationOf).
     pub(crate) fn station_line(&self) -> Option<String> {
-        let t = &self.controlled()?.transport;
-        let by_uri = ["x-sonosapi-radio:", "x-sonosapi-stream:", "x-sonosapi-hls:", "x-rincon-mp3radio:", "aac:", "hls-radio:"].iter().any(|p| t.media_uri.starts_with(p));
-        let station = matches!(t.source.as_str(), "radio" | "service_radio" | "service_stream" | "service_hls") || by_uri;
-        let name = t.container_title.trim();
-        if !station || name.is_empty() {
-            return None;
-        }
-        let said = [t.title.as_str(), t.artist.as_str(), t.album.as_str(), t.stream_content.as_str(), t.service_name.as_str()];
-        let repeated = said.iter().any(|w| w.trim().eq_ignore_ascii_case(name));
-        (!repeated).then(|| name.to_owned())
+        let zone = self.controlled()?;
+        let t = now_lines::without_addresses(&zone.transport);
+        Some(now_lines::station_line(&t, self.provider_for(&t), &self.say())).filter(|s| !s.is_empty())
     }
 
     pub(crate) fn sleep_running(&self) -> bool {
@@ -2415,48 +2463,12 @@ impl App {
         std::iter::once(coordinator.name.clone()).chain(rest).collect::<Vec<_>>().join(" + ")
     }
 
-    /// One line saying what a room is playing.
-    /// A soundbar on its TV input: the input's name, and the line about its
-    /// signal (none, or the format's name, or what the speaker says), as
-    /// Sonora's themes show them.
-    pub(crate) fn tv_lines(&self, t: &Transport) -> (String, String) {
-        if t.source != "tv" {
-            return (String::new(), String::new());
-        }
-        let signal = if t.tv_signal == Some(false) {
-            self.t(Key::NoSignal).to_owned()
-        } else {
-            match t.tv_format_code.and_then(tv_format) {
-                Some(key) => self.t(key).to_owned(),
-                None => t.tv_signal_text.clone(),
-            }
-        };
-        (t.tv_input.clone(), signal)
-    }
-
-    /// Now Playing's three lines: what plays, who by, what from. A
-    /// soundbar on TV has TV, its input and its signal instead.
+    /// Now Playing's three lines, as CR300 has them for each kind of source
+    /// (`now_lines`), or the one line saying no music is selected.
     pub(crate) fn now_lines(&self, t: &Transport) -> [String; 3] {
-        if t.source == "tv" {
-            let (input, signal) = self.tv_lines(t);
-            return [self.t(Key::SourceTv).to_owned(), input, signal];
-        }
-        let heading = if model::words(&t.title).is_empty() { self.summary(t) } else { t.title.clone() };
-        // The speaker's placeholder for a stream that is starting is not on
-        // air: under a heading it says nothing.
-        let second = if !t.artist.is_empty() { t.artist.as_str() } else if is_placeholder(&t.stream_content) { "" } else { t.stream_content.as_str() };
-        // The album, and for a book its name. A station's name is not said
-        // here: the line under the service's name has it (`station_line`),
-        // where the page does not say it already.
-        let book = t.track_kind == "audiobook" || !t.narrator.is_empty();
-        let third = if !t.album.is_empty() {
-            t.album.as_str()
-        } else if book {
-            [t.book.as_str(), t.container_title.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("")
-        } else {
-            ""
-        };
-        [heading, model::words(second).to_owned(), model::words(third).to_owned()]
+        let t = now_lines::without_addresses(t);
+        let mut values = now_lines::now_values(&t, self.provider_for(&t), &self.say()).into_iter();
+        std::array::from_fn(|_| values.next().unwrap_or_default())
     }
 
     /// The name of a haptics strength.
@@ -2468,41 +2480,9 @@ impl App {
         })
     }
 
-    /// A stream's text as words: the speaker's ZPSTR_ placeholders as the
-    /// sentence Sonora prints for each, and one without its own as its
-    /// name title-cased with an ellipsis. Never the token itself.
-    pub(crate) fn stream_words(&self, text: &str) -> String {
-        let Some(token) = text.trim().strip_prefix("ZPSTR_") else { return text.to_owned() };
-        match token {
-            "CONNECTING" => self.t(Key::Connecting).to_owned(),
-            "BUFFERING" => self.t(Key::ZpBuffering).to_owned(),
-            "STARTING" => self.t(Key::ZpStarting).to_owned(),
-            _ => {
-                let words = token.to_lowercase().replace('_', " ");
-                let mut chars = words.chars();
-                chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str() + "...").unwrap_or_default()
-            }
-        }
-    }
-
+    /// One line saying what a room plays, for its row in the rooms list.
     pub(crate) fn summary(&self, t: &Transport) -> String {
-        if !t.title.is_empty() {
-            return if t.artist.is_empty() { t.title.clone() } else { format!("{} \u{b7} {}", t.title, t.artist) };
-        }
-        match t.source.as_str() {
-            "line_in" => self.t(Key::SourceLineIn).into(),
-            "tv" => {
-                let (input, signal) = self.tv_lines(t);
-                [self.t(Key::SourceTv).to_owned(), input, signal].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
-            }
-            "external_session" => self.t(Key::SourceExternal).into(),
-            "radio" | "service_stream" | "service_radio" | "service_hls" | "http_stream" => {
-                // The station's name before the speaker's placeholder.
-                let on_air = (!is_placeholder(&t.stream_content)).then_some(&t.stream_content);
-                [on_air, Some(&t.container_title)].into_iter().flatten().find(|s| !s.is_empty()).cloned().or_else(|| (!t.stream_content.is_empty()).then(|| self.stream_words(&t.stream_content))).unwrap_or_else(|| self.t(Key::SourceRadio).into())
-            }
-            _ => self.t(Key::NoMusic).into(),
-        }
+        now_lines::room_line(&now_lines::without_addresses(t), &self.say())
     }
 
     /// The volume to show and whether it is muted: the group's when rooms
@@ -2572,7 +2552,7 @@ impl App {
                         }
                     }
                     let tr = &lead.transport;
-                    let mark = if tr.is_playing {
+                    let mark = if now_lines::sounding(tr) {
                         Mark::Playing
                     } else if model::has_music(tr) && tr.source != "tv" {
                         Mark::Paused
@@ -2580,7 +2560,7 @@ impl App {
                         Mark::None
                     };
                     let count = g.members.len().max(1);
-                    let detail = if model::has_music(tr) { self.summary(tr) } else { t(Key::NoMusic).to_owned() };
+                    let detail = self.summary(tr);
                     let row = Entry::new(self.group_name(lead), Action::Room(lead.uuid.clone())).detail(detail).mark(mark);
                     rows.push(if count > 1 { row.value(count.to_string()) } else { row });
                 }
@@ -2602,6 +2582,8 @@ impl App {
                 let tr = &zone.transport;
                 let local = self.is_local();
                 let loaded = tr.loaded();
+                // Loaded, and with something to say of it.
+                let shown = self.now_shown();
                 let mut rows = Vec::new();
                 // While an alarm sounds, a row to stop it comes first: the room
                 // in hand's alarm, or one sounding in another room.
@@ -2611,12 +2593,11 @@ impl App {
                 }
                 // Now Playing itself, while there is something to show there,
                 // then the Music menu for this room.
-                rows.push(Entry { dim: !loaded || ringing.is_some(), ..Entry::new(t(Key::NowPlaying), Action::ToNow).lead("NowPlaying") });
+                rows.push(Entry { dim: !shown || ringing.is_some(), ..Entry::new(t(Key::NowPlaying), Action::ToNow).lead("NowPlaying") });
                 rows.push(Entry::opens(t(Key::Music), Kind::Music).lead("Note"));
                 // The place in the song, set from here with the wheel.
-                if loaded {
-                    let duration = parse_time(&tr.track_duration).filter(|d| *d > 0.0);
-                    let can_seek = duration.is_some() && tr.can_seek && tr.state != "STOPPED";
+                if shown {
+                    let can_seek = now_lines::seekable(tr);
                     rows.push(Entry { dim: !can_seek, ..Entry::new(t(Key::Seek), Action::Slide(Slide::Seek)).value("\u{2039} \u{203a}").lead("Seek") });
                 }
                 // The service's own rating buttons, pressed from here.
@@ -3551,14 +3532,15 @@ impl App {
                     inert: b.get("inert").and_then(|v| v.as_bool()).unwrap_or(false),
                 })
                 .collect();
-            self.ratings = Some(Ratings { key, sid, item: text(&value, "item_id"), buttons, age: 0.0 });
+            self.ratings = Some(Ratings { key, sid, item: text(&value, "item_id"), buttons, provider: Provider::from_json(&value), age: 0.0 });
             self.want_art();
             self.refresh(|_| false);
             self.dirty = true;
             return;
         }
-        if self.next_token.as_ref().is_some_and(|(t, ..)| *t == token) {
-            let Some((_, room, place)) = self.next_token.take() else { return };
+        let next = self.next_token.as_ref().is_some_and(|(t, ..)| *t == token);
+        if next || self.prev_token.as_ref().is_some_and(|(t, ..)| *t == token) {
+            let Some((_, room, place)) = (if next { self.next_token.take() } else { self.prev_token.take() }) else { return };
             let page: model::Page = result.ok().and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
             // A song with no title of its own yet has no next line: its
             // URI is never shown as words.
@@ -3566,7 +3548,11 @@ impl App {
             if words.is_empty() {
                 self.next_retry = NEXT_RETRY;
             }
-            self.next_song = Some((room, place, words));
+            if next {
+                self.next_song = Some((room, place, words));
+            } else {
+                self.prev_song = Some((room, place, words));
+            }
             self.dirty = true;
             return;
         }
@@ -4099,10 +4085,15 @@ impl App {
     /// Put the playing mark on the queue row that is playing.
     fn mark_queue(&mut self) {
         let playing = self.controlled().filter(|z| z.transport.on_queue()).map(|z| (z.transport.track_number, z.transport.is_playing));
+        // Its heading says when the queue is not what plays.
+        let heading = self.controlled().map(|z| now_lines::queue_heading(&z.transport, &self.say()));
         for screen in &mut self.stack {
             let Screen::List(list) = screen else { continue };
             if list.kind != Kind::Queue {
                 continue;
+            }
+            if let Some(heading) = &heading {
+                list.title.clone_from(heading);
             }
             for (i, entry) in list.entries.iter_mut().enumerate() {
                 entry.mark = match playing {
@@ -4876,6 +4867,9 @@ impl App {
                     Line::Author => Key::InfoAuthor,
                     Line::Episode => Key::InfoEpisode,
                     Line::Podcast => Key::InfoPodcast,
+                    Line::Chapter => Key::LineChapter,
+                    Line::Narrator => Key::LineNarrator,
+                    Line::Provider => Key::InfoProvider,
                 };
                 (self.t(key).to_owned(), value)
             })
@@ -5965,6 +5959,9 @@ impl App {
                     Line::Author => Key::InfoAuthor,
                     Line::Episode => Key::InfoEpisode,
                     Line::Podcast => Key::InfoPodcast,
+                    Line::Chapter => Key::LineChapter,
+                    Line::Narrator => Key::LineNarrator,
+                    Line::Provider => Key::InfoProvider,
                 };
                 format!("{}: {value}", self.t(key))
             })
@@ -8161,7 +8158,7 @@ impl App {
             dirty = true;
         }
         // The audio's tags open and close over 300 ms.
-        let tags = self.controlled().is_some_and(|z| (z.transport.is_playing || z.transport.state == "PAUSED_PLAYBACK") && crate::audio_format::of(&z.transport).is_some());
+        let tags = self.controlled().is_some_and(|z| now_lines::format_tags(&z.transport).is_some());
         let want = if tags { 1.0 } else { 0.0 };
         if self.format_open != want {
             let step = real_dt / FORMAT_OPEN;
@@ -8301,8 +8298,8 @@ impl App {
             return false;
         }
         match self.top() {
-            Screen::Now => self.controlled().is_some_and(|z| z.transport.is_playing),
-            Screen::List(list) if list.kind == Kind::NowMenu && self.controlled().is_some_and(|z| z.transport.is_playing) => true,
+            Screen::Now => self.controlled().is_some_and(|z| now_lines::playing(&z.transport)),
+            Screen::List(list) if list.kind == Kind::NowMenu && self.controlled().is_some_and(|z| now_lines::playing(&z.transport)) => true,
             Screen::List(list) => list.drum.visible(list.entries.len()).any(|i| list.entries[i].mark == Mark::Playing),
             Screen::Entry(_) | Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => false,
         }
@@ -8483,6 +8480,10 @@ impl App {
     fn want_art(&mut self) {
         let mut wanted: Vec<(String, u32)> = Vec::new();
         wanted.extend(self.ring_art().map(|p| (p, COVER_SIZE)));
+        // The queue page names the service at its foot, with its logo.
+        if matches!(self.top(), Screen::List(l) if l.kind == Kind::Queue) && !self.queue_from().is_empty() {
+            wanted.extend(self.controlled().and_then(|z| self.service_logo(z)).map(|p| (p, LOGO_ART)));
+        }
         match self.top() {
             Screen::Now => {
                 if let Some(zone) = self.controlled() {
@@ -8515,7 +8516,7 @@ impl App {
             }
             // Info & Options and the lyrics show a cover at their left.
             Screen::List(list) if matches!(list.kind, Kind::Info | Kind::Lyrics | Kind::NowMenu) => {
-                if let Some(logo) = self.controlled().filter(|_| list.kind == Kind::NowMenu).and_then(|z| self.service_logo(z)) {
+                if let Some(logo) = self.controlled().filter(|_| matches!(list.kind, Kind::NowMenu | Kind::Lyrics)).and_then(|z| self.service_logo(z)) {
                     wanted.push((logo, LOGO_ART));
                 }
                 if list.kind == Kind::NowMenu {
@@ -8818,42 +8819,4 @@ fn lib_list(kind: &Kind) -> Option<LibList> {
         Kind::Browse(id) if id.strip_prefix("SQ:").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) => Some(LibList::Playlist(id.clone())),
         _ => None,
     }
-}
-
-/// The name of an audio format a soundbar reports on its TV input, by
-/// its code (SoCo's table, as Sonora carries it).
-fn tv_format(code: i64) -> Option<Key> {
-    Some(match code {
-        0 => Key::TvFormat0,
-        2 => Key::TvFormat2,
-        7 => Key::TvFormat7,
-        18 => Key::TvFormat18,
-        21 => Key::TvFormat21,
-        22 => Key::TvFormat22,
-        59 => Key::TvFormat59,
-        61 => Key::TvFormat61,
-        63 => Key::TvFormat63,
-        33554434 => Key::TvFormat33554434,
-        33554454 => Key::TvFormat33554454,
-        33554488 => Key::TvFormat33554488,
-        33554490 => Key::TvFormat33554490,
-        33554492 => Key::TvFormat33554492,
-        33554494 => Key::TvFormat33554494,
-        84934658 => Key::TvFormat84934658,
-        84934713 => Key::TvFormat84934713,
-        84934714 => Key::TvFormat84934714,
-        84934716 => Key::TvFormat84934716,
-        84934718 => Key::TvFormat84934718,
-        84934721 => Key::TvFormat84934721,
-        118489090 => Key::TvFormat118489090,
-        118489146 => Key::TvFormat118489146,
-        118489148 => Key::TvFormat118489148,
-        _ => return None,
-    })
-}
-
-/// The speaker's placeholder for a stream that is starting (ZPSTR_CONNECTING
-/// and the like), which is never printed as it is.
-pub(crate) fn is_placeholder(text: &str) -> bool {
-    text.trim().starts_with("ZPSTR_")
 }

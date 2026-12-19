@@ -725,3 +725,15 @@ FmRefused = pocket.fmRefused
 HiddenNetwork = pocket.hiddenNetwork
 NetworkName = pocket.networkName
 PasswordIfAny = pocket.passwordIfAny
+
+# Now Playing's lines by what they are (CR300's nowLines), the queue's
+# heading while something else plays, and the rest of Info's lines.
+LineChapter = desk.now.chapter
+LineNarrator = desk.now.narrator
+LineReleaseDate = desk.now.releaseDate
+LineStation = desk.now.station
+LineOnNow = desk.now.onNow
+LineInformation = desk.now.information
+LineTvFormat = desk.now.tvFormat
+QueueNotInUse = desk.queue.notInUse
+InfoProvider = desk.info.provider
