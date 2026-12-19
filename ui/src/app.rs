@@ -784,6 +784,9 @@ pub struct App {
     /// The player's FM tuner, on a player that has one.
     fm: Option<crate::fm::Fm>,
     fm_requests: Vec<crate::fm::Request>,
+    /// The wheel has turned on the band's page since it came up, so the
+    /// tuner follows it.
+    fm_dialing: bool,
     /// The Wi-Fi screen on the stack was put there unasked, at this depth.
     wifi_shown: Option<usize>,
     pub(crate) toast_left: f32,
@@ -1047,6 +1050,7 @@ impl App {
             headphones: None,
             fm: None,
             fm_requests: Vec::new(),
+            fm_dialing: false,
             wifi_shown: None,
             toast_left: 0.0,
             toast_leaving: None,
@@ -1457,6 +1461,7 @@ impl App {
             Kind::ForgetNetworkAsk(name) => return strings::fill(self.t(Key::ForgetAskWords), &[("name", name)]),
             Kind::Bluetooth => return self.bluetooth_prose(),
             Kind::FmRadio => return self.fm_prose(),
+            Kind::FmTune => return if self.headphones == Some(true) { String::new() } else { self.t(Key::FmAntenna).to_owned() },
             Kind::BtForgetAsk(address) => return self.bt_forget_prose(address),
             Kind::BtPairAsk => return self.bt_pair_prose(),
             Kind::ShareRemoveAsk(household, id) => {
@@ -3235,6 +3240,7 @@ impl App {
             Kind::Bluetooth => self.bluetooth_entries(),
             Kind::Output => self.output_entries(),
             Kind::FmRadio => self.fm_entries(),
+            Kind::FmTune => self.fm_dial_entries(),
             Kind::BtDevice(address) => self.bt_device_entries(address),
             Kind::BtForgetAsk(address) => vec![Entry::new(t(Key::ForgetWords), Action::BtForget(address.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::BtPairAsk => vec![Entry::new(t(Key::BluetoothPair), Action::BtConfirm(true)), Entry::new(t(Key::Cancel), Action::BtConfirm(false))],
@@ -6611,7 +6617,7 @@ impl App {
         }
         // The stations open at the one the tuner is on, and the outputs
         // at the one that has the sound.
-        if matches!(list.kind, Kind::FmRadio | Kind::Output) {
+        if matches!(list.kind, Kind::FmRadio | Kind::FmTune | Kind::Output) {
             if let Some(at) = list.entries.iter().position(|e| matches!(e.mark, Mark::Playing | Mark::Paused | Mark::Checked)) {
                 list.jump(at);
             }
@@ -7086,6 +7092,7 @@ impl App {
                 let run = if way == last_way && age < WHEEL_RUN_GAP { run + 1 } else { 0 };
                 self.wheel_run = (way, run, 0.0);
                 let Some(Screen::List(list)) = self.stack.last_mut() else { return };
+                self.fm_dialing = list.kind == Kind::FmTune;
                 if list.kind.plain() {
                     return;
                 }
@@ -8217,6 +8224,7 @@ impl App {
                 }
             }
         }
+        dirty |= self.fm_dial_tick();
         if let Some((_, age)) = &mut self.volume_local {
             *age += real_dt;
             if *age > VOLUME_HOLD {
@@ -8334,6 +8342,9 @@ impl App {
             }
         }
         if let Screen::List(list) = self.top() {
+            if list.kind == Kind::FmTune && self.fm_dialing && self.wheel_run.2 < fm_radio::DIAL_REST {
+                return Some((fm_radio::DIAL_REST - self.wheel_run.2).max(0.01));
+            }
             if matches!(list.kind, Kind::StyleGroup(_)) && self.wheel_run.2 < STYLE_REST {
                 return Some((STYLE_REST - self.wheel_run.2).max(0.01));
             }

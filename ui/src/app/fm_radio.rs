@@ -10,8 +10,13 @@
 use super::*;
 use crate::fm::{self, Fault, Fm, Request as FmRequest};
 
-/// The step of a search, in kHz.
+/// The step of a search and of the band's page, in kHz.
 const STEP: u32 = 100;
+
+/// How long the wheel rests on a frequency of the band's page before the
+/// tuner goes to it: a turn through the band does not tune each step on
+/// the way.
+pub(super) const DIAL_REST: f32 = 0.3;
 
 impl App {
     /// The player has an FM tuner: its row appears in the Music menu of
@@ -76,8 +81,54 @@ impl App {
                 Entry::new(self.fm_name(*khz), Action::FmPlay(*khz)).mark(mark)
             })
             .collect();
+        rows.push(Entry::opens(t(Key::FmTune), Kind::FmTune));
         rows.push(Entry::new(t(Key::FmScan), Action::FmScan));
         rows
+    }
+
+    /// The band, a row to each step: the wheel is the dial. Select goes on
+    /// to Now Playing.
+    pub(super) fn fm_dial_entries(&self) -> Vec<Entry> {
+        if self.headphones != Some(true) {
+            return vec![Entry::new(self.t(Key::Ok).to_owned(), Action::Cancel)];
+        }
+        let tuned = self.local_fm();
+        let playing = self.local_fm_playing();
+        (fm::KHZ_MIN..=fm::KHZ_MAX)
+            .step_by(STEP as usize)
+            .map(|khz| {
+                let mark = match tuned {
+                    Some(at) if at == khz && playing => Mark::Playing,
+                    Some(at) if at == khz => Mark::Paused,
+                    _ => Mark::None,
+                };
+                Entry::new(self.fm_name(khz), Action::FmPlay(khz)).mark(mark)
+            })
+            .collect()
+    }
+
+    /// Each tick: on the band's page, the tuner goes to the frequency the
+    /// wheel has come to rest on. Only once the wheel has turned there, so
+    /// that opening the page starts nothing. True if something changed.
+    pub(super) fn fm_dial_tick(&mut self) -> bool {
+        let Some(Screen::List(list)) = self.stack.last() else {
+            self.fm_dialing = false;
+            return false;
+        };
+        if list.kind != Kind::FmTune {
+            self.fm_dialing = false;
+            return false;
+        }
+        if !self.fm_dialing || self.wheel_run.2 < DIAL_REST || self.headphones != Some(true) {
+            return false;
+        }
+        self.fm_dialing = false;
+        let Some(Action::FmPlay(khz)) = list.focused().map(|e| e.action.clone()) else { return false };
+        if self.local_fm() == Some(khz) && self.local_fm_playing() {
+            return false;
+        }
+        self.fm_play(khz);
+        true
     }
 
     /// What the page says at its left.
@@ -241,7 +292,7 @@ mod tests {
         }
         open(&mut app);
         app.set_headphones(Some(true));
-        assert_eq!(titles(&app), ["98.5 MHz", "101.1 MHz", "Scan for Stations"]);
+        assert_eq!(titles(&app), ["98.5 MHz", "101.1 MHz", "Tune Manually", "Scan for Stations"]);
         assert_eq!(prose(&app), "");
         app.set_headphones(Some(false));
         assert_eq!(titles(&app), ["OK"]);
@@ -252,15 +303,16 @@ mod tests {
         let mut app = app();
         app.set_headphones(Some(true));
         open(&mut app);
-        assert_eq!(titles(&app), ["Scan for Stations"]);
+        assert_eq!(titles(&app), ["Tune Manually", "Scan for Stations"]);
         assert!(!prose(&app).is_empty(), "nothing saved yet: says to scan");
+        app.input(Input::WheelClockwise);
         app.input(Input::Select);
         assert_eq!(app.take_fm_requests(), vec![FmRequest::Scan]);
         app.fm_scan_progress(40);
         let Screen::List(list) = app.top() else { panic!() };
         assert!(list.entries[0].dim && list.entries[0].value == "40%");
         app.fm_scanned(Ok(vec![(101_100, -70), (98_500, -60), (98_600, -82)]));
-        assert_eq!(titles(&app), ["98.5 MHz", "101.1 MHz", "Scan for Stations"]);
+        assert_eq!(titles(&app), ["98.5 MHz", "101.1 MHz", "Tune Manually", "Scan for Stations"]);
         assert_eq!(app.settings().fm_stations, vec![98_500, 101_100]);
         assert!(app.take_settings_changed());
         // A search that finds nothing says so.
@@ -322,6 +374,61 @@ mod tests {
         app.input(Input::Back);
         let Screen::List(list) = app.top() else { panic!() };
         assert_eq!(list.entries[1].mark, Mark::Playing);
+    }
+
+    #[test]
+    fn the_band_is_a_page_the_wheel_tunes_through_once_it_rests() {
+        let mut app = app();
+        app.set_headphones(Some(true));
+        app.fm_play(98_500);
+        app.take_local_out();
+        open(&mut app);
+        app.act(Action::Open(Kind::FmTune, "Tune Manually".into()), Kind::FmRadio);
+        let Screen::List(list) = app.top() else { panic!() };
+        assert_eq!(list.entries.len(), 206, "87.5 to 108.0 in steps of 0.1");
+        assert_eq!((list.entries[0].title.as_str(), list.entries[205].title.as_str()), ("87.5 MHz", "108.0 MHz"));
+        assert_eq!(list.focused().map(|e| (e.title.as_str(), e.mark)), Some(("98.5 MHz", Mark::Playing)), "it opens where the tuner is");
+        // Opening the page tunes nothing, however long it shows.
+        app.tick(1.0);
+        assert!(app.take_local_out().is_empty());
+        // Three steps up: nothing on the way, then the tuner follows.
+        for _ in 0..3 {
+            app.input(Input::WheelClockwise);
+            app.tick(0.05);
+        }
+        assert!(app.take_local_out().is_empty(), "not while the wheel turns");
+        assert!(app.wake_in().is_some_and(|w| w <= DIAL_REST));
+        app.tick(DIAL_REST);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Tune(98_800)]);
+        assert!(matches!(app.top(), Screen::List(l) if l.kind == Kind::FmTune), "still on the band");
+        let Screen::List(list) = app.top() else { panic!() };
+        assert_eq!(list.focused().map(|e| (e.title.as_str(), e.mark)), Some(("98.8 MHz", Mark::Playing)));
+        app.tick(1.0);
+        assert!(app.take_local_out().is_empty(), "once");
+        // Select goes on to Now Playing.
+        app.input(Input::Select);
+        assert!(matches!(app.top(), Screen::Now));
+        assert_eq!(app.controlled().unwrap().transport.artist, "98.8 MHz");
+        // Without the antenna the page asks for it and the wheel tunes nothing.
+        app.input(Input::Back);
+        app.take_local_out();
+        app.set_headphones(Some(false));
+        app.take_local_out();
+        assert_eq!(titles(&app), ["OK"]);
+        assert!(prose(&app).contains("antenna"));
+    }
+
+    #[test]
+    fn the_band_starts_nothing_until_the_wheel_turns_and_then_plays_from_silence() {
+        let mut app = app();
+        app.set_headphones(Some(true));
+        open(&mut app);
+        app.act(Action::Open(Kind::FmTune, "Tune Manually".into()), Kind::FmRadio);
+        app.tick(1.0);
+        assert!(app.take_local_out().is_empty());
+        app.input(Input::WheelClockwise);
+        app.tick(DIAL_REST + 0.01);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Tune(87_600)]);
     }
 
     #[test]

@@ -120,6 +120,9 @@ pub enum Kind {
     /// The player's FM tuner: its stations, or the words asking for the
     /// headphones that are its antenna.
     FmRadio,
+    /// The whole FM band, a row to each step of it: the tuner follows
+    /// the wheel.
+    FmTune,
     /// How long the screen stays lit, a choice.
     DisplaySleepChoices,
     /// How long Now Playing waits before it dims.

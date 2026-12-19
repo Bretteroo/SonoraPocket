@@ -716,6 +716,7 @@ FmRadio = pocket.fmRadio
 FmMhz = pocket.fmMhz
 FmAntenna = pocket.fmAntenna
 FmScan = pocket.fmScan
+FmTune = pocket.fmTune
 FmScanning = pocket.fmScanning
 FmEmpty = pocket.fmEmpty
 FmNone = pocket.fmNone
