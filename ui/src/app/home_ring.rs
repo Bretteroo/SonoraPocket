@@ -42,10 +42,10 @@ impl App {
         // Groups of two or more rooms come before the rooms playing alone.
         let known: Vec<&model::Group> = self.state.groups.iter().filter(|g| self.zone(&g.coordinator).is_some()).collect();
         let every: Vec<&model::Group> = known.iter().copied().filter(|g| g.members.len() > 1).chain(known.iter().copied().filter(|g| g.members.len() <= 1)).collect();
-        if !self.settings.split_rings {
-            return (every, false);
-        }
         let local = |g: &&model::Group| g.coordinator == LOCAL_UUID;
+        if !self.settings.split_rings {
+            return (self.by_name(every), false);
+        }
         let s2 = |g: &&model::Group| self.generation_of(&g.coordinator) == "S2";
         let speakers = every.iter().filter(|g| !local(g)).count();
         let s2_count = every.iter().filter(|g| !local(g) && s2(g)).count();
@@ -56,6 +56,18 @@ impl App {
         order.extend(every.iter().copied().filter(|g| !local(g) && !s2(g)));
         order.extend(every.iter().copied().filter(|g| !local(g) && s2(g)));
         (order, true)
+    }
+
+    /// One ring's rooms in the order of their names, whichever system each
+    /// is of: the backend lists one system's rooms and then the other's.
+    /// Groups stay ahead of rooms playing alone, and the player's own room
+    /// stays where it was.
+    fn by_name<'a>(&self, every: Vec<&'a model::Group>) -> Vec<&'a model::Group> {
+        let key = |g: &&model::Group| (g.members.len() <= 1, natural_key(self.zone(&g.coordinator).map_or("", |z| z.name.as_str())));
+        let mut speakers: Vec<&model::Group> = every.iter().copied().filter(|g| g.coordinator != LOCAL_UUID).collect();
+        speakers.sort_by_cached_key(key);
+        let mut speakers = speakers.into_iter();
+        every.into_iter().map(|g| if g.coordinator == LOCAL_UUID { g } else { speakers.next().unwrap_or(g) }).collect()
     }
 
     /// The mark the wheel is on: its room's coordinator, or a thing of the
@@ -161,4 +173,21 @@ impl App {
         }
         self.cover_paths(zone).into_iter().find(|p| !matches!(self.art.get(&Self::art_id(p)), Some((Art::Failed, _))))
     }
+}
+
+/// A name's place in a list read by a person: letters without their case,
+/// and a run of digits as its number, so Room 2 comes before Room 10.
+fn natural_key(name: &str) -> Vec<(u64, String)> {
+    let mut parts = Vec::new();
+    let mut chars = name.chars().flat_map(char::to_lowercase).peekable();
+    while let Some(&c) = chars.peek() {
+        let digits = c.is_ascii_digit();
+        let mut run = String::new();
+        while let Some(&c) = chars.peek().filter(|c| c.is_ascii_digit() == digits) {
+            run.push(c);
+            chars.next();
+        }
+        parts.push(if digits { (run.parse().unwrap_or(u64::MAX), String::new()) } else { (u64::MAX, run) });
+    }
+    parts
 }

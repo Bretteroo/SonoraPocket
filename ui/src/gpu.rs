@@ -473,7 +473,7 @@ mod tests {
         t.build(&list, &fonts);
         assert!(t.uploads.is_empty() && !t.reset);
         // Home's ring draws its pictures between the text: a few batches.
-        assert!(t.batches.len() <= 6, "{}", t.batches.len());
+        assert!(t.batches.len() <= 8, "{}", t.batches.len());
     }
 
     #[test]

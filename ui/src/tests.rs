@@ -100,15 +100,15 @@ const STUDY: &str = "/api/zones/RINCON_SAMPLE05";
 #[test]
 fn rooms_list_groups_and_starts_on_the_remembered_room() {
     let app = app();
-    assert_eq!(titles(&app), ["Gym + Loft", "Hall", "Porch", "Study", "Studio", "Garage", "Den", "", "Settings"]);
+    assert_eq!(titles(&app), ["Gym + Loft", "Den", "Garage", "Hall", "Porch", "Studio", "Study", "", "Settings"]);
     assert!(list(&app).entries[7].head, "a hairline parts the rooms from the settings");
     assert_eq!(list(&app).entries[0].value, "2", "a group says how many rooms it holds");
     let focused = list(&app).focused().unwrap();
     assert_eq!(focused.title, "Study");
     assert_eq!(focused.detail, "Window Seat \u{b7} The Low Tides");
     assert_eq!(focused.mark, Mark::Playing);
-    assert_eq!(list(&app).entries[5].detail, "No Music Selected");
-    assert_eq!(list(&app).entries[6].detail, "Line-in");
+    assert_eq!(list(&app).entries[2].detail, "No Music Selected");
+    assert_eq!(list(&app).entries[1].detail, "Line-in");
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn alarms_open_to_be_changed_and_a_new_one_is_saved_whole() {
     keys(&mut app, &[Input::Select]);
     let sent = posts(&mut app);
     assert_eq!(sent[0].0, "/api/alarms");
-    assert!(sent[0].1.contains("\"start_time\":\"06:30:00\"") && sent[0].1.contains("\"recurrence\":\"WEEKDAYS\"") && sent[0].1.contains(&format!("\"room_uuid\":\"{}\"", app.settings().room)), "{}", sent[0].1);
+    assert!(sent[0].1.contains("\"start_time\":\"06:30:00\"") && sent[0].1.contains("\"recurrence\":\"WEEKDAYS\"") && sent[0].1.contains("\"room_uuid\":\"RINCON_SAMPLE05\""), "{}", sent[0].1);
 }
 
 #[test]
@@ -1750,9 +1750,21 @@ fn two_rings_put_the_s1_rooms_inside_and_list_them_first() {
 }
 
 #[test]
+fn one_ring_lists_the_rooms_by_name_whichever_system_they_are_of() {
+    let app = ring_app(false);
+    let rows = titles(&app);
+    let alone: Vec<String> = rows[1..rows.len() - 1].iter().filter(|t| !t.is_empty()).map(|t| t.to_lowercase()).collect();
+    assert!(alone.contains(&"porch".to_owned()) && alone.contains(&"garage".to_owned()), "{rows:?}");
+    let mut sorted = alone.clone();
+    sorted.sort();
+    assert_eq!(alone, sorted, "the S1 rooms are among the S2 rooms, by name: {rows:?}");
+    assert_eq!(rows[0], "Gym + Loft", "groups stay first");
+}
+
+#[test]
 fn resting_on_a_room_on_the_ring_takes_it_in_hand() {
     let mut app = ring_app(false);
-    app.input(Input::WheelClockwise);
+    app.input(Input::WheelCounterclockwise);
     app.tick(0.05);
     assert_eq!(app.controlled().map(|z| z.name.as_str()), Some("Study"), "not while the wheel turns");
     assert!(app.wake_in().is_some_and(|w| w <= 0.17));
