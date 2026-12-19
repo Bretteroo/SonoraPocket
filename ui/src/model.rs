@@ -414,8 +414,26 @@ pub struct Service {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ServiceHousehold {
+    pub generation: String,
     pub in_use: Vec<Service>,
+    pub available: Vec<Service>,
 }
+
+impl ServiceHousehold {
+    /// The services the household lists: those in use, and on S1 TuneIn
+    /// too, which is built in and needs no account, whether or not
+    /// anything from it has been saved.
+    pub fn listed(self) -> Vec<Service> {
+        let mut list = self.in_use;
+        if self.generation == "S1" && !list.iter().any(|s| s.id == TUNEIN) {
+            list.extend(self.available.into_iter().find(|s| s.id == TUNEIN));
+        }
+        list
+    }
+}
+
+/// TuneIn's service id.
+pub const TUNEIN: i64 = 254;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]

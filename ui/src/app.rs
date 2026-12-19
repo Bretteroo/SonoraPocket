@@ -718,7 +718,7 @@ pub struct App {
     update_tokens: HashMap<u64, String>,
     /// The music services as last read (the backend's households), the
     /// sign-in under way, and the answers awaited.
-    services: serde_json::Value,
+    pub(crate) services: serde_json::Value,
     removing_service: String,
     /// How the service removal shown on its page went: nothing yet while
     /// it runs, then done or the reason it failed.
@@ -3455,7 +3455,7 @@ impl App {
                     let Some(term) = term else { return };
                     let services: model::Services = serde_json::from_value(value).unwrap_or_default();
                     let zone = encode(&self.browse_room());
-                    for (order, service) in services.households.into_iter().flat_map(|h| h.in_use).enumerate() {
+                    for (order, service) in services.households.into_iter().flat_map(|h| h.listed()).enumerate() {
                         let token = self.next_id;
                         self.next_id += 1;
                         self.all_tokens.insert(token, Some((order, service.id, service.name.clone())));
@@ -3845,7 +3845,7 @@ impl App {
                 }
                 Fetch::Services => {
                     let services: model::Services = serde_json::from_str(&body).unwrap_or_default();
-                    for service in services.households.into_iter().flat_map(|h| h.in_use) {
+                    for service in services.households.into_iter().flat_map(|h| h.listed()) {
                         entries.push(Entry::opens(service.name, Kind::Service { sid: service.id, item: "root".into() }));
                     }
                     total = entries.len();
@@ -4737,14 +4737,14 @@ impl App {
     fn services_in_use(&self, h: &model::Household) -> Vec<Entry> {
         let t = |k| self.t(k);
         let mut rows = Vec::new();
-        let in_use: Vec<serde_json::Value> = self
-            .services
-            .as_array()
-            .and_then(|hs| hs.iter().find(|x| x.get("household").and_then(|v| v.as_str()) == Some(h.id.as_str())))
-            .and_then(|x| x.get("in_use"))
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
+        let hh = self.services.as_array().and_then(|hs| hs.iter().find(|x| x.get("household").and_then(|v| v.as_str()) == Some(h.id.as_str())));
+        let mut in_use: Vec<serde_json::Value> = hh.and_then(|x| x.get("in_use")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        // TuneIn is built into an S1 system and needs no account: it is
+        // listed whether or not anything from it has been saved.
+        let tunein = |s: &serde_json::Value| s.get("id").and_then(|x| x.as_i64()) == Some(model::TUNEIN);
+        if h.generation == "S1" && !in_use.iter().any(tunein) {
+            in_use.extend(hh.and_then(|x| x.get("available")).and_then(|v| v.as_array()).and_then(|a| a.iter().find(|s| tunein(s))).cloned());
+        }
         let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
         let sid = |v: &serde_json::Value| v.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
         let mut services: Vec<(i64, String, String, String, String)> = in_use

@@ -232,6 +232,20 @@ fn a_queue_notice_fetches_the_queue_again() {
 }
 
 #[test]
+fn an_s1_system_lists_tuneins_radio_with_nothing_saved_from_it() {
+    let mut app = app();
+    open_music(&mut app);
+    // Nothing saved from TuneIn: it is not among the services in use.
+    let hh = &mut app.services.as_array_mut().unwrap()[0];
+    hh["in_use"].as_array_mut().unwrap().retain(|s| s["id"] != 254);
+    app.refresh(|_| true);
+    assert!(!titles(&app).contains(&"Harbor Radio"), "an S2 system lists it only when in use");
+    app.state.households[0].generation = "S1".into();
+    app.refresh(|_| true);
+    assert_eq!(titles(&app), ["Queue", "Update Now", "Sonos Playlists", "Sonos Favorites", "Search All Services", "Music Library", "Radio by TuneIn", "Tidewater Music", "Line-In", "Add Music Services"]);
+}
+
+#[test]
 fn a_favorite_offers_the_ways_to_play_and_a_whole_one_goes_on_to_now_playing() {
     let mut app = app();
     open_music(&mut app);
