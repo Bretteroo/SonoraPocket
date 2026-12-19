@@ -165,6 +165,11 @@ pub(crate) const TOAST_OUT: f32 = 0.2;
 /// How long the wheel rests on a style before the screen wears it, and
 /// how long one style takes to fade into the next.
 const STYLE_REST: f32 = 0.14;
+/// The round of the light along the song's progress (CR300's
+/// c3-seek-glint): it waits, then crosses what has played.
+pub(crate) const GLINT_ROUND: f32 = 5.5;
+/// The share of the round the light waits before it crosses.
+pub(crate) const GLINT_WAIT: f32 = 0.4;
 /// The most time one tick turns the drum by, a frame of a slow screen.
 const DRUM_TICK_MOST: f32 = 1.0 / 30.0;
 const STYLE_FADE: f32 = 0.25;
@@ -827,6 +832,9 @@ pub struct App {
     veil_until: Option<u64>,
     /// The clock the playing bars move to, running while any are shown.
     pub(crate) beat: f32,
+    /// Where the light that runs along the song's progress is in its
+    /// round, in seconds.
+    pub(crate) glint: f32,
     /// The page turned from, laid over the new one and fading: its frame,
     /// the time left, and the whole time. The last frame drawn, and the
     /// page it was.
@@ -1079,6 +1087,7 @@ impl App {
             motion_veil: 1.0,
             veil_until: None,
             beat: 0.0,
+            glint: 0.0,
             ghost: Default::default(),
             ghost_wait: Default::default(),
             scroll_lines: Default::default(),
@@ -1714,6 +1723,12 @@ impl App {
     }
 
     /// Now Playing is in front, or its menu with the song beside it.
+    /// Whether the light runs along the song's progress: under a style in
+    /// motion, on Now Playing, while the room plays.
+    pub(crate) fn glint_shown(&self) -> bool {
+        self.motion.is_some() && !self.dimmed && self.shows_now() && self.controlled().is_some_and(|z| z.transport.state == "PLAYING")
+    }
+
     fn shows_now(&self) -> bool {
         matches!(self.top(), Screen::Now) || matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu)
     }
@@ -8266,6 +8281,13 @@ impl App {
                 self.toast_leaving = None;
             }
         }
+        if self.glint_shown() {
+            let was = self.glint;
+            self.glint = (self.glint + dt) % GLINT_ROUND;
+            dirty |= self.glint >= GLINT_WAIT * GLINT_ROUND || was >= GLINT_WAIT * GLINT_ROUND;
+        } else {
+            self.glint = 0.0;
+        }
         // The playing bars move a few times a second while any are shown.
         if self.bars_shown() && !self.dimmed {
             let before = (self.beat * BEAT_RATE) as i64;
@@ -8386,6 +8408,9 @@ impl App {
         }
         if self.bars_shown() && !self.dimmed {
             sooner((1.0 - (self.beat * BEAT_RATE).fract()) / BEAT_RATE);
+        }
+        if self.glint_shown() {
+            sooner((GLINT_WAIT * GLINT_ROUND - self.glint).max(0.0));
         }
         wake.map(|w| w.max(0.01))
     }

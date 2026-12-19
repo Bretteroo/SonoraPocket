@@ -555,9 +555,38 @@ impl App {
         let done = (track.w * filled).round();
         if done >= 1.0 {
             list.fill(Rect::new(track.x, track.y, done, seek.track), half, style.accent);
+            if self.glint_shown() {
+                self.draw_glint(list, Rect::new(track.x, track.y, done, seek.track));
+            }
         }
         if crate::now_lines::seekable(t) {
             list.disc(track.x + done, seek.mid, 4.0, style.ink);
+        }
+    }
+
+    /// The light that runs along what has played (CR300's c3-seek-glint):
+    /// a band of white, clear at its edges, that waits, then crosses from
+    /// before the bar's start to past its end, slow at either end of the
+    /// crossing.
+    fn draw_glint(&self, list: &mut DrawList, done: Rect) {
+        let p = (self.glint / crate::app::GLINT_ROUND - crate::app::GLINT_WAIT) / (1.0 - crate::app::GLINT_WAIT);
+        if p <= 0.0 {
+            return;
+        }
+        let k = 0.8;
+        let (wide, before) = (60.0 * k, 70.0 * k);
+        let e = crate::ease::bezier(p, 0.42, 0.0, 0.58, 1.0);
+        // From 70 before the start to 10 past the end: the band's left
+        // edge, as CSS places a background at calc(100% + 70px).
+        let left = done.x - before + e * (done.w + wide + 10.0 * k - wide + before);
+        let step: f32 = 1.0;
+        let mut x = left.max(done.x);
+        while x < (left + wide).min(done.x + done.w) {
+            let w = step.min(done.x + done.w - x);
+            let at = (x + w / 2.0 - left) / wide;
+            let a = 0.7 * (1.0 - (2.0 * at - 1.0).abs());
+            list.fill(Rect::new(x, done.y, w, done.h), 0.0, Color::WHITE.alpha(a));
+            x += step;
         }
     }
 
