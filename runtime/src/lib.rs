@@ -98,6 +98,9 @@ const UPDATE_FIRST: Duration = Duration::from_secs(90);
 const UPDATE_CHECKED: &str = "state/update-checked";
 /// How often to look at the clock and the battery when nothing happens.
 const LOOK_EVERY: Duration = Duration::from_secs(20);
+/// How often the cable is looked at while the screen is lit, so that its
+/// mark comes and goes with the plug.
+const CABLE_EVERY: Duration = Duration::from_secs(1);
 /// The longest the loop sleeps, so an announced shutdown is seen in time.
 const IDLE_WAKE: Duration = Duration::from_secs(2);
 
@@ -505,6 +508,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut last_tick = started;
     let mut last_look = started - LOOK_EVERY;
+    let mut last_cable = started;
     let mut next_key = started + Duration::from_secs_f32(settle * 2.0);
     let mut precise = false;
     let mut screen = Screen { lit: true, prepared: None, last_input: started, dimmed: false };
@@ -529,6 +533,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(backend) = &mut backend {
                 backend.look();
             }
+        }
+        if screen.lit && now - last_cable >= CABLE_EVERY {
+            last_cable = now;
+            app.set_charging(panel.charging());
         }
 
         // An announced shutdown: go dark, say so, and stop.
@@ -1024,6 +1032,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         }
         if playing_here {
             wait = wait.min(Duration::from_millis(250));
+        }
+        if screen.lit {
+            wait = wait.min(CABLE_EVERY);
         }
         if scripted {
             wait = wait.min(next_key.saturating_duration_since(Instant::now()));
