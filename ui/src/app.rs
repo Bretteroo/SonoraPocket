@@ -5544,14 +5544,18 @@ impl App {
             LinkState::Failed(error) => fill(Key::LinkFailed, &[("error", error)]),
             LinkState::Waiting { code, url, .. } => {
                 let mut lines = Vec::new();
-                if code.is_empty() {
-                    lines.push(self.t(Key::LinkVisitOnly).to_owned());
+                // The address itself is the QR code beside the words.
+                // Without one (none came) there is nothing to scan.
+                if url.is_empty() {
+                    lines.push(self.t(Key::LinkEnterCode).to_owned());
+                    lines.push(code.clone());
+                } else if code.is_empty() {
+                    lines.push(fill(Key::LinkScan, &[]));
                 } else {
                     lines.push(self.t(Key::LinkEnterCode).to_owned());
                     lines.push(code.clone());
-                    lines.push(self.t(Key::LinkVisit).to_owned());
+                    lines.push(self.t(Key::LinkScanCode).to_owned());
                 }
-                lines.push(url.clone());
                 lines.push(fill(Key::LinkRefresh, &[]));
                 lines.join("\n")
             }

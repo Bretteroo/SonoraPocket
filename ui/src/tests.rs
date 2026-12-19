@@ -1390,7 +1390,8 @@ fn a_music_service_is_added_with_the_code_shown_and_removed_once_asked() {
     let token = token.expect("the service is asked for a link");
     app.event(Event::Reply { token, result: Ok(r#"{"linked": false, "show_link_code": true, "link_code": "QX7P", "reg_url": "https://example.com/link", "device_id": "d1"}"#.into()) });
     let prose = app.prose(list(&app));
-    assert!(prose.contains("QX7P") && prose.contains("https://example.com/link"), "{prose}");
+    assert!(prose.contains("QX7P") && prose.contains("scan the QR code"), "{prose}");
+    assert!(!prose.contains("https://example.com/link"), "the address is the code, never words: {prose}");
     assert_eq!(app.link_address(), Some("https://example.com/link"), "the address a phone reads from the code");
     for _ in 0..8 {
         app.tick(0.5);

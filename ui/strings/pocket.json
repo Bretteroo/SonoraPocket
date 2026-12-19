@@ -58,7 +58,9 @@
     "pocket.fmRefused": "The FM tuner did not switch on. Try again, or restart the player.",
     "pocket.hiddenNetwork": "Other Network...",
     "pocket.networkName": "Network Name",
-    "pocket.passwordIfAny": "Password, if it has one"
+    "pocket.passwordIfAny": "Password, if it has one",
+    "pocket.linkScan": "Scan the QR code with your phone's camera and sign in to {service} on the page it opens.",
+    "pocket.linkScanCode": "on the page your phone opens when you scan the QR code with its camera."
   },
   "cs-CZ": {
     "pocket.thisDevice": "Toto zařízení",
@@ -119,7 +121,9 @@
     "pocket.fmRefused": "FM tuner se nezapnul. Zkuste to znovu nebo přehrávač restartujte.",
     "pocket.hiddenNetwork": "Jiná síť...",
     "pocket.networkName": "Název sítě",
-    "pocket.passwordIfAny": "Heslo, pokud nějaké má"
+    "pocket.passwordIfAny": "Heslo, pokud nějaké má",
+    "pocket.linkScan": "Naskenujte QR kód fotoaparátem telefonu a na stránce, která se otevře, se přihlaste do {service}.",
+    "pocket.linkScanCode": "na stránce, kterou telefon otevře, když QR kód naskenujete jeho fotoaparátem."
   },
   "da-DK": {
     "pocket.thisDevice": "Denne enhed",
@@ -180,7 +184,9 @@
     "pocket.fmRefused": "FM-tuneren blev ikke tændt. Prøv igen, eller genstart afspilleren.",
     "pocket.hiddenNetwork": "Andet netværk...",
     "pocket.networkName": "Netværksnavn",
-    "pocket.passwordIfAny": "Adgangskode, hvis det har en"
+    "pocket.passwordIfAny": "Adgangskode, hvis det har en",
+    "pocket.linkScan": "Scan QR-koden med din telefons kamera, og log ind på {service} på den side, der åbnes.",
+    "pocket.linkScanCode": "på den side, din telefon åbner, når du scanner QR-koden med dens kamera."
   },
   "de-DE": {
     "pocket.thisDevice": "Dieses Gerät",
@@ -241,7 +247,9 @@
     "pocket.fmRefused": "Der UKW-Tuner ließ sich nicht einschalten. Versuche es erneut oder starte den Player neu.",
     "pocket.hiddenNetwork": "Anderes Netzwerk...",
     "pocket.networkName": "Netzwerkname",
-    "pocket.passwordIfAny": "Passwort, falls vorhanden"
+    "pocket.passwordIfAny": "Passwort, falls vorhanden",
+    "pocket.linkScan": "Scanne den QR-Code mit der Kamera deines Telefons und melde dich auf der Seite, die sich öffnet, bei {service} an.",
+    "pocket.linkScanCode": "auf der Seite, die dein Telefon öffnet, wenn du den QR-Code mit seiner Kamera scannst."
   },
   "es-ES": {
     "pocket.thisDevice": "Este dispositivo",
@@ -302,7 +310,9 @@
     "pocket.fmRefused": "El sintonizador FM no se ha encendido. Inténtalo de nuevo o reinicia el reproductor.",
     "pocket.hiddenNetwork": "Otra red...",
     "pocket.networkName": "Nombre de la red",
-    "pocket.passwordIfAny": "Contraseña, si tiene"
+    "pocket.passwordIfAny": "Contraseña, si tiene",
+    "pocket.linkScan": "Escanea el código QR con la cámara del teléfono e inicia sesión en {service} en la página que se abre.",
+    "pocket.linkScanCode": "en la página que abre tu teléfono al escanear el código QR con su cámara."
   },
   "fi-FI": {
     "pocket.thisDevice": "Tämä laite",
@@ -363,7 +373,9 @@
     "pocket.fmRefused": "FM-viritin ei käynnistynyt. Yritä uudelleen tai käynnistä soitin uudelleen.",
     "pocket.hiddenNetwork": "Muu verkko...",
     "pocket.networkName": "Verkon nimi",
-    "pocket.passwordIfAny": "Salasana, jos verkolla on sellainen"
+    "pocket.passwordIfAny": "Salasana, jos verkolla on sellainen",
+    "pocket.linkScan": "Skannaa QR-koodi puhelimesi kameralla ja kirjaudu palveluun {service} sivulla, joka avautuu.",
+    "pocket.linkScanCode": "sivulla, jonka puhelimesi avaa, kun skannaat QR-koodin sen kameralla."
   },
   "fr-FR": {
     "pocket.thisDevice": "Cet appareil",
@@ -424,7 +436,9 @@
     "pocket.fmRefused": "Le tuner FM ne s'est pas allumé. Réessayez ou redémarrez le lecteur.",
     "pocket.hiddenNetwork": "Autre réseau...",
     "pocket.networkName": "Nom du réseau",
-    "pocket.passwordIfAny": "Mot de passe, s'il y en a un"
+    "pocket.passwordIfAny": "Mot de passe, s'il y en a un",
+    "pocket.linkScan": "Scannez le code QR avec l'appareil photo de votre téléphone et connectez-vous à {service} sur la page qui s'ouvre.",
+    "pocket.linkScanCode": "sur la page que votre téléphone ouvre lorsque vous scannez le code QR avec son appareil photo."
   },
   "hu-HU": {
     "pocket.thisDevice": "Ez az eszköz",
@@ -485,7 +499,9 @@
     "pocket.fmRefused": "Az FM-tuner nem kapcsolt be. Próbáld újra, vagy indítsd újra a lejátszót.",
     "pocket.hiddenNetwork": "Másik hálózat...",
     "pocket.networkName": "Hálózat neve",
-    "pocket.passwordIfAny": "Jelszó, ha van"
+    "pocket.passwordIfAny": "Jelszó, ha van",
+    "pocket.linkScan": "Olvassa be a QR-kódot a telefonja kamerájával, és jelentkezzen be a(z) {service} szolgáltatásba a megnyíló oldalon.",
+    "pocket.linkScanCode": "azon az oldalon, amelyet a telefonja megnyit, amikor a kamerájával beolvassa a QR-kódot."
   },
   "it-IT": {
     "pocket.thisDevice": "Questo dispositivo",
@@ -546,7 +562,9 @@
     "pocket.fmRefused": "Il sintonizzatore FM non si è acceso. Riprova o riavvia il lettore.",
     "pocket.hiddenNetwork": "Altra rete...",
     "pocket.networkName": "Nome della rete",
-    "pocket.passwordIfAny": "Password, se ne ha una"
+    "pocket.passwordIfAny": "Password, se ne ha una",
+    "pocket.linkScan": "Inquadra il codice QR con la fotocamera del telefono e accedi a {service} nella pagina che si apre.",
+    "pocket.linkScanCode": "nella pagina che il telefono apre quando inquadri il codice QR con la fotocamera."
   },
   "ja-JP": {
     "pocket.thisDevice": "このデバイス",
@@ -607,7 +625,9 @@
     "pocket.fmRefused": "FMチューナーがオンになりませんでした。もう一度試すか、プレーヤーを再起動してください。",
     "pocket.hiddenNetwork": "その他のネットワーク...",
     "pocket.networkName": "ネットワーク名",
-    "pocket.passwordIfAny": "パスワード（ある場合）"
+    "pocket.passwordIfAny": "パスワード（ある場合）",
+    "pocket.linkScan": "スマートフォンのカメラで QR コードを読み取り、開いたページで {service} にサインインしてください。",
+    "pocket.linkScanCode": "スマートフォンのカメラで QR コードを読み取ると開くページで入力してください。"
   },
   "ko-KR": {
     "pocket.thisDevice": "이 기기",
@@ -668,7 +688,9 @@
     "pocket.fmRefused": "FM 튜너가 켜지지 않았습니다. 다시 시도하거나 플레이어를 다시 시작하세요.",
     "pocket.hiddenNetwork": "다른 네트워크...",
     "pocket.networkName": "네트워크 이름",
-    "pocket.passwordIfAny": "비밀번호(있는 경우)"
+    "pocket.passwordIfAny": "비밀번호(있는 경우)",
+    "pocket.linkScan": "휴대폰 카메라로 QR 코드를 스캔하고 열리는 페이지에서 {service}에 로그인하세요.",
+    "pocket.linkScanCode": "휴대폰 카메라로 QR 코드를 스캔하면 열리는 페이지에서 입력하세요."
   },
   "nb-NO": {
     "pocket.thisDevice": "Denne enheten",
@@ -729,7 +751,9 @@
     "pocket.fmRefused": "FM-tuneren ble ikke slått på. Prøv igjen, eller start spilleren på nytt.",
     "pocket.hiddenNetwork": "Annet nettverk...",
     "pocket.networkName": "Nettverksnavn",
-    "pocket.passwordIfAny": "Passord, hvis det har et"
+    "pocket.passwordIfAny": "Passord, hvis det har et",
+    "pocket.linkScan": "Skann QR-koden med kameraet på telefonen, og logg på {service} på siden som åpnes.",
+    "pocket.linkScanCode": "på siden telefonen åpner når du skanner QR-koden med kameraet."
   },
   "nl-NL": {
     "pocket.thisDevice": "Dit apparaat",
@@ -790,7 +814,9 @@
     "pocket.fmRefused": "De FM-tuner ging niet aan. Probeer het opnieuw of start de speler opnieuw op.",
     "pocket.hiddenNetwork": "Ander netwerk...",
     "pocket.networkName": "Netwerknaam",
-    "pocket.passwordIfAny": "Wachtwoord, als het er een heeft"
+    "pocket.passwordIfAny": "Wachtwoord, als het er een heeft",
+    "pocket.linkScan": "Scan de QR-code met de camera van je telefoon en meld je aan bij {service} op de pagina die opent.",
+    "pocket.linkScanCode": "op de pagina die je telefoon opent als je de QR-code met de camera scant."
   },
   "pl-PL": {
     "pocket.thisDevice": "To urządzenie",
@@ -851,7 +877,9 @@
     "pocket.fmRefused": "Tuner FM się nie włączył. Spróbuj ponownie lub uruchom odtwarzacz ponownie.",
     "pocket.hiddenNetwork": "Inna sieć...",
     "pocket.networkName": "Nazwa sieci",
-    "pocket.passwordIfAny": "Hasło, jeśli sieć je ma"
+    "pocket.passwordIfAny": "Hasło, jeśli sieć je ma",
+    "pocket.linkScan": "Zeskanuj kod QR aparatem telefonu i zaloguj się do {service} na stronie, która się otworzy.",
+    "pocket.linkScanCode": "na stronie, którą telefon otworzy po zeskanowaniu kodu QR aparatem."
   },
   "pt-BR": {
     "pocket.thisDevice": "Este dispositivo",
@@ -912,7 +940,9 @@
     "pocket.fmRefused": "O sintonizador FM não ligou. Tente de novo ou reinicie o player.",
     "pocket.hiddenNetwork": "Outra rede...",
     "pocket.networkName": "Nome da rede",
-    "pocket.passwordIfAny": "Senha, se houver"
+    "pocket.passwordIfAny": "Senha, se houver",
+    "pocket.linkScan": "Escaneie o código QR com a câmera do celular e entre no {service} na página que abrir.",
+    "pocket.linkScanCode": "na página que o celular abrir quando você escanear o código QR com a câmera."
   },
   "pt-PT": {
     "pocket.thisDevice": "Este dispositivo",
@@ -973,7 +1003,9 @@
     "pocket.fmRefused": "O sintonizador FM não se ligou. Tente novamente ou reinicie o leitor.",
     "pocket.hiddenNetwork": "Outra rede...",
     "pocket.networkName": "Nome da rede",
-    "pocket.passwordIfAny": "Palavra-passe, se tiver"
+    "pocket.passwordIfAny": "Palavra-passe, se tiver",
+    "pocket.linkScan": "Leia o código QR com a câmara do telemóvel e inicie sessão no {service} na página que abrir.",
+    "pocket.linkScanCode": "na página que o telemóvel abrir quando ler o código QR com a câmara."
   },
   "sv-SE": {
     "pocket.thisDevice": "Den här enheten",
@@ -1034,7 +1066,9 @@
     "pocket.fmRefused": "FM-mottagaren startade inte. Försök igen eller starta om spelaren.",
     "pocket.hiddenNetwork": "Annat nätverk...",
     "pocket.networkName": "Nätverksnamn",
-    "pocket.passwordIfAny": "Lösenord, om det har ett"
+    "pocket.passwordIfAny": "Lösenord, om det har ett",
+    "pocket.linkScan": "Skanna QR-koden med telefonens kamera och logga in på {service} på sidan som öppnas.",
+    "pocket.linkScanCode": "på sidan som telefonen öppnar när du skannar QR-koden med kameran."
   },
   "uk-UA": {
     "pocket.thisDevice": "Цей пристрій",
@@ -1095,7 +1129,9 @@
     "pocket.fmRefused": "FM-тюнер не ввімкнувся. Спробуйте ще раз або перезапустіть плеєр.",
     "pocket.hiddenNetwork": "Інша мережа...",
     "pocket.networkName": "Назва мережі",
-    "pocket.passwordIfAny": "Пароль, якщо він є"
+    "pocket.passwordIfAny": "Пароль, якщо він є",
+    "pocket.linkScan": "Відскануйте QR-код камерою телефона й увійдіть у {service} на сторінці, що відкриється.",
+    "pocket.linkScanCode": "на сторінці, яку відкриє телефон, коли ви відскануєте QR-код його камерою."
   },
   "zh-CN": {
     "pocket.thisDevice": "本设备",
@@ -1156,7 +1192,9 @@
     "pocket.fmRefused": "FM 调谐器未能开启。请重试，或重新启动播放器。",
     "pocket.hiddenNetwork": "其他网络...",
     "pocket.networkName": "网络名称",
-    "pocket.passwordIfAny": "密码（如有）"
+    "pocket.passwordIfAny": "密码（如有）",
+    "pocket.linkScan": "请用手机相机扫描二维码，并在打开的页面上登录 {service}。",
+    "pocket.linkScanCode": "用手机相机扫描二维码后，在打开的页面上输入。"
   },
   "zh-TW": {
     "pocket.thisDevice": "此裝置",
@@ -1217,6 +1255,8 @@
     "pocket.fmRefused": "FM 調諧器無法開啟。請再試一次，或重新啟動播放器。",
     "pocket.hiddenNetwork": "其他網路...",
     "pocket.networkName": "網路名稱",
-    "pocket.passwordIfAny": "密碼（如有）"
+    "pocket.passwordIfAny": "密碼（如有）",
+    "pocket.linkScan": "請用手機相機掃描 QR 碼，並在開啟的頁面上登入 {service}。",
+    "pocket.linkScanCode": "用手機相機掃描 QR 碼後，在開啟的頁面上輸入。"
   }
 }
