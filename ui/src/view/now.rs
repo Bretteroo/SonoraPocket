@@ -324,23 +324,23 @@ impl App {
             parts[i] = Some(Part { from, to: list.cmds.len(), x, y });
         };
 
-        // Where it comes from: the service's logo, the bars while it
-        // plays, and the words, with the station after them on the stage
+        // Where it comes from: the bars while it plays, the service's
+        // logo, and the words, with the station after them on the stage
         // and under them in the column.
         let draw_source = |list: &mut DrawList, fonts: &mut Fonts, top: f32| -> f32 {
             let row = logo_side.max(source_style.size * 1.3);
             let mid = top + row / 2.0;
             let mut sx = x;
-            if let Some(id) = logo {
-                list.image(Rect::new(sx, (mid - logo_side / 2.0).round(), logo_side, logo_side), id, 1.0);
-                sx += logo_side + 8.0 * k;
-            }
             if t.is_playing {
                 for (n, share) in crate::drum::playing_bars(self.beat).iter().enumerate() {
                     let bar = (12.0 * k * share).round();
                     list.fill(Rect::new(sx + n as f32 * 4.0, (mid + 6.0 * k - bar).round(), 2.5, bar), 1.0, style.accent);
                 }
                 sx += 14.0 + 6.0 * k;
+            }
+            if let Some(id) = logo {
+                list.image(Rect::new(sx, (mid - logo_side / 2.0).round(), logo_side, logo_side), id, 1.0);
+                sx += logo_side + 8.0 * k;
             }
             let words = match (&station, stage) {
                 (Some(st), true) if !source.is_empty() => format!("{source} \u{b7} {st}"),

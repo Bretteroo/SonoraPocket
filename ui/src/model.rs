@@ -168,6 +168,10 @@ pub struct Transport {
     pub can_crossfade: bool,
     pub service_name: String,
     pub container_title: String,
+    /// What kind of thing the track is, where the speaker says: "audiobook".
+    pub track_kind: String,
+    pub narrator: String,
+    pub book: String,
     pub stream_content: String,
     pub tv_signal_text: String,
     /// A soundbar on its TV input: the input's name (HDMI, Optical), the

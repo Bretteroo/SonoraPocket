@@ -1926,10 +1926,8 @@ impl App {
         if !station || name.is_empty() {
             return None;
         }
-        let said = [t.title.as_str(), t.artist.as_str(), t.album.as_str(), t.stream_content.as_str(), t.service_name.as_str(), t.container_title.as_str()];
-        // The third line already shows the container when there is no album.
-        let shown_third = t.album.is_empty();
-        let repeated = said[..5].iter().any(|w| w.trim().eq_ignore_ascii_case(name)) || shown_third;
+        let said = [t.title.as_str(), t.artist.as_str(), t.album.as_str(), t.stream_content.as_str(), t.service_name.as_str()];
+        let repeated = said.iter().any(|w| w.trim().eq_ignore_ascii_case(name));
         (!repeated).then(|| name.to_owned())
     }
 
@@ -2445,7 +2443,17 @@ impl App {
         // The speaker's placeholder for a stream that is starting is not on
         // air: under a heading it says nothing.
         let second = if !t.artist.is_empty() { t.artist.as_str() } else if is_placeholder(&t.stream_content) { "" } else { t.stream_content.as_str() };
-        let third = if t.album.is_empty() { t.container_title.as_str() } else { t.album.as_str() };
+        // The album, and for a book its name. A station's name is not said
+        // here: the line under the service's name has it (`station_line`),
+        // where the page does not say it already.
+        let book = t.track_kind == "audiobook" || !t.narrator.is_empty();
+        let third = if !t.album.is_empty() {
+            t.album.as_str()
+        } else if book {
+            [t.book.as_str(), t.container_title.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("")
+        } else {
+            ""
+        };
         [heading, model::words(second).to_owned(), model::words(third).to_owned()]
     }
 
