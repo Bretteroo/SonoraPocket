@@ -1161,6 +1161,11 @@ fn a_service_and_the_library_are_searched_by_category_from_the_wheel_keyboard() 
     keys(&mut app, &[Input::Select]);
     serve(&mut app);
     assert_eq!(titles(&app)[0], "Search", "a source's list begins with Search");
+    // The rows the app puts at the head of radio's list keep no place for
+    // a picture, as CR300's plain rows have none; the source's own do.
+    let own: Vec<(String, bool)> = list(&app).entries.iter().map(|e| (e.title.clone(), e.item)).collect();
+    assert_eq!(own[..4].iter().map(|(t, i)| (t.as_str(), *i)).collect::<Vec<_>>(), [("Search", false), ("My Radio Stations", false), ("My Radio Shows", false), ("Local Radio", false)]);
+    assert!(own[4..].iter().all(|(_, item)| *item), "the source's own rows are items: {own:?}");
     keys(&mut app, &[Input::Select]);
     serve(&mut app);
     assert_eq!(titles(&app), ["Stations", "Podcasts & Shows"], "Sonora's own words for the categories");

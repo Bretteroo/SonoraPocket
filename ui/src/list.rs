@@ -603,6 +603,11 @@ pub struct Entry {
     /// No place for a picture, even on a page of pictures: a row CR300
     /// draws with nothing at its head (a search, More from).
     pub bare: bool,
+    /// A piece of music or a place in a source (CR300's ItemRow): on a page
+    /// of pictures, only such a row keeps a place for one. A row the app
+    /// adds to such a page (Search, My Radio Stations, Change Location)
+    /// has none, as CR300's plain Row has none.
+    pub item: bool,
     /// The glyph is in the accent at rest too (CR300's row that adds).
     pub glyph_lit: bool,
     /// The value is in the accent: a switch that is on.
@@ -638,7 +643,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn new(title: impl Into<String>, action: Action) -> Entry {
-        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, glyph: None, bare: false, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, say: String::new() }
+        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, glyph: None, bare: false, item: false, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, say: String::new() }
     }
 
     /// The place of a row not read yet.
@@ -1010,7 +1015,7 @@ impl ListScreen {
                     // A row with a picture of its own (a service's logo)
                     // shows it on any page; a page of pictures keeps a
                     // place for one on every row.
-                    None => (self.thumbs || !e.art.is_empty()).then(|| if e.art.is_empty() { None } else { Some(art_id(&e.art)).filter(|id| images.contains(*id)) }),
+                    None => ((self.thumbs && e.item) || !e.art.is_empty()).then(|| if e.art.is_empty() { None } else { Some(art_id(&e.art)).filter(|id| images.contains(*id)) }),
                 },
                 glyph: e.glyph.filter(|_| e.picture.is_none() && e.art.is_empty()),
                 glyph_lit: e.glyph_lit,

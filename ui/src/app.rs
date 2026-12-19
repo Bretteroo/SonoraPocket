@@ -3442,6 +3442,7 @@ impl App {
                 entry.action = Action::Item(Box::new(item), sid);
             }
         }
+        entry.item = true;
         entry
     }
 

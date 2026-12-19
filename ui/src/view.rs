@@ -933,7 +933,7 @@ impl App {
         let about;
         let entry = match screen.subject.as_deref().filter(|_| focused.art.is_empty() && focused.picture.is_none()) {
             Some(item) => {
-                about = crate::list::Entry { art: item.art.clone(), detail: item.artist.clone(), ..crate::list::Entry::new(item.title.clone(), crate::list::Action::Cancel) };
+                about = crate::list::Entry { art: item.art.clone(), detail: item.artist.clone(), item: true, ..crate::list::Entry::new(item.title.clone(), crate::list::Action::Cancel) };
                 &about
             }
             None => focused,
@@ -961,7 +961,7 @@ impl App {
             let h = (ih * scale).round();
             list.image(Rect::new(left, top + mark_top, (iw * scale).round(), h), id, 1.0);
             Some(mark_top + h)
-        } else if (screen.thumbs || screen.subject.is_some()) && !entry.bare && entry.glyph.is_none() && !matches!(entry.action, crate::list::Action::LibEdit | crate::list::Action::None) {
+        } else if ((screen.thumbs && entry.item) || (screen.subject.is_some() && !entry.bare)) && entry.glyph.is_none() && !matches!(entry.action, crate::list::Action::LibEdit | crate::list::Action::None) {
             // No picture yet, or none: the row's stand-in, as its tile.
             list.fill(Rect::new(left, top, side, side), 9.0 * 0.8, style.ink.alpha(0.07));
             Some(side)
