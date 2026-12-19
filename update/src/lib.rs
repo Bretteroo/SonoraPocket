@@ -493,7 +493,12 @@ fn install(root: &Path, manifest: &Manifest, mut progress: impl FnMut(u8)) -> Re
     let runtime_dir = root.join("runtimes").join(&manifest.runtime_id);
     let need_runtime = !runtime_dir.join("python/bin/python3").exists();
     let total = manifest.app.size + if need_runtime { manifest.runtime.size } else { 0 };
-    // The archives and what they unpack to, with room to spare.
+    // The archives and what they unpack to, with room to spare. Short of
+    // that, the version before this one goes first: the install would
+    // remove it anyway, once what runs now becomes the one to fall back on.
+    if free_bytes(root) < total * 5 {
+        make_room(root);
+    }
     if free_bytes(root) < total * 5 {
         return Err("there is not enough free space for the update".into());
     }
@@ -534,6 +539,15 @@ fn install(root: &Path, manifest: &Manifest, mut progress: impl FnMut(u8)) -> Re
     let _ = Command::new("sync").status();
     progress(100);
     Ok(())
+}
+
+/// Remove the version before this one, unless the backend runs from it.
+fn make_room(root: &Path) {
+    let keep: Vec<String> = pointed(root, "current").into_iter().chain(backend_version(root)).collect();
+    if let Some(old) = pointed(root, "previous").filter(|old| !keep.contains(old)) {
+        let _ = fs::remove_dir_all(root.join("versions").join(&old));
+        let _ = fs::remove_file(root.join("previous"));
+    }
 }
 
 /// Remove versions and runtimes that neither link needs any more.
@@ -981,6 +995,21 @@ mod install_tests {
             point(&root, "previous", Path::new("versions/0.0.0")).unwrap();
         }
         root
+    }
+
+    #[test]
+    fn short_of_room_the_version_before_goes_unless_the_backend_runs_from_it() {
+        let root = installed("room", true);
+        fs::create_dir_all(root.join("state")).unwrap();
+        fs::write(root.join(BACKEND_RECORD), "pid=1\nversion=0.0.0\n").unwrap();
+        make_room(&root);
+        assert!(root.join("versions/0.0.0").is_dir(), "the backend runs from it");
+        fs::remove_file(root.join(BACKEND_RECORD)).unwrap();
+        make_room(&root);
+        assert!(!root.join("versions/0.0.0").exists());
+        assert_eq!(pointed(&root, "previous"), None);
+        assert!(root.join("versions").join(VERSION).is_dir(), "what runs now stays");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
