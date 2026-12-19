@@ -15,6 +15,7 @@ Direct dependencies. Their own dependencies are recorded in `Cargo.lock`.
 | Crate | Used by | License |
 |---|---|---|
 | ab_glyph | ui | Apache-2.0 |
+| qrcodegen | ui (the code a phone reads to sign in to a service) | MIT |
 | rustybuzz | ui (shaping Arabic, Hebrew and the Indic scripts) | MIT |
 | unicode-bidi | ui (the order of right-to-left text) | MIT OR Apache-2.0 |
 | unicode-general-category | ui | Apache-2.0 |

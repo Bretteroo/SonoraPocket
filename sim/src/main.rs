@@ -125,6 +125,10 @@ impl Host {
                     self.app.event(Event::Art { id, image: cover::picture(&path, size) });
                     any = true;
                 }
+                (None, Request::PostFor { token, path, .. }) if sample::post_reply(&path).is_some() => {
+                    self.app.event(Event::Reply { token, result: Ok(sample::post_reply(&path).unwrap_or_default()) });
+                    any = true;
+                }
                 (None, Request::Lyrics { token, .. }) => self.app.event(Event::Reply { token, result: Ok(sample::lyrics()) }),
                 (None, _) => {}
             }

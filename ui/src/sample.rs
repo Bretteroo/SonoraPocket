@@ -152,6 +152,15 @@ pub fn reply(path: &str) -> Result<String, String> {
     Ok(body.to_owned())
 }
 
+/// What the made-up household answers a post that wants an answer: a
+/// service's sign-in waits at a made-up address.
+pub fn post_reply(path: &str) -> Option<String> {
+    (path.starts_with("/api/services/") && path.ends_with("/link")).then(|| {
+        r#"{"method": "web", "link_code": "HARBOR", "show_link_code": false, "device_id": "sample-device",
+            "reg_url": "https://link.example.invalid/sonos/register?household=Sonos_SAMPLE&device=sample-device&code=HARBOR&return=https%3A%2F%2Fexample.invalid%2Fdone"}"#.to_owned()
+    })
+}
+
 /// Made-up words for any song of the made-up household, timed every few
 /// seconds from the start, as the host would answer a lookup.
 pub fn lyrics() -> String {

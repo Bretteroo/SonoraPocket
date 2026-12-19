@@ -5516,6 +5516,15 @@ impl App {
         }
     }
 
+    /// The address to sign in at, while the page waits for it: the one
+    /// a phone reads from the code beside the words.
+    pub(crate) fn link_address(&self) -> Option<&str> {
+        match self.link.as_ref().map(|l| &l.state) {
+            Some(LinkState::Waiting { url, .. }) if !url.is_empty() => Some(url),
+            _ => None,
+        }
+    }
+
     fn link_prose(&self) -> String {
         let Some(link) = &self.link else { return String::new() };
         let fill = |k, extra: &[(&str, &str)]| {

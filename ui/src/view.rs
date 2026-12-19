@@ -140,7 +140,13 @@ impl App {
                             screen.prose_drop.set(side + 12.0);
                         }
                     }
-                    if alone {
+                    // While a sign-in waits, the address as a code a phone
+                    // reads, at the right, the words beside it (Sonora
+                    // Pocket's own: CR300's address is clicked).
+                    let qr = self.link_address().filter(|_| matches!(screen.kind, Kind::ServiceLink(..))).and_then(|url| draw_qr(list, url));
+                    if let (true, Some(left_of)) = (alone, qr) {
+                        screen.draw_from(list, fonts, style, &self.images, id, 0.0, left_of, screen_h(), self.t(Key::Loading), &prose);
+                    } else if alone {
                         screen.draw(list, fonts, style, &self.images, id, screen_w(), screen_h(), self.t(Key::Loading), &prose);
                     } else {
                         screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), &prose);
@@ -1279,4 +1285,38 @@ fn bolt(list: &mut DrawList, cx: f32, cy: f32, edge: Color, color: Color) {
 fn sheet_of(list: &mut DrawList, style: &Style, tall: f32) {
     list.fill(Rect::new(0.0, screen_h() - tall, screen_w(), tall), 0.0, style.ground_bottom.alpha(0.92));
     list.fill(Rect::new(0.0, screen_h() - tall, screen_w(), 1.0), 0.0, style.accent.alpha(0.3));
+}
+
+/// An address as a QR code at the right of the screen, black on white
+/// with its quiet border, each module a whole number of pixels. Returns
+/// where the code's white begins, for the words to stop short of it.
+fn draw_qr(list: &mut DrawList, url: &str) -> Option<f32> {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    let code = QrCode::encode_text(url, QrCodeEcc::Low).ok()?;
+    let n = code.size();
+    let quiet = 4;
+    let top = crate::list::STATUS_H + crate::list::HEADING_H + 8.0;
+    let room = (screen_h() - top - 12.0).min(screen_w() * 0.5);
+    let module = (room / (n + quiet * 2) as f32).floor().max(1.0);
+    let side = module * (n + quiet * 2) as f32;
+    let x = screen_w() - 14.0 - side;
+    list.fill(Rect::new(x, top, side, side), 6.0, Color::WHITE);
+    let ink = Color::rgb(0x000000);
+    for row in 0..n {
+        // A run of dark modules in a row is one rectangle.
+        let mut col = 0;
+        while col < n {
+            if !code.get_module(col, row) {
+                col += 1;
+                continue;
+            }
+            let start = col;
+            while col < n && code.get_module(col, row) {
+                col += 1;
+            }
+            let at = |m: i32| (m + quiet) as f32 * module;
+            list.fill(Rect::new(x + at(start), top + at(row), (col - start) as f32 * module, module), 0.0, ink);
+        }
+    }
+    Some(x - 10.0)
 }
