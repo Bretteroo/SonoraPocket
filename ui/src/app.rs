@@ -4777,8 +4777,9 @@ impl App {
         rows.push(Entry::opens(t(Key::Favorites), Kind::Favorites).menu_lead("Star"));
         // Search All Services stands under Sonos Favorites.
         rows.push(Entry::new(t(Key::SearchAll), Action::SearchAllServices).menu_lead("Search"));
-        // The television input, for a room that has one.
-        if let Some(zone) = self.zone(&room).filter(|z| ["arc", "beam", "ray", "playbar", "playbase", "amp"].iter().any(|m| z.model.to_lowercase().contains(m))) {
+        // The television input, for a room in hand that has one: never for
+        // this player's own room, whose music is read through a speaker.
+        if let Some(zone) = self.controlled().filter(|z| z.uuid != LOCAL_UUID).filter(|z| ["arc", "beam", "ray", "playbar", "playbase", "amp"].iter().any(|m| z.model.to_lowercase().contains(m))) {
             let item = Item { title: t(Key::Tv).to_owned(), uri: format!("x-sonos-htastream:{}:spdif", zone.uuid), ..Default::default() };
             rows.push(Entry::new(t(Key::Tv), Action::Item(Box::new(item), None)).menu_lead("Tv"));
         }
@@ -8527,8 +8528,9 @@ impl App {
 
     fn cover_paths(&self, zone: &Zone) -> Vec<String> {
         let t = &zone.transport;
-        // The tuner has a cover of the app's own.
-        if crate::fm::khz_of(&t.track_uri).is_some() {
+        // The tuner has a cover of the app's own, also while it is only
+        // remembered from before the app started.
+        if crate::fm::khz_of(&t.track_uri).is_some() || (zone.uuid == LOCAL_UUID && self.local_fm().is_some()) {
             return vec![crate::fm::COVER_PATH.to_owned()];
         }
         let mut paths = Vec::new();

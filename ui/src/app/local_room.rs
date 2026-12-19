@@ -1736,6 +1736,19 @@ mod tests {
     }
 
     #[test]
+    fn the_tuner_remembered_from_before_keeps_its_cover() {
+        let mut app = app();
+        app.set_tuner();
+        app.set_headphones(Some(true));
+        app.fm_play(98_500);
+        let cover = |app: &App| app.cover_paths(app.controlled().unwrap());
+        assert_eq!(cover(&app), [crate::fm::COVER_PATH]);
+        let mut app = restarted(&app);
+        app.set_tuner();
+        assert_eq!(cover(&app), [crate::fm::COVER_PATH], "the tuner's cover, though nothing plays yet");
+    }
+
+    #[test]
     fn radio_and_a_station_are_shown_when_the_app_starts_again_and_play_asks_for_them_again() {
         let mut app = app();
         app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/live","title":"Harbor FM"}"#);
