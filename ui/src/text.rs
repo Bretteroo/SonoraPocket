@@ -469,10 +469,53 @@ impl Fonts {
     /// spaces, and between the characters of writing that has none
     /// (Chinese, Japanese). The last line is cut short if the text does
     /// not fit.
+    /// A word too wide for a line in parts that fit, each ending after the
+    /// last slash, question mark, ampersand, equals sign, dot, dash or
+    /// underscore that fits, or where the line runs out.
+    fn break_word(&mut self, word: &str, style: TextStyle, max: f32) -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut rest: &str = word;
+        while !rest.is_empty() && self.width(rest, style) > max {
+            let mut fits = 0;
+            let mut good = 0;
+            for (at, ch) in rest.char_indices() {
+                let end = at + ch.len_utf8();
+                if self.width(&rest[..end], style) > max {
+                    break;
+                }
+                fits = end;
+                if "/?&=.-_".contains(ch) {
+                    good = end;
+                }
+            }
+            let cut = if good > fits / 2 { good } else { fits.max(rest.chars().next().map_or(1, char::len_utf8)) };
+            parts.push(rest[..cut].to_owned());
+            rest = &rest[cut..];
+        }
+        if !rest.is_empty() {
+            parts.push(rest.to_owned());
+        }
+        parts
+    }
+
     pub fn wrap(&mut self, text: &str, style: TextStyle, max: f32, lines: usize) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut line = String::new();
-        let mut words = pieces(text).into_iter().peekable();
+        // In a paragraph, a word wider than a line (an address) is broken
+        // into parts that fit, after a slash or the like where it can be,
+        // so all of it is read; it would otherwise be cut short. A name of
+        // a line or two keeps its ellipsis.
+        let mut split = Vec::new();
+        for (space, word) in pieces(text) {
+            if lines <= 2 || self.width(&word, style) <= max {
+                split.push((space, word));
+                continue;
+            }
+            for (n, part) in self.break_word(&word, style, max).into_iter().enumerate() {
+                split.push((space && n == 0, part));
+            }
+        }
+        let mut words = split.into_iter().peekable();
         while let Some((space, word)) = words.next() {
             let join = |line: &str, space: bool, word: &str| if line.is_empty() { word.to_owned() } else { format!("{line}{}{word}", if space { " " } else { "" }) };
             let candidate = join(&line, space, &word);

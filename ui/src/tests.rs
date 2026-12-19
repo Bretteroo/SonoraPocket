@@ -2584,6 +2584,18 @@ fn a_charger_plugged_in_is_felt_but_not_one_in_at_the_start() {
 }
 
 #[test]
+fn a_long_address_in_a_paragraph_is_broken_over_lines_and_never_cut() {
+    let mut fonts = crate::text::Fonts::new();
+    let style = crate::text::TextStyle { size: 13.0, weight: 400, color: crate::color::Color::rgb(0xffffff) };
+    let url = "https://link.example.invalid/sonos/register?household=Sonos_SAMPLE0000000000&device=RINCON_SAMPLE01&code=ABCDEFGHIJKLMNOP";
+    let lines = fonts.wrap(&format!("Visit {url} now."), style, 200.0, 40);
+    assert!(lines.len() > 2, "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains('\u{2026}')), "nothing is cut: {lines:?}");
+    assert_eq!(lines.concat().replace(' ', ""), format!("Visit{url}now."));
+    assert!(lines.iter().all(|l| fonts.width(l, style) <= 200.0));
+}
+
+#[test]
 fn haptics_are_light_until_chosen_otherwise() {
     assert_eq!(Settings::default().haptics, "light");
 }
