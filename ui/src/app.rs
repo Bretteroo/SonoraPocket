@@ -164,6 +164,8 @@ pub(crate) const TOAST_OUT: f32 = 0.2;
 /// How long the wheel rests on a style before the screen wears it, and
 /// how long one style takes to fade into the next.
 const STYLE_REST: f32 = 0.14;
+/// The most time one tick turns the drum by, a frame of a slow screen.
+const DRUM_TICK_MOST: f32 = 1.0 / 30.0;
 const STYLE_FADE: f32 = 0.25;
 /// How long a tick may spend drawing the picture in motion, in milliseconds.
 const MOTION_BUDGET_MS: f32 = 7.0;
@@ -8195,7 +8197,10 @@ impl App {
             self.follow_lyrics(false);
         }
         match self.stack.last_mut() {
-            Some(Screen::List(list)) => dirty |= list.drum.tick(dt),
+            // A tick that comes after a long wait (the words are read four
+            // times a second) does not carry a turn begun in it to its
+            // end: the turn is shown.
+            Some(Screen::List(list)) => dirty |= list.drum.tick(dt.min(DRUM_TICK_MOST)),
             Some(Screen::Entry(entry)) => dirty |= entry.tick(dt),
             _ => {}
         }
@@ -8443,6 +8448,10 @@ impl App {
 
     fn cover_paths(&self, zone: &Zone) -> Vec<String> {
         let t = &zone.transport;
+        // The tuner has a cover of the app's own.
+        if crate::fm::khz_of(&t.track_uri).is_some() {
+            return vec![crate::fm::COVER_PATH.to_owned()];
+        }
         let mut paths = Vec::new();
         // The service's own picture first, as CR300's stage asks: the
         // speaker's copy is fetched from the service again on every
@@ -8546,6 +8555,14 @@ impl App {
         }
         for (path, size) in wanted {
             let id = Self::art_id(&path);
+            if path == crate::fm::COVER_PATH {
+                if !self.images.contains(id) {
+                    self.images.insert(id, crate::fm::cover());
+                    self.dirty = true;
+                }
+                self.art.insert(id, (Art::Here, self.frame));
+                continue;
+            }
             match self.art.get_mut(&id) {
                 Some(slot) => slot.1 = self.frame,
                 None => {

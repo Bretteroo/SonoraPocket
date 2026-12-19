@@ -985,6 +985,36 @@ fn lyrics_ask_first_then_follow_the_song_and_a_line_seeks() {
 }
 
 #[test]
+fn the_words_turn_to_the_next_line_and_the_turn_is_shown() {
+    use crate::lyrics::{encode, Answer};
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Lyrics");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "I understand. Proceed.");
+    keys(&mut app, &[Input::Select]);
+    let token = app.take_requests().into_iter().find_map(|r| if let Request::Lyrics { token, .. } = r { Some(token) } else { None }).unwrap();
+    let lines = vec![(0.0, "One".to_owned()), (106.0, "Two".to_owned()), (130.0, "Three".to_owned())];
+    app.event(Event::Reply { token, result: Ok(encode(&Answer::Timed(lines))) });
+    assert_eq!(list(&app).focused().unwrap().title, "Two");
+    // Long enough since a hand was on the words.
+    for _ in 0..40 {
+        app.tick(0.25);
+    }
+    app.position = 130.1;
+    // The words are read a quarter second later, by when the next line
+    // is sung: the drum has begun to turn to it and is not there yet.
+    app.tick(0.25);
+    assert_eq!(list(&app).focused().unwrap().title, "Three");
+    assert!(list(&app).drum.moving(), "the turn is shown, not skipped");
+    assert_eq!(app.wake_in(), Some(0.0), "and its frames are asked for");
+    for _ in 0..60 {
+        app.tick(1.0 / 60.0);
+    }
+    assert!(!list(&app).drum.moving());
+}
+
+#[test]
 fn a_station_that_holds_songs_plays_where_it_is_pressed() {
     use crate::model::Item;
     let channel = Item { uri: "x-sonosapi-radio:channel%3Aabc?sid=1&sn=1".into(), is_container: true, item_type: "program".into(), can_play: Some(true), can_enumerate: Some(true), ..Default::default() };

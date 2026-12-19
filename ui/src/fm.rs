@@ -42,6 +42,20 @@ pub struct Fm {
     pub(crate) found_none: bool,
 }
 
+mod cover {
+    include!(concat!(env!("OUT_DIR"), "/fm_cover.rs"));
+}
+
+/// What stands for the tuner's cover where a room's pictures are asked
+/// for by their paths. Nothing is fetched for it: the picture is the
+/// app's own.
+pub(crate) const COVER_PATH: &str = "x-sonora-pocket:fm-cover";
+
+/// The cover the tuner plays under.
+pub(crate) fn cover() -> crate::image::Image {
+    crate::image::Image { w: cover::SIDE, h: cover::SIDE, rgba: cover::RGBA.to_vec() }
+}
+
 /// A frequency as the player's room keeps it.
 pub fn uri(khz: u32) -> String {
     format!("{SCHEME}{khz}")

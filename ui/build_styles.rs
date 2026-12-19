@@ -481,6 +481,21 @@ pub fn flags(manifest: &Path, out: &Path) {
 /// docs/images: cut to its ink, and scaled to `WORDMARK_W` pixels across
 /// with its colors weighted by how opaque they are, so its edges keep
 /// their color.
+/// The cover the FM tuner plays under, at the size covers are drawn.
+pub fn fm_cover(manifest: &Path, out: &Path) {
+    const SIDE: u32 = 232;
+    let source = manifest.join("assets/fm-radio.webp");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let picture = image::open(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display())).into_rgba8();
+    let small = image::imageops::resize(&picture, SIDE, SIDE, image::imageops::FilterType::Lanczos3);
+    fs::write(out.join("fm_cover.rgba"), small.as_raw()).unwrap();
+    fs::write(
+        out.join("fm_cover.rs"),
+        format!("// Made by build_styles.rs from assets/fm-radio.webp.\n\npub const SIDE: u32 = {SIDE};\npub static RGBA: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/fm_cover.rgba\"));\n"),
+    )
+    .unwrap();
+}
+
 pub fn wordmark(manifest: &Path, out: &Path) {
     const WORDMARK_W: u32 = 400;
     let source = manifest.join("../docs/images/sonora-pocket-logo.png");
