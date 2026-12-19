@@ -43,6 +43,24 @@ def linked(target, package):
     return sorted((by_id[i] for i in seen if i not in members), key=lambda p: (p["name"].lower(), p["version"]))
 
 
+def head_notice(source):
+    """The opening block comment of a source file, when it is a license
+    notice: a copyright line and the license's permission."""
+    try:
+        text = source.read_text(errors="replace")
+    except OSError:
+        return ""
+    start = text.find("/*")
+    if start < 0 or text[:start].strip():
+        return ""
+    end = text.find("*/", start)
+    if end < 0:
+        return ""
+    lines = [line.strip().lstrip("*").strip() for line in text[start + 2:end].splitlines()]
+    block = "\n".join(lines).strip()
+    return block if "Copyright" in block and "Permission is hereby granted" in block else ""
+
+
 def main():
     target, package, out = sys.argv[1], sys.argv[2], Path(sys.argv[3])
     parts = ["Sonora Pocket is built from the software below. Each is under its own license, given here with its copyright notices.\nSonora Pocket itself is under AGPL-3.0-only (see LICENSE); THIRD-PARTY-NOTICES.md says what each part is used for.\n"]
@@ -54,6 +72,14 @@ def main():
         head = f"{crate['name']} {crate['version']}\nLicense: {expression}\nSource: {crate.get('repository') or 'https://crates.io/crates/' + crate['name']}"
         if crate.get("authors"):
             head += "\nAuthors: " + ", ".join(crate["authors"])
+        # A crate that gives its notice only at the head of its source
+        # (qrcodegen's MIT notice is the opening comment of src/lib.rs).
+        notice = head_notice(folder / "src/lib.rs") if not files else ""
+        if notice:
+            head += "\n(its published source carries no license file; its notice, from the head of src/lib.rs, follows)"
+            parts.append("=" * 78 + "\n" + head + "\n")
+            parts.append(f"--- src/lib.rs (opening comment) ---\n{notice}\n")
+            continue
         if not files:
             taken = next((k for k in COMMON if k in expression), None)
             if taken is None:
