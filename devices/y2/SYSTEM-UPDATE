@@ -1,0 +1,6 @@
+# The Y2Linux release the next Sonora Pocket release bundles
+# (devices/y2/scripts/bundle-system.sh). Signed into the release.
+release 1.0.0-beta.9.3.71
+sequence 22900
+url https://github.com/SchulzCode/Y2Linux/releases/download/baseline-324/manifest.json
+sha256 e8c3e9d3b1678fd48520cb2e8b06e042106f9014aee00bff294914168d0c2ad2

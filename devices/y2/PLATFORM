@@ -4,5 +4,5 @@
 # release: the release it was tested on.
 # source: the Y2Linux commit the contract was read from.
 api 1
-release 1.0.0-beta.9.3.70
-source 7aef347e5bf945def98e2e6040f1dd18d0f7f094
+release 1.0.0-beta.9.3.71
+source 3447c914066a850330c395c2933fbbb841153bb9
