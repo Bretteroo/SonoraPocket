@@ -50,19 +50,6 @@ Sonora Pocket is a port of CR300, the virtual handheld device that ships with So
   <img src="docs/images/cr300-to-y2.webp" alt="Sonora's CR300 and an Innioasis Y2 running Sonora Pocket, with an arrow from one to the other; both show the same song and cover on Now Playing" width="900">
 </p>
 
-<table align="center">
-  <tr>
-    <td><img src="docs/images/cr300-to-y2-cr300.webp" alt="Sonora's CR300 showing Now Playing" width="593"></td>
-    <td><img src="docs/images/cr300-to-y2-arrow.webp" alt="An arrow pointing right" width="102"></td>
-    <td><img src="docs/images/cr300-to-y2-y2.webp" alt="An Innioasis Y2 running Sonora Pocket, showing the same song on Now Playing" width="205"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>CR300 in Sonora</b><br>Runs in a browser</td>
-    <td></td>
-    <td align="center"><b>Sonora Pocket</b><br>Runs in your hand</td>
-  </tr>
-</table>
-
 Sonora Pocket does just about everything that Sonora does.
 
 Sonora Pocket also includes all 48 of CR300's "styles", visual backdrops for the screen.
