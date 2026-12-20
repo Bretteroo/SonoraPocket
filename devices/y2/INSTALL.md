@@ -75,6 +75,19 @@ The installation process is now complete and you can begin using Sonora Pocket i
 
 Sonora Pocket will check GitHub weekly for new releases, or you can manually ask it to check from `Settings>Online Updates>Check for Updates`.  With your consent, it will then install updates over the air with no additional connection to a computer required.
 
+## Upgrading from a computer
+
+Sonora Pocket updates itself, but never the Y2Linux underneath it. When a release comes with a newer Y2Linux, you can move your player to it from a computer without losing anything: your settings, Wi-Fi networks and music stay where they are.
+
+1. Download the latest `sonora-pocket-y2-VERSION.zip` from the [releases page](https://github.com/Bretteroo/SonoraPocket/releases) and unzip it. That's your **Sonora Pocket folder**.
+2. Turn the Y2 **off**.
+3. Open SP Flash Tool. On the Download tab, for the **Scatter-loading File**, select `MT6582_preserve_data_scatter.txt` from the **Sonora Pocket folder**.
+4. Ensure the dropdown menu is set to "Download Only", and that only the BOOTIMG and ANDROID rows are checked.
+5. Click Download, then plug in the player.
+6. When a green check appears, unplug the player and press its power button.
+
+Sonora Pocket starts as before, at the version it already had, and keeps updating itself over the air.
+
 ## Revert to Stock Innioasis Firmware
 
 If you decide that Sonora Pocket is not for you, you can always restore it back to its factory firmware. This wipes the entire device and returns it to its factory state.
