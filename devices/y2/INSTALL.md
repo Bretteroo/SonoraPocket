@@ -75,7 +75,7 @@ The installation process is now complete and you can begin using Sonora Pocket i
 
 ### Updating OTA
 
-Sonora Pocket will check GitHub weekly for new releases, or you can manually ask it to check from `Settings>Online Updates>Check for Updates`.  With your consent, it will then install updates over the air with no additional connection to a computer required.
+Sonora Pocket will check GitHub weekly for new releases, or you can manually ask it to check from `Settings>Online Updates>Check for Updates`.  With your consent, it will then install updates over the air with no additional connection to a computer required. Your settings, Wi-Fi networks and music stay where they are.
 
 ### Updating from a computer
 
