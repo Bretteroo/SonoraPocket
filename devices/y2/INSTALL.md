@@ -73,9 +73,11 @@ The installation process is now complete and you can begin using Sonora Pocket i
 
 ## Updates
 
+### Updating OTA
+
 Sonora Pocket will check GitHub weekly for new releases, or you can manually ask it to check from `Settings>Online Updates>Check for Updates`.  With your consent, it will then install updates over the air with no additional connection to a computer required.
 
-## Upgrading from a computer
+### Updating from a computer
 
 Sonora Pocket updates itself, but never the Y2Linux underneath it. When a release comes with a newer Y2Linux, you can move your player to it from a computer without losing anything: your settings, Wi-Fi networks and music stay where they are.
 
