@@ -48,15 +48,13 @@ Sonora Pocket is not affiliated with Sonos, Inc.
 
 ## What it does
 
-Sonora Pocket is a port of CR300, the virtual handheld device that ships with Sonora as a theme.
+Sonora Pocket is a port of CR300, the virtual handheld device that ships with Sonora as a theme.  It does just about everything that Sonora does.
 
-Sonora Pocket takes the CR300 interface and puts it on a real hardware device.  (You can always run CR300 from your phone's browser in Sonora proper if buttons aren't your thing.)
+Sonora Pocket takes Sonora's CR300 interface and puts it on a real hardware device. 
 
 <p align="center">
   <img src="docs/images/cr300-to-y2.webp" alt="Sonora's CR300 and an Innioasis Y2 running Sonora Pocket, with an arrow from one to the other; both show the same song and cover on Now Playing" width="900">
 </p>
-
-Sonora Pocket does just about everything that Sonora does.
 
 Sonora Pocket also includes all 48 of CR300's "styles", visual backdrops for the screen.
 
@@ -70,7 +68,7 @@ Sonora Pocket also includes all 48 of CR300's "styles", visual backdrops for the
 
 ## Styles
 
-All 48 of CR300's styles, drawn again for a 480x360 screen. Twenty-four of them move.
+While Sonora has just over a dozen themes, Sonora Pocket has all of CR300's 48 'styles', drawn again for the smaller screen.
 
 <p align="center">
   <img src="docs/images/y2-styles.webp" alt="Six players, in purple, yellow, red, blue, pink, and light yellow, showing the same rooms in six styles: City Lights, Dune, Long Play, Northern Lights, Paper White, and Poolside" width="900">
@@ -107,17 +105,11 @@ It's hard to find many devices that tick both of those boxes.
 > “I love that people are experimenting enough to build third-party solutions when we haven’t shipped something ourselves yet.”<br/>- Sonos CEO Tom Conrad, <a href="https://www.reddit.com/r/sonos/comments/1qofc3w/comment/o29qixo/">Jan 28, 2026</a>
 
 - A big thanks goes to the [Y2linux project](https://github.com/SchulzCode/Y2Linux).  The work that its developer has done to not only dissect the Innioasis Y2, but also to provide an open platform for others to use has been incredibly helpful.  Sonora Pocket could not exist in its current form without it.
-  
-- <b>Sources of Inspiration:</b>
-  - <a href="https://github.com/svrooij/sonos-api-docs">Unofficial Sonos docs</a>
-  - <a href="https://github.com/svrooij/sonos-net">sonos-net</a>
-  - <a href="https://github.com/SoCo/SoCo">SoCo</a>
-  - <a href="https://github.com/BookCatKid/SoCo-music-services-and-more/tree/music-services">SoCo music-services fork</a>
-  - <a href="https://github.com/svrooij/node-sonos-ts">node-sonos-ts</a>
 
+- The [rockslop](https://rockslop.jayd.ml/) project brings vibecoded ports of Rockbox to cheap hardware.  This is what gave me the idea to bring Sonora to handheld devices.
 
 ## License
 
-AGPL-3.0-only. See `LICENSE`. Third-party components are listed in `THIRD-PARTY-NOTICES.md`.
+This project is licensed under AGPL-3.0-only: the GNU Affero General Public License, version 3, and no later version. The full text is in `LICENSE`.
 
-Sonora Pocket is not affiliated with or endorsed by Sonos, Innioasis, or the Y2Linux project.
+Sonora Pocket is not affiliated with, endorsed by, or supported by Sonos Inc., Innioasis, or the Y2Linux project.  "Sonos" is a trademark of Sonos, Inc.
