@@ -38,9 +38,9 @@ The simulator is the whole interface in a desktop window. Most of a port can be 
 cargo run -p sonora-sim
 ```
 
-That shows a made-up household and sends nothing anywhere. Up and Down turn the wheel, Enter selects (with Shift: held), Escape goes back (with Shift: held), Space is play/pause, Left and Right are previous and next, + and - are the volume keys, O holds the power key, Q quits.
+That shows a made-up household and sends nothing anywhere. Up and Down turn the wheel, Enter selects (with Shift: held), Escape goes back (with Shift: held), Space is play/pause, Left and Right are previous and next, + and - are the volume keys, O holds the power key, and Q quits.
 
-To control a real Sonora backend, where every key press that plays, pauses or changes volume is a real command:
+To control a real Sonora backend, where every key press that plays, pauses, or changes volume is a real command:
 
 ```
 cargo run -p sonora-sim -- --backend http://localhost:50205

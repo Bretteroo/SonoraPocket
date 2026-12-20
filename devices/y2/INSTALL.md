@@ -75,11 +75,11 @@ The installation process is now complete and you can begin using Sonora Pocket i
 
 ### Updating OTA
 
-Sonora Pocket will check GitHub weekly for new releases, or you can manually ask it to check from `Settings>Online Updates>Check for Updates`.  With your consent, it will then install updates over the air with no additional connection to a computer required. Your settings, Wi-Fi networks and music stay where they are.
+Sonora Pocket will check GitHub weekly for new releases, or you can manually ask it to check from `Settings>Online Updates>Check for Updates`.  With your consent, it will then install updates over the air with no additional connection to a computer required. Your settings, Wi-Fi networks, and music stay where they are.
 
 ### Updating from a computer
 
-Sonora Pocket updates itself, but never the Y2Linux underneath it. When a release comes with a newer Y2Linux, you can move your player to it from a computer without losing anything: your settings, Wi-Fi networks and music stay where they are.
+Sonora Pocket updates itself, but never the Y2Linux underneath it. When a release comes with a newer Y2Linux, you can move your player to it from a computer without losing anything: your settings, Wi-Fi networks, and music stay where they are.
 
 1. Download the latest `sonora-pocket-y2-VERSION.zip` from the [releases page](https://github.com/Bretteroo/SonoraPocket/releases) and unzip it. That's your **Sonora Pocket folder**.
 2. Turn the Y2 **off**.
@@ -102,7 +102,7 @@ If you decide that Sonora Pocket is not for you, you can always restore it back 
    - ANDROID (`system.img`)
    - USRDATA (`userdata.img`)
 
-   Never check PRELOADER, UBOOT, MBR, EBR1, EBR2, NVRAM, PROTECT_F, PROTECT_S or SECCFG. They hold the player's boot code, the map of its storage and its own radio calibration; writing them can leave the player unable to start or to be flashed again.
+   Never check PRELOADER, UBOOT, MBR, EBR1, EBR2, NVRAM, PROTECT_F, PROTECT_S, or SECCFG. They hold the player's boot code, the map of its storage, and its own radio calibration; writing them can leave the player unable to start or to be flashed again.
 4. Click Download, then plug in the player.
 5. Progress bars will begin to appear showing you the status of the transfer.  When a green check appears, unplug the player and press its power button.
 

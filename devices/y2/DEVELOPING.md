@@ -91,7 +91,7 @@ scripts/install.sh y2 --remove   # Reborn again, and delete Sonora Pocket
 
 These are the shared scripts; what `--boot` and `--unboot` do on a Y2 is in `devices/y2/device.env` (`player_boot`, `player_unboot`). `--boot` moves `/usr/bin/reborn` aside to `/usr/bin/reborn.orig`, links Sonora Pocket in its place, and installs `/etc/init.d/S91sonora-keys`, which switches from Reborn to Sonora Pocket when both volume keys are held for three seconds. It also installs `/etc/init.d/S45sonora-backend`, which starts Sonora's backend early in the player's start-up (`sonora-pocket --start-backend`), while the radio is readied, for the app to take over when it starts. A Y2Linux system update replaces both; run `--boot` again afterward.
 
-`scripts/dev-run.sh y2 ARGS` builds, copies the program over USB and runs it once with Reborn stopped. For day-to-day work, `scripts/push-wifi.sh y2` installs a build over Wi-Fi: `--setup` once over USB points the player's updater at this computer, and after that each run builds, signs and serves a new version and nudges the player to take it.
+`scripts/dev-run.sh y2 ARGS` builds, copies the program over USB, and runs it once with Reborn stopped. For day-to-day work, `scripts/push-wifi.sh y2` installs a build over Wi-Fi: `--setup` once over USB points the player's updater at this computer, and after that each run builds, signs, and serves a new version and nudges the player to take it.
 
 ## If something goes wrong
 

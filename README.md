@@ -54,7 +54,7 @@ Sonora Pocket also includes all 48 of CR300's "styles", visual backdrops for the
 All 48 of CR300's styles, drawn again for a 480x360 screen. Twenty-four of them move.
 
 <p align="center">
-  <img src="docs/images/y2-styles.webp" alt="Six players, in purple, yellow, red, blue, pink and light yellow, showing the same rooms in six styles: City Lights, Dune, Long Play, Northern Lights, Paper White, and Poolside" width="900">
+  <img src="docs/images/y2-styles.webp" alt="Six players, in purple, yellow, red, blue, pink, and light yellow, showing the same rooms in six styles: City Lights, Dune, Long Play, Northern Lights, Paper White, and Poolside" width="900">
 </p>
 
 ## Installing
