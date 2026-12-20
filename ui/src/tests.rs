@@ -2625,6 +2625,32 @@ fn long_lines_on_now_playing_move_one_at_a_time_after_a_wait() {
 }
 
 #[test]
+fn a_moving_line_is_drawn_every_frame_and_its_wait_is_slept_through() {
+    use crate::app::marquee_due;
+    let runs = [None, Some(80.0), Some(40.0)];
+    assert_eq!(marquee_due(1.0, &runs), Some(2.0), "the wait before the first turn");
+    assert_eq!(marquee_due(3.1, &runs), Some(0.0), "a line on its way wants every frame");
+    assert!((marquee_due(5.4, &runs).unwrap() - 2.9).abs() < 1e-4, "the wait before the next");
+    assert_eq!(marquee_due(1.0, &[None, None, None]), None, "lines that fit want nothing");
+    // On the device the app is asked when to wake: while a line moves, at
+    // once, however still the rest of the screen is.
+    let mut app = App::new(Settings { room_name: "Study".into(), haptics: "off".into(), style: crate::style::index_of("aurora").unwrap(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    app.event(Event::Online(true));
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    app.stack = vec![Screen::Now];
+    for _ in 0..200 {
+        app.tick(0.05);
+    }
+    let still = app.wake_in();
+    assert!(still.is_none_or(|w| w > 0.01), "a still screen with lines that fit sleeps: {still:?}");
+    *app.scroll_runs.borrow_mut() = runs.to_vec();
+    app.scroll_time.set(3.5);
+    app.tick(0.0);
+    assert!(app.wake_in().is_some_and(|w| w <= 0.01), "{:?}", app.wake_in());
+}
+
+#[test]
 fn a_button_ticks_the_motor_at_the_strength_chosen_and_the_wheel_does_not() {
     let mut app = app();
     app.settings.haptics = "light".into();

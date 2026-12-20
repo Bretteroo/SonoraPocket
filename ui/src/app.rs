@@ -139,6 +139,28 @@ pub(crate) fn marquee_at(t: f32, runs: &[Option<f32>]) -> Option<(usize, f32)> {
     }
     None
 }
+
+/// Seconds from `t` until a line of `runs` is moving: 0 while one moves,
+/// None when no line is too long to fit.
+pub(crate) fn marquee_due(t: f32, runs: &[Option<f32>]) -> Option<f32> {
+    let turns: Vec<f32> = runs.iter().flatten().map(|d| MARQUEE_PREPARE + d / MARQUEE_SPEED).collect();
+    let period: f32 = turns.iter().map(|d| MARQUEE_WAIT + d).sum();
+    if turns.is_empty() || period <= 0.0 {
+        return None;
+    }
+    let mut t = t % period;
+    for d in turns {
+        if t < MARQUEE_WAIT {
+            return Some(MARQUEE_WAIT - t);
+        }
+        t -= MARQUEE_WAIT;
+        if t < d {
+            return Some(0.0);
+        }
+        t -= d;
+    }
+    Some(0.0)
+}
 /// How long Now Playing takes to move between the whole screen and its
 /// place beside its menu (CR300's STAGE_MOVE).
 pub(crate) const STAGE_MOVE: f32 = 0.32;
@@ -8536,6 +8558,13 @@ impl App {
         }
         if self.shows_now() && self.controlled().is_some_and(|z| z.transport.is_playing) {
             sooner(1.0 - self.position.fract());
+        }
+        // A line too long to fit moves smoothly in its turn, and the wait
+        // before its turn is slept through.
+        if self.shows_now() || matches!(self.top(), Screen::List(l) if l.kind == Kind::Lyrics) {
+            if let Some(due) = marquee_due(self.scroll_time.get(), &self.scroll_runs.borrow()) {
+                sooner(due);
+            }
         }
         if self.bars_shown() && !self.dimmed {
             sooner((1.0 - (self.beat * BEAT_RATE).fract()) / BEAT_RATE);
