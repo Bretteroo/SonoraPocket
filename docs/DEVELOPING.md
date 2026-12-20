@@ -20,10 +20,11 @@ Then read, in this order: `runtime/src/device.rs` (the `Device` trait, with what
 
 These are hard limits. A pull request that breaks one won't be merged.
 
+- The player must have physical controls that reach every action (a wheel, buttons, or both) and Wi-Fi. A touchscreen-only player won't be accepted, since a phone app already does that job, and neither will one without Wi-Fi, since the app can't reach the speakers without it. Check this with your user before any other work.
 - Everything about the new player goes in `devices/<id>/`. Nothing in `ui/`, `client/`, `update/`, `runtime/`, `doom/`, or `scripts/` may name a player. A path, a key code, a sysfs file, or a socket that only one player has belongs in that player's crate behind a `Device` method. If no method fits, add one to `Device` with a default that leaves the other players exactly as they were.
 - Something another player could use goes in the shared code, not in the player's folder: Rust in `runtime/`, scripts in `scripts/` that take the player's id.
 - `ui/` does no I/O: no files, no sockets, no clocks read directly. It turns state into a draw list.
-- Never edit `sonora-src/`. `scripts/fetch-sonora.sh` makes it from a Sonora checkout, and it is not committed. Never define a style; all of them come from Sonora.
+- Never edit `sonora-src/` or `SONORA`. `scripts/fetch-sonora.sh` makes `sonora-src/` from the Sonora commit `SONORA` names, and it is not committed. Never define a style; all of them come from Sonora.
 - Text the interface shows comes from Sonora's translations. Words only Sonora Pocket shows go in `ui/strings/pocket.json` under a `pocket.` key, in every locale the file already has; the build fails if one is missing. Don't add a second copy of a string Sonora has.
 - In anything a person reads, describe the app as "a controller for Sonos devices", never as a "Sonos controller", which suggests Sonos makes it. Write in US English and use the serial comma.
 - License: every file starts with `SPDX-License-Identifier: AGPL-3.0-only`, written exactly that way. Write the code yourself. Measure other software if you need to, but don't copy its code, art, layouts, logos, or translations. A third-party component that ships with the player must have a compatible license and an entry in `THIRD-PARTY-NOTICES.md`.
@@ -41,7 +42,7 @@ These are hard limits. A pull request that breaks one won't be merged.
 
 ## What a player needs
 
-- Physical controls that reach every action: a wheel, keys, or both. A player with only a touchscreen won't be accepted, since a phone app already does that job.
+- Physical controls that reach every action, and Wi-Fi (see Rules).
 - A Linux system that can run your own program, with a screen it can draw on through DRM with OpenGL ES 2.0 (Mesa), the controls reported through evdev, ALSA for sound, and Wi-Fi through wpa_supplicant.
 - About 60 MB of memory to spare, and a CPU that [python-build-standalone](https://github.com/astral-sh/python-build-standalone) publishes a Python for, because Sonora's backend runs on the player too.
 
@@ -54,14 +55,13 @@ The computer needs Linux on x86-64, with `git`, `curl`, `node` 18 or newer, `pyt
 ```
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 git clone https://github.com/Bretteroo/SonoraPocket
-git clone https://github.com/Bretteroo/Sonora
 cd SonoraPocket
-scripts/fetch-sonora.sh ../Sonora
+scripts/fetch-sonora.sh
 cargo test
 cargo run -p sonora-sim
 ```
 
-`fetch-sonora.sh` copies in the parts of Sonora that Pocket is built from: the backend, the translations, and the styles. `cargo test` runs the tests, which need no player. `cargo run -p sonora-sim` opens the simulator.
+Pocket is built from parts of [Sonora](https://github.com/Bretteroo/Sonora): its backend, translations, and styles. `fetch-sonora.sh` downloads them from GitHub at the commit the `SONORA` file names, so no clone of Sonora is needed. `cargo test` runs the tests, which need no player. `cargo run -p sonora-sim` opens the simulator.
 
 ## The simulator
 

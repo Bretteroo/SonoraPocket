@@ -225,7 +225,7 @@ fn main() {
     let core_dir = source.join("app/frontend/src/i18n");
     let theme_file = source.join("app/themes/cr300/strings.js");
     if !core_dir.is_dir() {
-        panic!("no Sonora sources at {}. Run scripts/fetch-sonora.sh with the path of a Sonora checkout.", source.display());
+        panic!("no Sonora sources at {}. Run scripts/fetch-sonora.sh.", source.display());
     }
     println!("cargo:rerun-if-changed={}", source.join("PIN").display());
     styles::glyphs(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
