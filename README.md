@@ -8,6 +8,20 @@
 </p>
 
 <p align="center">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-1e5aa8?style=flat-square" alt="license: AGPL-3.0-only"></a>
+<img src="https://img.shields.io/badge/Sonos-S1%20%7C%20S2-000000?logo=sonos&logoColor=white&style=flat-square" alt="Sonos: S1 and S2">
+<img src="https://img.shields.io/badge/player-Innioasis%20Y2-c8102e?style=flat-square" alt="player: Innioasis Y2">
+<img src="https://img.shields.io/badge/system-Y2Linux-444444?logo=linux&logoColor=white&style=flat-square" alt="system: Y2Linux">
+<img src="https://img.shields.io/badge/Rust-2021-b7410e?logo=rust&logoColor=white&style=flat-square" alt="Rust: 2021 edition">
+<img src="https://img.shields.io/badge/OpenGL%20ES-2.0-5586A4?logo=opengl&logoColor=white&style=flat-square" alt="OpenGL ES 2.0">
+<img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white&style=flat-square" alt="Python 3.13 on the player">
+</p>
+
+<p align="center">
+<a href="https://ko-fi.com/bretteroo"><img src="https://img.shields.io/badge/-Support%20Sonora%20Pocket-13C3FF?style=flat-square&labelColor=555555&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZmZmZiIgZD0iTTEyIDIxcy03LjQtNC41LTkuNC05LjFDMS4xIDguMyAzLjMgNC42IDcgNC42YzIgMCAzLjYgMS4xIDUgMi45IDEuNC0xLjggMy0yLjkgNS0yLjkgMy43IDAgNS45IDMuNyA0LjQgNy4zQzE5LjQgMTYuNSAxMiAyMSAxMiAyMXoiLz48L3N2Zz4=" alt="Support Sonora Pocket"></a>
+</p>
+
+<p align="center">
   <a href="https://sonoracontroller.com/pocket/">Website</a> ·
   <a href="devices/y2/INSTALL.md">Install on a Y2</a> ·
   <a href="https://github.com/Bretteroo/SonoraPocket/releases">Releases</a> ·
