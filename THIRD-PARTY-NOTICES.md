@@ -60,7 +60,7 @@ The runtime archive of a release holds CPython 3.13 from python-build-standalone
 
 ## In the owners' package
 
-`Sonora-Pocket-Y2-VERSION.zip`, the owners' package for the Innioasis Y2, is Y2Linux's first-install release (https://github.com/SchulzCode/Y2Linux) with Sonora Pocket added to two of its images. Y2Linux's files carry their own SPDX license identifiers: the Linux kernel and its drivers are GPL-2.0, the Buildroot packages are under their own licenses, and Reborn is MIT. The package's `SOURCES.txt` names the Y2Linux release and commit it was made from; that release publishes the corresponding sources of every package in the images (Buildroot legal-info, the third-party and toolchain source archives, and the Linux archive) at https://github.com/SchulzCode/Y2Linux/releases, in the release of the version `SOURCES.txt` names. No MediaTek radio firmware is in the package.
+`sonora-pocket-y2-VERSION.zip`, the owners' package for the Innioasis Y2, is Y2Linux's first-install release (https://github.com/SchulzCode/Y2Linux) with Sonora Pocket added to two of its images. Y2Linux's files carry their own SPDX license identifiers: the Linux kernel and its drivers are GPL-2.0, the Buildroot packages are under their own licenses, and Reborn is MIT. The package's `SOURCES.txt` names the Y2Linux release and commit it was made from; that release publishes the corresponding sources of every package in the images (Buildroot legal-info, the third-party and toolchain source archives, and the Linux archive) at https://github.com/SchulzCode/Y2Linux/releases, in the release of the version `SOURCES.txt` names. No MediaTek radio firmware is in the package.
 
 ## Sonora
 

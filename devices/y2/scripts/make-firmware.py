@@ -218,7 +218,7 @@ def main():
         # The release as Y2Linux published it.
         checked_release(release)
 
-        name = f"Sonora-Pocket-Y2-{version.split('+')[0]}"
+        name = f"sonora-pocket-y2-{version.split('+')[0]}"
         package = scratch / name
         package.mkdir()
         for file in IMAGES + [SCATTER]:
@@ -428,7 +428,7 @@ def restore(args):
             fail(f"Y2Linux {versions.get('release_version')} is not the release in PLATFORM ({platform('release')}); test on it, move PLATFORM, or pass --untested")
         y2linux = versions.get("release_version", "unknown")
 
-        name = f"Sonora-Pocket-Y2-restore-{y2linux}"
+        name = f"sonora-pocket-y2-restore-{y2linux}"
         package = scratch / name
         package.mkdir()
         for file in RESTORE_IMAGES:

@@ -16,9 +16,9 @@ Installation requires a Windows or Linux computer and a USB data cable.
 
 ## 1. Download three things
 
-- The latest version of Sonora Pocket: `Sonora-Pocket-Y2-….zip`
+- The latest version of Sonora Pocket: `sonora-pocket-y2-VERSION.zip`, for example `sonora-pocket-y2-0.0.2.zip`
   - https://github.com/Bretteroo/SonoraPocket/releases
-    - The release also has a file named `sonora-pocket-y2-update-….zip`. Your player downloads that one by itself once Sonora Pocket is installed, so you don't need it.
+    - The release also has a file named `sonora-pocket-y2-update-VERSION.zip`. Your player downloads that one by itself once Sonora Pocket is installed, so you don't need it.
 
 - The Innioasis Y2 firmware `y2_v3.2.0_FM-20260813`
   - https://www.innioasis.com/pages/support-details?type=y-2
