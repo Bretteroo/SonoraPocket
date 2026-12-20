@@ -16,7 +16,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use sonora_ui::device::Profile;
 
-pub use sonora_update::{System, SystemPart};
+pub use sonora_update::System;
 
 /// One player.
 pub trait Device: Send + Sync + 'static {
@@ -79,12 +79,6 @@ pub trait Device: Send + Sync + 'static {
     /// What the system under the app is called, shown under About with
     /// its release.
     fn system_name(&self) -> Option<&'static str> {
-        None
-    }
-
-    /// The system's own updater, where a Sonora Pocket release may bundle
-    /// a system release for it to install.
-    fn system_updater(&self) -> Option<Arc<dyn SystemUpdater>> {
         None
     }
 
@@ -332,16 +326,4 @@ pub trait OtherApp {
     /// Make it the app the system starts. The app then exits and is
     /// started again by the system.
     fn put_in_front(&self) -> io::Result<()>;
-}
-
-/// The system's updater, installing a system release that a Sonora Pocket
-/// release names. It checks the release's package with its own keys;
-/// `part` says which release may be installed, and nothing else is.
-pub trait SystemUpdater: Send + Sync {
-    /// Fetch and check the release `part` names, and keep it ready to
-    /// install. Long; `progress` hears how far it is, 0 to 100.
-    fn stage(&self, part: &SystemPart, progress: &dyn Fn(u8)) -> Result<(), String>;
-    /// Install what `stage` made ready. The system restarts to do it; the
-    /// app hears that as a shutdown, as any other.
-    fn apply(&self) -> Result<(), String>;
 }

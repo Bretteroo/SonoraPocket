@@ -213,8 +213,6 @@ pub enum Kind {
     Updates,
     /// A new version found: install it now or not.
     UpdateOffer,
-    /// What a system update does, before the owner chooses it.
-    SystemUpdateAsk,
     /// The Wi-Fi connection in detail.
     WifiStatus,
     /// What can be done with a saved network: join it, change its
@@ -548,8 +546,6 @@ pub enum Action {
     TimeZone(Option<usize>),
     /// Install the version offered, and watch it on the Updates page.
     UpdateNow,
-    /// Install the system release offered, and watch it there too.
-    SystemUpdateNow,
     SplitRings,
     /// Sign in to the Sonos account (asks for the email, then the
     /// password), or sign out of it.
@@ -576,9 +572,6 @@ pub enum HostAction {
     CheckUpdate,
     /// Download and install the version that was found.
     InstallUpdate,
-    /// Download the system release this version bundles, and restart into
-    /// the system's installer.
-    InstallSystem,
     /// Light the screen, as a key press would.
     Wake,
     /// Buzz the player's vibration motor for this many milliseconds, this

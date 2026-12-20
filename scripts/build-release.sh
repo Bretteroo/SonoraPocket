@@ -14,9 +14,6 @@
 #                       (default ~/.config/sonora-pocket/release-key.pem). Its
 #                       public half must be the one in update/release-key.pub.
 #   DEV_BUILD           when set, number the build after the time it was made
-#   SYSTEM_UPDATE       the file naming a system release to bundle (default
-#                       devices/DEVICE/SYSTEM-UPDATE, where a player's
-#                       scripts write one; with none, none is bundled)
 #
 # The player's facts, and anything it adds after a release is built, are in
 # devices/DEVICE/device.env.
@@ -148,34 +145,10 @@ if [ -f "$top/devices/$device/PLATFORM" ]; then
     platform_api=$(sed -n 's/^api //p' "$top/devices/$device/PLATFORM")
     [ -n "$platform_api" ] || { echo "no contract number in devices/$device/PLATFORM" >&2; exit 1; }
 fi
-# A system release bundled with this one: its name, sequence, manifest
-# address and the manifest's SHA-256, one word each.
-system_file=${SYSTEM_UPDATE:-$top/devices/$device/SYSTEM-UPDATE}
-system_json=
-system_line=
-if [ -f "$system_file" ]; then
-    field() { sed -n "s/^$1 //p" "$system_file" | head -1; }
-    s_release=$(field release); s_sequence=$(field sequence); s_url=$(field url); s_sha=$(field sha256)
-    case "$s_release$s_url$s_sha" in *[[:space:]\"]*) echo "$system_file holds a field with spaces or quotes" >&2; exit 1 ;; esac
-    case $s_sequence in ''|*[!0-9]*) echo "$system_file names no sequence" >&2; exit 1 ;; esac
-    case $s_url in https://*) ;; *) echo "$system_file names no https address" >&2; exit 1 ;; esac
-    [ -n "$s_release" ] && [ ${#s_sha} = 64 ] || { echo "$system_file is incomplete" >&2; exit 1; }
-    echo "   bundling system release $s_release"
-    system_line="system $s_release $s_sequence $s_sha $s_url"
-    system_json="  \"system\": {\"release\": \"$s_release\", \"sequence\": $s_sequence, \"url\": \"$s_url\", \"sha256\": \"$s_sha\"},
-"
-fi
 # The same words update/src/lib.rs checks (signed_text). They stay what
-# every earlier version checks; a bundled system part has its own
-# signature over them and its line (system_signed_text).
+# every earlier version checks.
 printf 'sonora-pocket update v2\ndevice %s\n%s\n%s %s\n%s %s %s\nplatform %s\n' "$device" "$version" "$app_sha" "$app_size" "$RUNTIME_ID" "$rt_sha" "$rt_size" "$platform_api" > "$work/signed"
 signature=$(openssl pkeyutl -sign -inkey "$key" -rawin -in "$work/signed" | xxd -p -c 256)
-if [ -n "$system_line" ]; then
-    { cat "$work/signed"; printf '%s\n' "$system_line"; } > "$work/signed-system"
-    system_signature=$(openssl pkeyutl -sign -inkey "$key" -rawin -in "$work/signed-system" | xxd -p -c 256)
-    system_json="${system_json}  \"system_signature\": \"$system_signature\",
-"
-fi
 cat > "$dist/manifest-$device.json" <<JSON
 {
   "device": "$device",
@@ -183,7 +156,7 @@ cat > "$dist/manifest-$device.json" <<JSON
   "app": {"url": "$app_file", "sha256": "$app_sha", "size": $app_size},
   "runtime": {"id": "$RUNTIME_ID", "url": "$runtime_file", "sha256": "$rt_sha", "size": $rt_size},
   "platform": {"api": $platform_api},
-${system_json}  "signature": "$signature"
+  "signature": "$signature"
 }
 JSON
 rm -rf "$work"

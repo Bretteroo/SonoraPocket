@@ -254,30 +254,6 @@ pub enum Update {
     Failed(String),
 }
 
-/// A system release bundled with the version that runs, by its name.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum SystemUpdate {
-    /// None to offer.
-    #[default]
-    None,
-    Offered(String),
-    /// Being fetched and checked, with percent done.
-    Working(String, u8),
-    /// Ready; the player is restarting to install it.
-    Installing(String),
-    /// It could not be made ready, and why.
-    Failed(String, String),
-}
-
-impl SystemUpdate {
-    fn release(&self) -> Option<&str> {
-        match self {
-            SystemUpdate::None => None,
-            SystemUpdate::Offered(r) | SystemUpdate::Working(r, _) | SystemUpdate::Installing(r) | SystemUpdate::Failed(r, _) => Some(r),
-        }
-    }
-}
-
 /// A style in a settings file: its id. A number, from before styles had
 /// ids, is still read.
 mod doom_page;
@@ -787,7 +763,6 @@ pub struct App {
     volume_local: Option<(i32, f32)>,
     pub(crate) toast: String,
     update: Update,
-    system_update: SystemUpdate,
     pub(crate) wifi: Wifi,
     /// The host has said something about Wi-Fi: it is the one that joins
     /// networks.
@@ -1075,7 +1050,6 @@ impl App {
             volume_local: None,
             toast: String::new(),
             update: Update::Unknown,
-            system_update: SystemUpdate::None,
             wifi: Wifi::default(),
             wifi_known: false,
             wifi_expected: false,
@@ -1488,7 +1462,6 @@ impl App {
             Kind::LocalRefused(detail) => return detail.clone(),
             Kind::About => return self.about_prose(),
             Kind::Licenses => return crate::notices::words().to_owned(),
-            Kind::SystemUpdateAsk => return strings::fill(self.t(Key::SystemUpdateText), &[("release", self.system_update.release().unwrap_or(""))]),
             Kind::Library(household) => {
                 let error = self.library.get(household).and_then(|l| l.get("index_error")).and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 return if error.is_empty() { String::new() } else { strings::fill(self.t(Key::IndexError), &[("error", &error)]) };
@@ -2364,19 +2337,6 @@ impl App {
 
 
     /// The host's news about updating the app.
-    /// What there is to say of a system release bundled with this version.
-    /// An offer heard while one is under way changes nothing.
-    pub fn set_system_update(&mut self, update: SystemUpdate) {
-        let busy = matches!(self.system_update, SystemUpdate::Working(..) | SystemUpdate::Installing(_));
-        if busy && matches!(update, SystemUpdate::None | SystemUpdate::Offered(_)) {
-            return;
-        }
-        if update != self.system_update {
-            self.system_update = update;
-            self.refresh(|_| false);
-        }
-    }
-
     pub fn set_update(&mut self, update: Update) {
         if update != self.update {
             // A version not offered before is offered once, over whatever
@@ -3355,20 +3315,6 @@ impl App {
                     Update::Working(percent) => rows.push(Entry::new(t(Key::UpdateStart), Action::None).value(format!("{percent}%"))),
                     Update::Failed(why) => rows.push(Entry::new(why.clone(), Action::None).dim()),
                 }
-                // A system release this version bundles: its own row, which
-                // says what it does before anything is installed.
-                if let Some(release) = self.system_update.release() {
-                    let detail = strings::fill(t(Key::VersionOf), &[("version", release)]);
-                    match &self.system_update {
-                        SystemUpdate::Working(_, percent) => rows.push(Entry::new(t(Key::SystemUpdateWords), Action::None).detail(detail).value(format!("{percent}%"))),
-                        SystemUpdate::Installing(_) => rows.push(Entry::new(t(Key::SystemUpdateWords), Action::None).detail(t(Key::SystemRestartingWords))),
-                        SystemUpdate::Failed(_, why) => {
-                            rows.push(Entry::opens(t(Key::SystemUpdateWords), Kind::SystemUpdateAsk).detail(detail));
-                            rows.push(Entry::new(why.clone(), Action::None).dim());
-                        }
-                        _ => rows.push(Entry::opens(t(Key::SystemUpdateWords), Kind::SystemUpdateAsk).detail(detail)),
-                    }
-                }
                 // Looking again, by hand, whenever nothing is under way.
                 if !matches!(self.update, Update::Checking | Update::Working(_)) {
                     rows.push(Entry::new(t(Key::CheckUpdates), Action::Host(HostAction::CheckUpdate)));
@@ -3376,7 +3322,6 @@ impl App {
                 rows.extend(self.speaker_update_rows());
                 rows
             }
-            Kind::SystemUpdateAsk => vec![Entry::new(t(Key::UpdateStart), Action::SystemUpdateNow), Entry::new(t(Key::UpdateNotNow), Action::Cancel)],
             Kind::UpdateOffer => match &self.update {
                 Update::Available(version) => vec![
                     Entry::new(t(Key::UpdateStart), Action::UpdateNow).detail(strings::fill(t(Key::VersionOf), &[("version", version)])),
@@ -7330,17 +7275,6 @@ impl App {
         match action {
             Action::None => {}
             Action::Cancel => self.pop(),
-            Action::SystemUpdateNow => {
-                self.pop();
-                if !matches!(self.top(), Screen::List(l) if l.kind == Kind::Updates) {
-                    self.push(Kind::Updates, self.t(Key::OnlineUpdates).to_owned(), None);
-                }
-                if let SystemUpdate::Offered(release) | SystemUpdate::Failed(release, _) = self.system_update.clone() {
-                    self.system_update = SystemUpdate::Working(release, 0);
-                    self.refresh(|_| false);
-                    self.act(Action::Host(HostAction::InstallSystem), Kind::Updates);
-                }
-            }
             Action::UpdateNow => {
                 self.pop();
                 if !matches!(self.top(), Screen::List(l) if l.kind == Kind::Updates) {

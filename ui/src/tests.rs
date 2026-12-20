@@ -2,7 +2,7 @@
 
 //! The app driven end to end: input and backend events in, requests out.
 
-use crate::app::{App, Screen, Settings, Shade, SystemUpdate, Update};
+use crate::app::{App, Screen, Settings, Shade, Update};
 use crate::draw::DrawList;
 use crate::drum::Mark;
 use crate::gpu::Tessellator;
@@ -2077,39 +2077,6 @@ fn a_pairs_room_page_shows_each_half_of_it_at_the_left() {
     for (id, _) in &halves {
         assert!(asked.iter().any(|p| *p == format!("/api/players/{id}/details")), "{id} is asked what it is: {asked:?}");
     }
-}
-
-#[test]
-fn a_bundled_system_release_says_what_it_does_and_installs_only_when_chosen() {
-    let mut app = app();
-    let title = app.t(Key::OnlineUpdates).to_owned();
-    app.act(Action::Open(Kind::Updates, title), Kind::Rooms);
-    assert!(!titles(&app).contains(&"System Update"), "nothing to offer, no row");
-    app.set_system_update(SystemUpdate::Offered("1.0.0-test.2".into()));
-    keys(&mut app, &[]);
-    focus(&mut app, "System Update");
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).kind, Kind::SystemUpdateAsk);
-    assert!(app.prose(list(&app)).contains("1.0.0-test.2"));
-    // The action is first; Not Now does nothing.
-    assert_eq!(titles(&app)[0], app.t(Key::UpdateStart));
-    let not_now = app.t(Key::UpdateNotNow).to_owned();
-    focus(&mut app, &not_now);
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).kind, Kind::Updates);
-    assert!(!app.take_host_actions().contains(&HostAction::InstallSystem));
-    focus(&mut app, "System Update");
-    keys(&mut app, &[Input::Select]);
-    let words = app.t(Key::UpdateStart).to_owned();
-    focus(&mut app, &words);
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).kind, Kind::Updates);
-    assert!(app.take_host_actions().contains(&HostAction::InstallSystem));
-    // An offer heard while it is under way changes nothing.
-    app.set_system_update(SystemUpdate::Offered("1.0.0-test.2".into()));
-    app.set_system_update(SystemUpdate::Working("1.0.0-test.2".into(), 40));
-    keys(&mut app, &[]);
-    assert!(list(&app).entries.iter().any(|e| e.title == "System Update" && e.value == "40%"));
 }
 
 #[test]

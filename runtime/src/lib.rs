@@ -76,7 +76,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use sonora_client::{host, Client};
 use sonora_update as update;
-use sonora_ui::app::{App, Shade, SystemUpdate};
+use sonora_ui::app::{App, Shade};
 use sonora_ui::draw::DrawList;
 use sonora_ui::gpu::Tessellator;
 use sonora_ui::input::Input;
@@ -422,7 +422,6 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let jack = device.headphones().map(|jack| jack::watch(jack, wake));
 
     let (news_in, news) = std::sync::mpsc::channel();
-    let (system_news_tx, system_news) = std::sync::mpsc::channel::<SystemUpdate>();
     let updater = update::Updater::new(&root, profile.id, system.clone(), news_in, wake);
     let mut installed = false;
     let update_now = flag("--update-now");
@@ -466,13 +465,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         None => {
             let last = std::fs::read_to_string(&checked_file).ok().and_then(|s| s.trim().parse::<u64>().ok()).map(|s| UNIX_EPOCH + Duration::from_secs(s));
             let soonest = SystemTime::now() + UPDATE_FIRST;
-            // A version that bundles a system release offers it soon after
-            // it first runs, not at the weekly check.
-            if root.join(update::SYSTEM_PENDING).exists() {
-                soonest
-            } else {
-                last.map_or(soonest, |last| (last + UPDATE_EVERY).max(soonest))
-            }
+            last.map_or(soonest, |last| (last + UPDATE_EVERY).max(soonest))
         }
     };
     if update_now {
@@ -700,9 +693,6 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             update_look = SystemTime::now() + update_every;
             updater.check();
         }
-        for state in system_news.try_iter() {
-            app.set_system_update(state);
-        }
         for item in news.try_iter() {
             match item {
                 update::News::State(state) => {
@@ -730,7 +720,6 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                     app.set_update(state)
                 }
                 update::News::Installed => installed = true,
-                update::News::System(part) => app.set_system_update(part.map_or(SystemUpdate::None, |p| SystemUpdate::Offered(p.release))),
             }
         }
         if installed {
@@ -792,32 +781,6 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 HostAction::DoomStop => game = None,
                 HostAction::CheckUpdate => updater.check(),
                 HostAction::InstallUpdate => updater.install(),
-                // The system's own updater fetches and checks the release
-                // this version names, then restarts into its installer;
-                // the app hears that as a shutdown.
-                HostAction::InstallSystem => match (device.system_updater(), updater.system_part()) {
-                    (Some(system_updater), Some(part)) => {
-                        let (tell, wake) = (system_news_tx.clone(), wake.clone());
-                        std::thread::spawn(move || {
-                            let release = part.release.clone();
-                            let progress = |p: u8| {
-                                let _ = tell.send(SystemUpdate::Working(release.clone(), p));
-                                wake();
-                            };
-                            let result = system_updater.stage(&part, &progress).and_then(|()| {
-                                let _ = tell.send(SystemUpdate::Installing(release.clone()));
-                                wake();
-                                system_updater.apply()
-                            });
-                            if let Err(why) = result {
-                                eprintln!("system update: {why}");
-                                let _ = tell.send(SystemUpdate::Failed(release.clone(), why));
-                                wake();
-                            }
-                        });
-                    }
-                    _ => app.set_system_update(SystemUpdate::None),
-                },
             }
         }
         // The game: its newest frame, the app's messages, and its end.

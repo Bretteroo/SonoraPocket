@@ -25,15 +25,6 @@ Sonora Pocket:
 - Y2DATA: Sonora Pocket and its runtime are installed in
   /data/apps/sonora, as scripts/install.sh y2 installs them.
 
-With --restore it makes the restore package instead, for a player that
-had Sonora Pocket and was then updated to that Y2Linux release by a
-system update, which leaves Reborn in front. It holds only BOOTIMG and
-Y2ROOT, Y2ROOT changed as above, and a scatter file that writes those two
-and nothing else, as Y2Linux's own preserve-data profile does: the data
-partition (music, settings, Wi-Fi, the radio firmware and Sonora Pocket
-itself) is not touched. Build it from the same Y2Linux release a Sonora
-Pocket release bundles (devices/y2/scripts/bundle-system.sh).
-
 The images are changed with debugfs, so nothing needs root, and each is
 checked with e2fsck afterward. Needs e2fsprogs (debugfs, e2fsck). The
 boot image's ramdisk is unpacked, the splash put in it, and packed again
@@ -45,7 +36,6 @@ import gzip
 import hashlib
 import json
 import os
-import re
 import shutil
 import stat
 import struct
@@ -63,11 +53,6 @@ TOP = HERE.parents[2]
 WORK = Path.home() / ".cache" / "sonora-pocket" / "firmware"
 IMAGES = ["BOOTIMG.img", "RECOVERY.img", "Y2ROOT.img", "Y2DATA.img"]
 SCATTER = "MT6582_Android_scatter.txt"
-# The restore package's: the two partitions a system update writes, and
-# nothing else (Y2Linux's own name for the profile).
-RESTORE_SCATTER = "MT6582_preserve_data_scatter.txt"
-RESTORE_IMAGES = ["BOOTIMG.img", "Y2ROOT.img"]
-RESTORE_ROWS = {"BOOTIMG": "BOOTIMG.img", "ANDROID": "Y2ROOT.img"}
 ROOT = "/data/apps/sonora"
 SPLASH = TOP / "target" / "y2-splash" / "reborn-splash"
 
@@ -153,23 +138,6 @@ def copy_tree(staging, inside):
     return commands
 
 
-def restore_scatter(text):
-    """The first-install scatter with only BOOTIMG and ANDROID (Y2ROOT)
-    written, and no file named on any other row."""
-    blocks = re.split(r"(?m)(?=^- partition_index: )", text)
-    written = []
-    for i in range(1, len(blocks)):
-        name = re.search(r"partition_name: (\S+)", blocks[i]).group(1)
-        file = RESTORE_ROWS.get(name, "NONE")
-        blocks[i] = re.sub(r"(?m)^(\s*)file_name: .*$", lambda m: f"{m.group(1)}file_name: {file}", blocks[i])
-        blocks[i] = re.sub(r"(?m)^(\s*)is_download: .*$", lambda m: f"{m.group(1)}is_download: {'true' if name in RESTORE_ROWS else 'false'}", blocks[i])
-        if name in RESTORE_ROWS:
-            written.append(name)
-    if sorted(written) != sorted(RESTORE_ROWS):
-        fail(f"the scatter file has no single BOOTIMG and ANDROID row (found {written})")
-    return "".join(blocks)
-
-
 def unpack_release(given, into):
     """The Y2Linux release's folder, unpacking its zip if that was given."""
     given = Path(given).expanduser()
@@ -190,15 +158,11 @@ def main():
     parser.add_argument("release", help="Y2Linux first-install release: its folder or its zip")
     parser.add_argument("--untested", action="store_true", help="allow a Y2Linux release other than the one in PLATFORM")
     parser.add_argument("--out", default=str(TOP / "dist"), help="where the package goes (default dist/)")
-    parser.add_argument("--restore", action="store_true", help="make the restore package: BOOTIMG and Y2ROOT only, keeping the player's data")
     args = parser.parse_args()
 
     for tool in ("debugfs", "e2fsck"):
         if shutil.which(tool) is None:
             fail(f"{tool} not found: install e2fsprogs")
-
-    if args.restore:
-        return restore(args)
 
     dist = TOP / "dist"
     manifest = json.loads((dist / "manifest-y2.json").read_text()) if (dist / "manifest-y2.json").is_file() else fail("no release for the Y2 in dist/: run scripts/build-release.sh y2")
@@ -273,18 +237,6 @@ def main():
             "https://github.com/SchulzCode/Y2Linux/releases (the release of that version)\n"
             "The boot splash is Y2Linux's (MIT), changed to show Sonora Pocket's load screen;\n"
             "its source is devices/y2/splash in the Sonora Pocket repository.\n"
-        )
-        # The same images put Sonora Pocket back in front after a system
-        # update: a second scatter file writes the boot image and the
-        # system only, and keeps the player's data.
-        (package / RESTORE_SCATTER).write_text(restore_scatter((release / SCATTER).read_text()))
-        (package / "RESTORE.txt").write_text(
-            "After a Y2Linux system update the player starts Reborn again. To put Sonora Pocket\n"
-            "back in front without erasing anything (music, settings, Wi-Fi and Sonora Pocket\n"
-            f"itself stay), choose Download Only in SP Flash Tool and load {RESTORE_SCATTER}\n"
-            f"from this folder instead of {SCATTER}.\n"
-            "Exactly two rows are ticked: BOOTIMG and ANDROID. Never tick any other row.\n"
-            f"Use it only on a player whose system is Y2Linux {versions.get('release_version')}, the one in this package.\n"
         )
         files = sorted(p.name for p in package.iterdir())
         (package / "SHA256SUMS").write_text("".join(f"{sha256(package / f)}  {f}\n" for f in files))
@@ -409,61 +361,6 @@ def checked_release(release):
     for name in IMAGES + [SCATTER]:
         if sums.get(name) != sha256(release / name):
             fail(f"{name} does not match the release's SHA256SUMS")
-
-
-def restore(args):
-    """The restore package: BOOTIMG and a Y2ROOT that starts Sonora Pocket,
-    with a scatter file that writes those two only."""
-    WORK.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=WORK) as scratch:
-        scratch = Path(scratch)
-        release = unpack_release(args.release, scratch / "release")
-        checked_release(release)
-        root_probe = release / "Y2ROOT.img"
-        versions = json.loads(read_file(root_probe, "/etc/y2linux/versions.json") or "{}")
-        api = int(platform("api"))
-        if versions.get("platform_api_version") != api:
-            fail(f"Y2Linux {versions.get('release_version')} has app contract {versions.get('platform_api_version')}; this Sonora Pocket was written for {api}")
-        if versions.get("release_version") != platform("release") and not args.untested:
-            fail(f"Y2Linux {versions.get('release_version')} is not the release in PLATFORM ({platform('release')}); test on it, move PLATFORM, or pass --untested")
-        y2linux = versions.get("release_version", "unknown")
-
-        name = f"sonora-pocket-y2-restore-{y2linux}"
-        package = scratch / name
-        package.mkdir()
-        for file in RESTORE_IMAGES:
-            shutil.copyfile(release / file, package / file)
-        (package / RESTORE_SCATTER).write_text(restore_scatter((release / SCATTER).read_text()))
-        root_img = package / "Y2ROOT.img"
-        splash = the_splash()
-        sonora_in_front(root_img, splash)
-        splash_in_boot(package / "BOOTIMG.img", splash)
-        check(root_img)
-
-        (package / "README.txt").write_text(
-            f"Sonora Pocket restore package for the Innioasis Y2 on Y2Linux {y2linux}.\n\n"
-            "For a player that had Sonora Pocket and now starts Reborn after a system update.\n"
-            "It writes the boot image and the system, and keeps everything on the player's\n"
-            "storage: music, settings, Wi-Fi and Sonora Pocket itself.\n\n"
-            f"In SP Flash Tool choose Download Only and load {RESTORE_SCATTER} from this folder.\n"
-            "Exactly two rows are ticked: BOOTIMG and ANDROID. Never tick any other row.\n"
-        )
-        (package / "SOURCES.txt").write_text(
-            f"Built on Y2Linux {y2linux} (commit {versions.get('build_git_commit')}),\n"
-            "whose release publishes the corresponding sources of every package in these images:\n"
-            "https://github.com/SchulzCode/Y2Linux/releases\n"
-            "Sonora Pocket: https://github.com/Bretteroo/SonoraPocket\n"
-        )
-        files = sorted(p.name for p in package.iterdir())
-        (package / "SHA256SUMS").write_text("".join(f"{sha256(package / f)}  {f}\n" for f in files))
-
-        out = Path(args.out)
-        out.mkdir(parents=True, exist_ok=True)
-        zipped = out / f"{name}.zip"
-        with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-            for f in sorted(package.iterdir()):
-                z.write(f, f"{name}/{f.name}")
-        print(f"{zipped} ({zipped.stat().st_size // (1 << 20)} MB)")
 
 
 if __name__ == "__main__":
