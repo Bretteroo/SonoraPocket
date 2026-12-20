@@ -323,6 +323,17 @@ fn seconds(value: &serde_json::Value) -> f32 {
     }
 }
 
+/// The length to show and look lyrics up by (Sonora's trackLength): the
+/// service's while the audio's own measure agrees with it to within two
+/// seconds, so that it does not shift by a rounding; the audio's where it
+/// measures something else; the service's where it measures nothing.
+fn track_length(measured: f32, said: f32) -> f32 {
+    if !(measured.is_finite() && measured > 0.0) {
+        return said;
+    }
+    if said > 0.0 && (measured - said).abs() < 2.0 { said } else { measured.floor() }
+}
+
 fn clock(seconds: f32) -> String {
     let s = seconds.max(0.0) as u32;
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
@@ -365,8 +376,10 @@ impl App {
             return self.local_pause();
         }
         let zone = self.local_zone();
-        if length > 0.0 && model::parse_time(&zone.transport.track_duration).unwrap_or(0.0) <= 0.0 {
-            zone.transport.track_duration = clock(length);
+        let said = model::parse_time(&zone.transport.track_duration).unwrap_or(0.0);
+        let measured = track_length(length, said);
+        if measured != said {
+            zone.transport.track_duration = clock(measured);
         }
         self.local_mark(Some(position));
     }
@@ -1496,6 +1509,20 @@ mod tests {
         app.local_progress(12.8, 0.0, true);
         assert!(app.position >= ticked - 0.01, "{} went back from {ticked}", app.position);
         assert!((app.position - 12.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_length_follows_sonoras_rule_for_what_the_audio_measures() {
+        assert_eq!(track_length(0.0, 229.0), 229.0);
+        assert_eq!(track_length(228.4, 229.0), 229.0, "close: the service's stays");
+        assert_eq!(track_length(241.7, 229.0), 241.0, "otherwise the audio's");
+        assert_eq!(track_length(229.6, 0.0), 229.0, "none said: the audio's");
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-sonos-http:a.mp3?sid=212"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/k1","track":{"title":"Song A","artist":"Band","duration":0}}"#);
+        assert!(crate::now_lines::live(&app.controlled().unwrap().transport));
+        app.local_progress(3.0, 229.6, true);
+        assert_eq!(app.controlled().unwrap().transport.track_duration, "0:03:49");
     }
 
     #[test]

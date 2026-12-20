@@ -296,6 +296,7 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
     if let Some((_, ext)) = path.rsplit_once('.').filter(|(_, e)| e.len() <= 4) {
         hint.with_extension(ext);
     }
+    let head = Arc::new(Mutex::new(Vec::new()));
     let boxed = mime.contains("mp4") || mime.contains("m4a") || path.ends_with(".m4a") || path.ends_with(".mp4");
     let source: Box<dyn MediaSource> = match size {
         Some(n) if boxed && n <= WHOLE_MOST => {
@@ -303,7 +304,7 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
             response.into_reader().take(n).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
             Box::new(Cursor::new(bytes))
         }
-        _ => Box::new(ReadOnlySource::new(response.into_reader())),
+        _ => Box::new(ReadOnlySource::new(Head { inner: response.into_reader(), seen: head.clone() })),
     };
     let stream = MediaSourceStream::new(source, Default::default());
     let probed = symphonia::default::get_probe()
@@ -312,9 +313,16 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
     let mut format = probed.format;
     let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or("no audio in it")?;
     let id = track.id;
-    if let (Some(frames), Some(rate)) = (track.codec_params.n_frames, track.codec_params.sample_rate) {
+    let stated = if let (Some(frames), Some(rate)) = (track.codec_params.n_frames, track.codec_params.sample_rate) {
         shared.lock().unwrap().length = frames as f32 / rate as f32;
-    }
+        true
+    } else {
+        false
+    };
+    // A stream that does not say its length (an MP3 with no header for it)
+    // is measured as a browser measures it: its size over the rate its
+    // first seconds come at. Once, so that the length does not shift.
+    let mut measure = size.filter(|_| !stated).map(|size| (size, 0u64, 0f64));
     eprintln!("player: {} at {} Hz", if mime.is_empty() { "audio" } else { &mime }, track.codec_params.sample_rate.unwrap_or(0));
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
     let mut resampler = Resampler::default();
@@ -337,12 +345,25 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
         if packet.track_id() != id {
             continue;
         }
+        let packet_bytes = packet.data.len() as u64;
         let decoded = match decoder.decode(&packet) {
             Ok(decoded) => decoded,
             Err(Error::DecodeError(_)) => continue,
             Err(e) => return Err(e.to_string()),
         };
         let spec = *decoded.spec();
+        if let Some((size, bytes, seconds)) = &mut measure {
+            *bytes += packet_bytes;
+            *seconds += decoded.frames() as f64 / spec.rate.max(1) as f64;
+            if *seconds >= MEASURED_OVER {
+                let length = estimated_length(*size, &head.lock().unwrap(), *bytes, *seconds);
+                let mut shared = shared.lock().unwrap();
+                if shared.length <= 0.0 {
+                    shared.length = length;
+                }
+                measure = None;
+            }
+        }
         let channels = spec.channels.count().max(1);
         let (buffer, _) = match &mut samples {
             Some((b, frames)) if *frames >= decoded.capacity() => (b, *frames),
@@ -378,6 +399,43 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
         heard.store(true, Ordering::SeqCst);
     }
     Ok(false)
+}
+
+/// Seconds of a stream decoded before its length is worked out from them.
+const MEASURED_OVER: f64 = 3.0;
+
+/// A reader that keeps the first bytes it passes on: an MP3's ID3 tag,
+/// which can be large (a cover in it), says its own size there.
+struct Head<R> {
+    inner: R,
+    seen: Arc<Mutex<Vec<u8>>>,
+}
+
+impl<R: Read> Read for Head<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        let mut seen = self.seen.lock().unwrap();
+        if seen.len() < 10 {
+            let take = (10 - seen.len()).min(n);
+            seen.extend_from_slice(&buf[..take]);
+        }
+        Ok(n)
+    }
+}
+
+/// The length of a stream of `size` bytes whose audio came at `bytes` for
+/// `seconds`, less the ID3 tag that `head` (its first ten bytes) names.
+fn estimated_length(size: u64, head: &[u8], bytes: u64, seconds: f64) -> f32 {
+    let tag = if head.len() >= 10 && &head[..3] == b"ID3" {
+        let syncsafe = head[6..10].iter().fold(0u64, |n, b| n << 7 | u64::from(b & 0x7f));
+        10 + syncsafe + if head[5] & 0x10 != 0 { 10 } else { 0 }
+    } else {
+        0
+    };
+    if bytes == 0 || seconds <= 0.0 {
+        return 0.0;
+    }
+    (size.saturating_sub(tag) as f64 * seconds / bytes as f64) as f32
 }
 
 /// What a track gives the stream: its frames, after the tail of the track
@@ -485,6 +543,18 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_with_no_stated_length_is_measured_from_its_size() {
+        // 320 kbit/s is 40,000 bytes a second: 229 seconds of it.
+        let audio = 229 * 40_000;
+        assert_eq!(estimated_length(audio, b"\xff\xfb\x90\x00\x00\x00\x00\x00\x00\x00", 120_000, 3.0).round(), 229.0);
+        // A 100,000-byte ID3 tag (a cover in it) is not audio.
+        let tag = [b'I', b'D', b'3', 4, 0, 0, 0, 0x06, 0x0d, 0x16];
+        let size = 10 + ((0x06 << 14) | (0x0d << 7) | 0x16) as u64;
+        assert_eq!(estimated_length(audio + size, &tag, 120_000, 3.0).round(), 229.0);
+        assert_eq!(estimated_length(audio, &[], 0, 0.0), 0.0);
+    }
 
     #[test]
     fn a_tail_fades_under_the_next_tracks_start_and_nothing_is_lost() {
