@@ -187,6 +187,23 @@ ${system_json}  "signature": "$signature"
 }
 JSON
 rm -rf "$work"
+# A release's update: the manifest and the two archives in one zip, kept
+# as they are (not compressed), so the updater fetches each one by itself
+# as a stretch of the file. It is the file players update from; a build
+# sent to a player being worked on is read from dist/ as it lies.
+if [ -z "${DEV_BUILD:-}" ]; then
+    update_zip="$dist/$name-update-$version.zip"
+    python3 -I - "$update_zip" "$dist/manifest-$device.json" "$dist/$app_file" "$dist/$runtime_file" <<'PY'
+import os, sys, zipfile
+out, *files = sys.argv[1:]
+with zipfile.ZipFile(out + ".part", "w", zipfile.ZIP_STORED) as z:
+    for f in files:
+        z.write(f, os.path.basename(f))
+if os.path.getsize(out + ".part") >= 1 << 32:
+    sys.exit("the update is past four gigabytes, which the updater does not read")
+os.replace(out + ".part", out)
+PY
+fi
 if [ -z "${DEV_BUILD:-}" ] && command -v after_release >/dev/null 2>&1; then
     after_release
 fi

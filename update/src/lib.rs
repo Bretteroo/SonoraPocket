@@ -36,13 +36,14 @@ use serde_json::Value;
 use sonora_ui::app::Update;
 
 /// Where releases are published, unless `<root>/update-url` names
-/// another place. A release is one package for each player, the one its
-/// owner installs from (`Sonora-Pocket-<PLAYER>-<VERSION>.zip`), under a
-/// tag `v<VERSION>`; `latest` there leads to the newest one's tag. The
-/// update is read out of the package: the manifest, and the parts the
-/// manifest names, each fetched by itself, so a player downloads only what
-/// it will install. A place named in `update-url` may be a package (it
-/// ends in `.zip`) or a manifest lying beside its files.
+/// another place. A release carries two files for each player, under a tag
+/// `v<VERSION>`: the package its owners install from, and its update
+/// (`sonora-pocket-<player>-update-<VERSION>.zip`); `latest` there leads to
+/// the newest one's tag. The update is read out of its package: the
+/// manifest, and the parts the manifest names, each fetched by itself, so a
+/// player downloads only what it will install. A place named in
+/// `update-url` may be a package (it ends in `.zip`) or a manifest lying
+/// beside its files.
 const RELEASES: &str = match option_env!("SONORA_POCKET_RELEASES") {
     Some(url) => url,
     None => "https://github.com/Bretteroo/SonoraPocket/releases",
@@ -172,10 +173,10 @@ fn manifest_url(releases: &str, device: &str) -> String {
     format!("{}/manifest-{device}.json", releases.trim_end_matches('/'))
 }
 
-/// Player `device`'s package in the release tagged `tag` at `releases`.
+/// Player `device`'s update in the release tagged `tag` at `releases`.
 fn package_url(releases: &str, tag: &str, device: &str) -> Option<String> {
     let version = tag.strip_prefix('v').filter(|v| plain_name(v))?;
-    Some(format!("{}/download/{tag}/Sonora-Pocket-{}-{version}.zip", releases.trim_end_matches('/'), device.to_ascii_uppercase()))
+    Some(format!("{}/download/{tag}/sonora-pocket-{device}-update-{version}.zip", releases.trim_end_matches('/')))
 }
 
 /// The newest release's package for `device`: `latest` answers with the
@@ -256,7 +257,7 @@ fn member_start(member: &Member, fetch: &dyn Fn(Stretch) -> Result<Vec<u8>, Stri
 /// the package.
 fn package_manifest(url: &str, device: &str, key: &str, fetch: &dyn Fn(Stretch) -> Result<Vec<u8>, String>) -> Result<Manifest, String> {
     let members = package_members(fetch)?;
-    let wanted = format!("update/manifest-{device}.json");
+    let wanted = format!("manifest-{device}.json");
     let listed = members.iter().find(|m| m.name == wanted || m.name.ends_with(&format!("/{wanted}"))).ok_or("the package holds no update for this player")?;
     let folder = &listed.name[..listed.name.len() - format!("manifest-{device}.json").len()];
     let within = |name: &str| -> Result<(u64, u64), String> {
@@ -802,17 +803,17 @@ mod tests {
         // The test manifest's parts, at the sizes it gives them.
         let m = parse_manifest(TEST_MANIFEST, "https://example.com/releases/manifest.json", TEST_KEY).unwrap();
         let (app, runtime) = (vec![7u8; m.app.size as usize], vec![9u8; m.runtime.size as usize]);
-        let name = |part: &Part| format!("Sonora-Pocket-Y2-9.9.9/update/{}", part.url.rsplit('/').next().unwrap());
+        let name = |part: &Part| part.url.rsplit('/').next().unwrap().to_owned();
         let (app_name, runtime_name) = (name(&m.app), name(&m.runtime));
         let files: Vec<(&str, &[u8])> = vec![
-            ("Sonora-Pocket-Y2-9.9.9/Y2ROOT.img", b"an image"),
             (&app_name, &app),
-            ("Sonora-Pocket-Y2-9.9.9/update/manifest-y2.json", TEST_MANIFEST.as_bytes()),
+            ("manifest-y2.json", TEST_MANIFEST.as_bytes()),
             (&runtime_name, &runtime),
+            ("LICENSE", b"the license"),
         ];
         let zip = package(&files);
         let url = package_url("https://example.com/releases/", "v9.9.9", "y2").unwrap();
-        assert_eq!(url, "https://example.com/releases/download/v9.9.9/Sonora-Pocket-Y2-9.9.9.zip");
+        assert_eq!(url, "https://example.com/releases/download/v9.9.9/sonora-pocket-y2-update-9.9.9.zip");
         assert_eq!(package_url("https://example.com/releases", "9.9.9", "y2"), None, "a tag is v and the version");
         assert_eq!(package_url("https://example.com/releases", "v../x", "y2"), None);
         let found = package_manifest(&url, "y2", TEST_KEY, &|s| stretch_of(&zip, s)).unwrap();
@@ -828,7 +829,7 @@ mod tests {
         let mut cut = zip.clone();
         cut.truncate(zip.len() - 30);
         assert!(package_manifest(&url, "y2", TEST_KEY, &|s| stretch_of(&cut, s)).is_err());
-        let short = package(&[(&app_name, &app[1..]), ("u/update/manifest-y2.json", TEST_MANIFEST.as_bytes()), (&runtime_name, &runtime)]);
+        let short = package(&[(&app_name, &app[1..]), ("manifest-y2.json", TEST_MANIFEST.as_bytes()), (&runtime_name, &runtime)]);
         assert!(package_manifest(&url, "y2", TEST_KEY, &|s| stretch_of(&short, s)).is_err());
     }
 
@@ -855,7 +856,7 @@ mod tests {
 
     /// A release's package, before it is published: the update in it is
     /// the one the release key signed, and each part is where the package
-    /// says. `SONORA_POCKET_PACKAGE=dist/Sonora-Pocket-Y2.zip cargo test -p
+    /// says. `SONORA_POCKET_PACKAGE=dist/sonora-pocket-y2-update-0.0.2.zip cargo test -p
     /// sonora-update a_built_package -- --ignored`
     #[test]
     #[ignore]

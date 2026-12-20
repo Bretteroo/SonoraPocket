@@ -289,21 +289,15 @@ def main():
         files = sorted(p.name for p in package.iterdir())
         (package / "SHA256SUMS").write_text("".join(f"{sha256(package / f)}  {f}\n" for f in files))
 
-        # One file is the whole release, published under the tag
-        # v<version>. A player's updater reads its update out of it: the
-        # signed manifest and the two archives lie in update/, kept as they
-        # are (not compressed), so each can be fetched by itself as a
-        # stretch of the package.
+        # The package owners flash, published under the tag v<version>
+        # beside the update players install from (build-release.sh makes
+        # that one), so Sonora Pocket is in the release once in each.
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
         zipped = out / f"{name}.zip"
         with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             for f in sorted(package.iterdir()):
                 z.write(f, f"{name}/{f.name}")
-            for f in (dist / "manifest-y2.json", app_tar, runtime_tar):
-                z.write(f, f"{name}/update/{f.name}", compress_type=zipfile.ZIP_STORED)
-        if zipped.stat().st_size >= 1 << 32:
-            fail("the package is past four gigabytes, which the updater does not read")
         print(f"{zipped} ({zipped.stat().st_size // (1 << 20)} MB)")
 
 
