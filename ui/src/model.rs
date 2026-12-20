@@ -158,6 +158,9 @@ pub struct Transport {
     pub media_uri: String,
     #[serde(deserialize_with = "text")]
     pub play_mode: String,
+    /// The queue's own play mode, kept while a station plays.
+    #[serde(deserialize_with = "text")]
+    pub queue_play_mode: String,
     pub crossfade: bool,
     pub can_pause: bool,
     pub can_seek: bool,
@@ -306,6 +309,18 @@ pub fn play_mode(shuffle: bool, repeat: u8) -> &'static str {
         (true, 1) => "SHUFFLE",
         (true, _) => "SHUFFLE_REPEAT_ONE",
     }
+}
+
+/// The mode to set before an album replaces a queue (Sonora's albumMode):
+/// shuffle on or off as asked, repeat as it was. `None` when it is so already.
+pub fn album_mode(mode: &str, shuffle: bool) -> Option<&'static str> {
+    let repeats = mode != "NORMAL" && mode != "SHUFFLE_NOREPEAT";
+    let want = match (shuffle, mode.contains("SHUFFLE")) {
+        (true, _) => if repeats { "SHUFFLE" } else { "SHUFFLE_NOREPEAT" },
+        (false, true) => if repeats { "REPEAT_ALL" } else { "NORMAL" },
+        (false, false) => return None,
+    };
+    (want != mode).then_some(want)
 }
 
 /// A row of a queue or a browse list.

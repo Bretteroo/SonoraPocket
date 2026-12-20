@@ -636,6 +636,11 @@ pub struct App {
     radio_location_token: Option<u64>,
     /// The queue in edit mode: a song's row asks what to do with it.
     queue_edit: bool,
+    /// The room's queue was edited here (a song removed or moved, or all
+    /// cleared) since it was last replaced: Play from Here asks first.
+    queue_edited: bool,
+    /// The Play from Here waiting on that question.
+    replace_ask: Option<Action>,
     /// The list being edited (CR300's Edit at a list's foot), and its rows'
     /// items by place; and the row being renamed.
     lib_edit: Option<Kind>,
@@ -992,6 +997,8 @@ impl App {
             radio_location: (String::new(), String::new()),
             radio_location_token: None,
             queue_edit: false,
+            queue_edited: false,
+            replace_ask: None,
             lib_edit: None,
             lib_items: Vec::new(),
             lib_naming: None,
@@ -1542,6 +1549,9 @@ impl App {
         }
         if list.kind == Kind::ConfirmStop {
             return self.t(Key::NoRoomsAsk).to_owned();
+        }
+        if list.kind == Kind::QueueEdited {
+            return self.t(Key::QueueEditedBody).to_owned();
         }
         String::new()
     }
@@ -3009,6 +3019,13 @@ impl App {
             Kind::LibDelete(which, at) => vec![Entry::new(t(Key::DeleteAction), Action::LibDo(which.clone(), *at, LibDo::Remove)), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::ConfirmClear => vec![Entry::new(t(Key::ClearAction), Action::ClearQueue), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::ConfirmStop => vec![Entry::new(t(Key::NoRoomsYes), Action::StopRoom), Entry::new(t(Key::No), Action::Cancel)],
+            Kind::QueueEdited => match &self.replace_ask {
+                Some(Action::PlayFrom { page, number, song, .. }) => vec![
+                    Entry::new(t(Key::PlayAnyway), Action::PlayFrom { page: page.clone(), number: *number, song: song.clone(), force: true }),
+                    Entry::new(t(Key::Cancel), Action::Cancel),
+                ],
+                _ => Vec::new(),
+            },
             Kind::Music => self.music_rows(),
             Kind::LibraryRoot => std::iter::once(Entry::opens(t(Key::Search), Kind::SearchBy(None)).bare())
                 // In the desktop app's order; Contributing Artists only where
@@ -3046,6 +3063,12 @@ impl App {
                     .take(ways)
                     .map(|(key, how)| Entry::new(t(key), Action::Play(item.clone(), how)))
                     .collect();
+                // A song on an album's or a playlist's page can play the
+                // whole page from itself (CR300's Play from Here).
+                if let Some((page, number)) = self.play_from_here(list, item) {
+                    let action = Action::PlayFrom { page: Box::new(page), number, song: item.clone(), force: false };
+                    rows.insert(1, Entry::new(t(Key::PlayFromHere), action));
+                }
                 // Info & Options, for what can play or is a collection worth
                 // knowing about; not for the chime of an alarm or a line-in.
                 let collection = item.is_container && matches!(item.item_type.as_str(), "playlist" | "album" | "artist" | "show");
@@ -4486,6 +4509,9 @@ impl App {
             return;
         }
         self.play_guard = Some((key, 0.0));
+        if matches!(how, How::Now | How::Replace) {
+            self.queue_edited = false;
+        }
         const NOW: &str = "";
         const NEXT: &str = ",\"enqueue\":true,\"next\":true";
         const END: &str = ",\"enqueue\":true";
@@ -4534,6 +4560,64 @@ impl App {
             How::Replace => Key::ReplacedQueue,
         };
         self.show_toast(strings::fill(self.t(key), &[("title", &item.title)]));
+    }
+
+    /// The album or playlist page a song's menu was opened from, and the
+    /// song's place in it (from 1), when Play from Here can play the whole
+    /// page from that song (Sonora's albumPlayback): a page a speaker plays
+    /// as a station, and a song that cannot play, keep to the song alone.
+    fn play_from_here(&self, menu: &ListScreen, song: &Item) -> Option<(Item, usize)> {
+        let below = match self.stack.iter().position(|s| matches!(s, Screen::List(l) if l.id == menu.id)) {
+            Some(at) => self.stack[..at].last()?,
+            None => self.stack.last()?,
+        };
+        let Screen::List(list) = below else { return None };
+        let page = list.subject.as_deref()?;
+        let kind = if page.kind.is_empty() { page.item_type.as_str() } else { page.kind.as_str() };
+        const STATIONS: [&str; 6] = ["x-sonos-htastream:", "x-rincon-stream:", "x-sonosapi-radio:", "x-sonosapi-stream:", "x-sonosapi-hls:", "x-rincon-mp3radio:"];
+        if !matches!(kind, "album" | "playlist") || page.uri.is_empty() || STATIONS.iter().any(|s| page.uri.starts_with(s)) {
+            return None;
+        }
+        let song_kind = if song.item_type.is_empty() { song.kind.as_str() } else { song.item_type.as_str() };
+        if song.uri.is_empty() || song.is_container || song.can_play == Some(false) || song.available == Some(false) || !(song_kind.is_empty() || song_kind == "track") {
+            return None;
+        }
+        if self.is_local() && song.id.is_empty() {
+            return None;
+        }
+        // Its place among the page's songs, in the service's order: rows
+        // not read yet count, the row for the whole page does not.
+        let mut number = 0;
+        for entry in &list.entries {
+            match &entry.action {
+                Action::Item(item, _) => {
+                    number += 1;
+                    if item.id == song.id && item.uri == song.uri {
+                        return Some((page.clone(), number));
+                    }
+                }
+                _ if entry.hole => number += 1,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Play from Here: shuffle off and repeat as it was, then the page
+    /// replaces the queue and starts at the song. The player itself starts
+    /// the page's list at the song by its id.
+    fn play_from(&mut self, page: &Item, number: usize, song: &Item) {
+        self.queue_edited = false;
+        let want = self.controlled().map(|z| &z.transport).and_then(|t| {
+            let mode = if t.queue_play_mode.is_empty() { t.play_mode.as_str() } else { t.queue_play_mode.as_str() };
+            model::album_mode(mode, false)
+        });
+        if let Some(want) = want {
+            self.zone_post("playmode", format!("{{\"mode\":\"{want}\",\"held\":true}}"));
+        }
+        let start = if self.is_local() { format!(",\"start\":{}", json_string(&song.id)) } else { format!(",\"start_track\":{number}") };
+        self.post_source(page, &format!(",\"replace\":true{start}"));
+        self.show_toast(strings::fill(self.t(Key::PlayingNow), &[("title", &song.title)]));
     }
 
     fn post_source(&mut self, item: &Item, extra: &str) {
@@ -6553,6 +6637,9 @@ impl App {
         if uuid != LOCAL_UUID {
             self.last_speaker = uuid.clone();
         }
+        if uuid != self.room {
+            self.queue_edited = false;
+        }
         self.room = uuid;
         self.room_stand_in = false;
         self.volume_local = None;
@@ -7358,6 +7445,25 @@ impl App {
                     self.stack.push(Screen::Now);
                 }
             }
+            Action::PlayFrom { page, number, song, force } => {
+                if self.queue_edited && !force {
+                    self.replace_ask = Some(Action::PlayFrom { page, number, song, force: true });
+                    let title = self.t(Key::QueueEditedTitle).to_owned();
+                    return self.push(Kind::QueueEdited, title, None);
+                }
+                self.replace_ask = None;
+                self.play_from(&page, number, &song);
+                // The question, if it was asked, and the song's menu close;
+                // the page is a queue now, so on to Now Playing, with the
+                // page kept under it for Back.
+                if matches!(self.top(), Screen::List(l) if l.kind == Kind::QueueEdited) {
+                    self.pop();
+                }
+                if matches!(self.top(), Screen::List(l) if l.kind == Kind::ItemMenu) {
+                    self.pop();
+                }
+                self.stack.push(Screen::Now);
+            }
             Action::Jump(n) => {
                 // In edit mode a song's row asks what to do with it.
                 if self.queue_edit && from == Kind::Queue {
@@ -7380,15 +7486,18 @@ impl App {
                 self.stack.push(Screen::Now);
             }
             Action::RemoveTrack(n) if self.is_local() => {
+                self.queue_edited = true;
                 self.sound(Sound::Delete);
                 self.local_edit(Some(n));
                 self.pop();
             }
             Action::ClearQueue if self.is_local() => {
+                self.queue_edited = true;
                 self.local_edit(None);
                 self.pop();
             }
             Action::RemoveTrack(n) => {
+                self.queue_edited = true;
                 self.sound(Sound::Delete);
                 if let Some(uuid) = self.controlled().map(|z| z.uuid.clone()) {
                     self.requests.push(Request::Delete { path: format!("/api/queue/{}/{n}", encode(&uuid)) });
@@ -7396,6 +7505,7 @@ impl App {
                 self.pop();
             }
             Action::ClearQueue => {
+                self.queue_edited = true;
                 if let Some(uuid) = self.controlled().map(|z| z.uuid.clone()) {
                     self.requests.push(Request::Delete { path: format!("/api/queue/{}", encode(&uuid)) });
                 }
@@ -7628,10 +7738,12 @@ impl App {
                 self.alarm_touched();
             }
             Action::MoveTrack(from_row, before) if self.is_local() => {
+                self.queue_edited = true;
                 self.local_move(from_row.saturating_sub(1) as usize, before.saturating_sub(1) as usize);
                 self.pop();
             }
             Action::MoveTrack(from_row, before) => {
+                self.queue_edited = true;
                 if let Some(uuid) = self.controlled().map(|z| z.uuid.clone()) {
                     self.post(format!("/api/queue/{}/reorder", encode(&uuid)), format!("{{\"start\":{from_row},\"count\":1,\"insert_before\":{before}}}"));
                 }

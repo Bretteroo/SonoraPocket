@@ -203,6 +203,8 @@ pub enum Kind {
     ConfirmClear,
     /// Asks before the last room is unticked, which stops the music.
     ConfirmStop,
+    /// Asks before an album or playlist replaces a queue that was edited.
+    QueueEdited,
     Languages,
     TimeZones,
     Sleep,
@@ -402,6 +404,10 @@ pub enum Action {
     /// A row of a browse list; the service id if it came from a service.
     Item(Box<Item>, Option<i64>),
     Play(Box<Item>, How),
+    /// Play from Here: the album or playlist `page` replaces the queue and
+    /// plays from `song`, its `number`th track (from 1). `force` goes ahead
+    /// over a queue that was edited.
+    PlayFrom { page: Box<Item>, number: usize, song: Box<Item>, force: bool },
     Jump(u32),
     RemoveTrack(u32),
     ClearQueue,

@@ -1351,7 +1351,12 @@ impl App {
         // What the room has stays until the answer names something to
         // play (`local_take`): a source that is refused changes nothing.
         let item = Item { uri: uri.clone(), title: text("title"), metadata: text("metadata"), ..Item::default() };
-        let path = format!("/api/stream?uri={}&zone={}", encode(&uri), encode(&home));
+        let mut path = format!("/api/stream?uri={}&zone={}", encode(&uri), encode(&home));
+        // Play from Here: the page's list begins at this song.
+        let start = text("start");
+        if !start.is_empty() {
+            path.push_str(&format!("&start={}", encode(&start)));
+        }
         let token = self.next_id;
         self.local_ask(path, Ask::Stream);
         if let Some(local) = &mut self.local {

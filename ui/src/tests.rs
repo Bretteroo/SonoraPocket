@@ -299,6 +299,94 @@ fn library_albums_open_and_their_tracks_offer_the_ways_to_play() {
 }
 
 #[test]
+fn a_song_plays_its_album_from_itself_and_asks_over_an_edited_queue() {
+    let mut app = app();
+    // Opens Field Notes, its songs read, and the menu of its second song.
+    let to_song = |app: &mut App| {
+        while !matches!(app.top(), Screen::List(l) if l.kind == Kind::Rooms) {
+            keys(app, &[Input::Back]);
+        }
+        open_music(app);
+        focus(app, "Music Library");
+        keys(app, &[Input::Select]);
+        focus(app, "Albums");
+        keys(app, &[Input::Select]);
+        serve(app);
+        keys(app, &[Input::Select]);
+        serve(app);
+        focus(app, "Paper Boats");
+        keys(app, &[Input::Select]);
+        assert_eq!(list(app).kind, Kind::ItemMenu);
+    };
+    to_song(&mut app);
+    assert_eq!(titles(&app), ["Play Now", "Play from Here", "Play Next", "Add to Queue", "Replace Queue", "Info & Options"]);
+    focus(&mut app, "Play from Here");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(
+        posts(&mut app),
+        [(format!("{STUDY}/source"), r#"{"uri":"x-sample:album1","metadata":"","title":"Field Notes","kind":"album","replace":true,"start_track":2}"#.to_owned())]
+    );
+    assert!(matches!(app.top(), Screen::Now), "the album is the queue now");
+
+    // A song taken out of the queue: the next Play from Here asks first,
+    // and Cancel sends nothing.
+    while !matches!(app.top(), Screen::List(l) if l.kind == Kind::Rooms) {
+        keys(&mut app, &[Input::Back]);
+    }
+    let asked = open_queue(&mut app);
+    app.event(Event::Reply { token: asked_token(&asked), result: sample::reply("/api/queue/") });
+    focus(&mut app, "Edit Queue");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Window Seat");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Remove Song");
+    keys(&mut app, &[Input::Select]);
+    app.take_requests();
+    to_song(&mut app);
+    focus(&mut app, "Play from Here");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::QueueEdited);
+    assert_eq!(list(&app).title, "The Queue Has Been Edited");
+    assert_eq!(app.prose(list(&app)), "Playing this will replace the queue.");
+    assert_eq!(titles(&app), ["Play Anyway", "Cancel"]);
+    assert!(posts(&mut app).is_empty());
+    focus(&mut app, "Play Anyway");
+    keys(&mut app, &[Input::Select]);
+    assert!(posts(&mut app)[0].1.ends_with(r#""replace":true,"start_track":2}"#));
+    assert!(matches!(app.top(), Screen::Now));
+
+    // Asked once: the queue replaced, the next one goes straight ahead.
+    to_song(&mut app);
+    focus(&mut app, "Play from Here");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Now));
+}
+
+#[test]
+fn play_from_here_turns_shuffle_off_and_keeps_repeat() {
+    use crate::model::album_mode;
+    assert_eq!(album_mode("NORMAL", false), None);
+    assert_eq!(album_mode("REPEAT_ALL", false), None);
+    assert_eq!(album_mode("SHUFFLE_NOREPEAT", false), Some("NORMAL"));
+    assert_eq!(album_mode("SHUFFLE", false), Some("REPEAT_ALL"));
+    assert_eq!(album_mode("NORMAL", true), Some("SHUFFLE_NOREPEAT"));
+}
+
+#[test]
+fn a_station_or_a_whole_album_has_no_play_from_here() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    focus(&mut app, "Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    keys(&mut app, &[Input::Select]);
+    assert!(!titles(&app).contains(&"Play from Here"), "a favorite is no page's song");
+}
+
+#[test]
 fn grouping_joins_leaves_and_hands_off_the_lead() {
     let mut app = app();
     // Gym leads a group with Loft.
