@@ -8,9 +8,9 @@ Y2LINUX_RELEASE is Y2Linux's first-install release, unpacked (the folder
 with MT6582_Android_scatter.txt) or as its zip. The Sonora Pocket release
 is the Y2's in dist/ (scripts/build-release.sh y2).
 
-The package is that release's four images and scatter file, with these
-changes, so one flash with SP Flash Tool leaves a player that starts
-Sonora Pocket:
+The package is that release's four images, its two scatter files and its
+manifest.json, with these changes, so one flash with SP Flash Tool leaves a
+player that starts Sonora Pocket:
 
 - Y2ROOT: /usr/bin/reborn is a link to Sonora Pocket, with Reborn kept
   beside it as /usr/bin/reborn.orig (what `sonora-pocket --front sonora`
@@ -24,6 +24,13 @@ Sonora Pocket:
   is readied, so that it has loaded when the app comes to the screen.
 - Y2DATA: Sonora Pocket and its runtime are installed in
   /data/apps/sonora, as scripts/install.sh y2 installs them.
+- manifest.json: each image's size and SHA-256 are those of the images in
+  the package. The rest is Y2Linux's: installers read the partitions'
+  addresses from it.
+
+The second scatter file, MT6582_preserve_data_scatter.txt, writes BOOTIMG
+and ANDROID only, which upgrades a player from a computer and keeps its
+data.
 
 The images are changed with debugfs, so nothing needs root, and each is
 checked with e2fsck afterward. Needs e2fsprogs (debugfs, e2fsck). The
@@ -53,6 +60,8 @@ TOP = HERE.parents[2]
 WORK = Path.home() / ".cache" / "sonora-pocket" / "firmware"
 IMAGES = ["BOOTIMG.img", "RECOVERY.img", "Y2ROOT.img", "Y2DATA.img"]
 SCATTER = "MT6582_Android_scatter.txt"
+PRESERVE_SCATTER = "MT6582_preserve_data_scatter.txt"
+RELEASE_MANIFEST = "manifest.json"
 ROOT = "/data/apps/sonora"
 SPLASH = TOP / "target" / "y2-splash" / "reborn-splash"
 
@@ -185,7 +194,7 @@ def main():
         name = f"sonora-pocket-y2-{version.split('+')[0]}"
         package = scratch / name
         package.mkdir()
-        for file in IMAGES + [SCATTER]:
+        for file in IMAGES + [SCATTER, PRESERVE_SCATTER, RELEASE_MANIFEST]:
             shutil.copyfile(release / file, package / file)
         root_img, data_img = package / "Y2ROOT.img", package / "Y2DATA.img"
 
@@ -222,6 +231,7 @@ def main():
 
         check(root_img)
         check(data_img)
+        describe_images(package)
 
         # The licenses go where an owner sees them without a player: beside
         # the images, as well as in the app's folder on the player.
@@ -251,6 +261,30 @@ def main():
             for f in sorted(package.iterdir()):
                 z.write(f, f"{name}/{f.name}")
         print(f"{zipped} ({zipped.stat().st_size // (1 << 20)} MB)")
+
+
+def describe_images(package):
+    """Y2Linux's manifest.json, telling the size and SHA-256 of the images
+    in the package rather than of Y2Linux's own."""
+    path = package / RELEASE_MANIFEST
+    data = json.loads(path.read_text())
+    if not str(data.get("schema", "")).startswith("org.schulzcode.y2linux.release"):
+        fail(f"{RELEASE_MANIFEST} is not a Y2Linux release manifest")
+    payloads = data.get("payloads") or fail(f"{RELEASE_MANIFEST} lists no images")
+    for payload in payloads:
+        for key in ("raw", "spft"):
+            entry = payload.get(key)
+            if not entry:
+                continue
+            image = package / entry["file"]
+            if not image.is_file():
+                fail(f"{RELEASE_MANIFEST} names {entry['file']}, which is not in the package")
+            size = image.stat().st_size
+            if size > payload.get("maximum_size_bytes", size):
+                fail(f"{entry['file']} is {size} bytes, more than {payload['target_partition']} holds")
+            entry["size_bytes"] = size
+            entry["sha256"] = sha256(image)
+    path.write_text(json.dumps(data, indent=2) + "\n")
 
 
 def sonora_in_front(root_img, splash):
@@ -358,7 +392,7 @@ def checked_release(release):
     for line in (release / "SHA256SUMS").read_text().splitlines():
         digest, name = line.split(maxsplit=1)
         sums[name.lstrip("*")] = digest
-    for name in IMAGES + [SCATTER]:
+    for name in IMAGES + [SCATTER, PRESERVE_SCATTER, RELEASE_MANIFEST]:
         if sums.get(name) != sha256(release / name):
             fail(f"{name} does not match the release's SHA256SUMS")
 
