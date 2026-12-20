@@ -56,16 +56,6 @@ Sonora Pocket takes Sonora's CR300 interface and puts it on a real hardware devi
   <img src="docs/images/cr300-to-y2.webp" alt="Sonora's CR300 and an Innioasis Y2 running Sonora Pocket, with an arrow from one to the other; both show the same song and cover on Now Playing" width="900">
 </p>
 
-Sonora Pocket also includes all 48 of CR300's "styles", visual backdrops for the screen.
-
-<p align="center">
-  <img src="docs/images/y2-now-playing.webp" alt="Now Playing on a black player: a cover, the song's title and artist, and a progress bar" height="330">
-  &nbsp;&nbsp;
-  <img src="docs/images/y2-menu.webp" alt="A room's menu in the Northern Lights style on a teal player: Volume, Mute, Shuffle, Repeat, Crossfade, and Alarms & Timers" height="330">
-  &nbsp;&nbsp;
-  <img src="docs/images/y2-output.webp" alt="The Output page on a silver player: Headphone Jack, Speaker, and Bluetooth headphones" height="330">
-</p>
-
 ## Styles
 
 While Sonora has just over a dozen themes, Sonora Pocket has all of CR300's 48 'styles', drawn again for the smaller screen.
