@@ -30,28 +30,11 @@ Installation requires a Windows or Linux computer and a USB data cable.
 
 Unzip all three to separate folders.
 
-## 2. Back up your player
+## 2. Put Sonora Pocket on the player
 
-Do this before anything else touches the player, and keep the file for as long as you own it.
+Installing erases everything on the player, music included. Copy anything you want to keep to your computer first.
 
-Every Y2 holds a small amount of data that is its own: its Wi-Fi and Bluetooth addresses and the radio calibration measured at the factory. No download contains it. Installing Sonora Pocket never writes to it, but a slip in SP Flash Tool can, and a copy made now is the only way to put it back. The same file also holds the whole factory system as your player has it today.
-
-The backup is about 1.8 GB. It does not include music or other files stored on the player; copy those to your computer the usual way first if you want them.
-
-1. Turn the Y2 **off**.
-2. Open SP Flash Tool. On the Download tab, for the **Scatter-loading File**, select `MT6582_Android_scatter.txt` from the **Innioasis firmware folder**. This only tells the tool what kind of player it is talking to. **Do not click Download.**
-3. Switch to the **Readback** tab and click **Add**. A row appears.
-4. Double-click the row, choose where to save the file, and name it something like `y2-backup.bin`.
-5. In the box that opens, set **Region** to `EMMC_USER`, **Start Address** to `0x0` and **Length** to `0x72380000`, then click OK.
-6. Click **Read Back**, then plug in the player.
-7. A progress bar shows the copy. When a green check appears, unplug the player.
-8. Check that the file is 1,916,272,640 bytes, then copy it somewhere safe that is not this computer.
-
-Reading back changes nothing on the player. If the tool reports an error, stop here and do not go on to the next step until you have a backup of the right size.
-
-Putting this file back is a repair job, not an everyday step, and the right way depends on what went wrong. If you ever need it, [open an issue](https://github.com/Bretteroo/SonoraPocket/issues) and say what happened before writing anything to the player.
-
-## 3. Put Sonora Pocket on the player
+Nothing here writes to the part of the player that holds its Wi-Fi and Bluetooth addresses and its radio calibration, and neither does going back to the factory firmware. Keep it that way: always use "Download Only", never "Format All + Download" or "Firmware Upgrade", and never check rows other than the ones named. If anything goes wrong, you can put the factory firmware back as described in [Revert to Stock Innioasis Firmware](#revert-to-stock-innioasis-firmware).
 
 1. Turn the Y2 **off**.
 2. Open SP Flash Tool. On the Download tab, for the **Scatter-loading File**, select `MT6582_Android_scatter.txt` from the **Sonora Pocket folder**.
@@ -59,7 +42,7 @@ Putting this file back is a repair job, not an everyday step, and the right way 
 4. Click Download, then plug in the player.
 5. Progress bars will begin to appear showing you the status of the transfer.  When a green check appears, unplug the player and press its power button.
 
-## 4. Enable Wi-Fi
+## 3. Enable Wi-Fi
 
 1. Plug the player into the computer again. It'll show up as a drive.
 2. Copy `system.img` from the **Innioasis firmware folder** into the player's `Firmware` folder.
