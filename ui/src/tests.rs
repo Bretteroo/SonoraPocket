@@ -1507,8 +1507,25 @@ fn a_music_service_is_added_with_the_code_shown_and_removed_once_asked() {
     keys(&mut app, &[Input::Select]);
     assert_eq!(titles(&app), ["Sonora + Sonos S2", "Sonora", "Sonos S2"], "linked in both places, it asks where from");
     keys(&mut app, &[Input::WheelClockwise, Input::Select]);
-    let removed = app.take_requests().into_iter().any(|r| matches!(r, Request::DeleteFor { path, body, .. } if path == "/api/services/9" && body.contains(r#""account_id":"3""#) && body.contains(r#""from_sonora":true,"from_system":false"#)));
-    assert!(removed);
+    let removed = app.take_requests().into_iter().find_map(|r| match r {
+        Request::DeleteFor { token, path, body } if path == "/api/services/9" && body.contains(r#""account_id":"3""#) && body.contains(r#""from_sonora":true,"from_system":false"#) => Some(token),
+        _ => None,
+    });
+    app.event(Event::Reply { token: removed.expect("the service is removed"), result: Ok("{}".into()) });
+    // My Services is asked again, and the service is gone from the answer.
+    let without = sample::reply("/api/services").unwrap().replace(r#",
+                     {"id": 9, "name": "Tidewater Music", "auth": "AppLink", "account_id": "3", "nickname": "Pat", "sonora_linked": true, "on_system": true}"#, "");
+    assert_ne!(without, sample::reply("/api/services").unwrap(), "the sample changed");
+    for request in app.take_requests() {
+        if let Request::Get { token, path } = request {
+            assert_eq!(path, "/api/services");
+            app.event(Event::Reply { token, result: Ok(without.clone()) });
+        }
+    }
+    assert_eq!(titles(&app), ["Done"]);
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(titles(&app), ["Harbor Radio"], "back on My Services, the removed service is gone");
 }
 
 #[test]
