@@ -54,12 +54,12 @@ pub trait Device: Send + Sync + 'static {
         None
     }
 
-    /// Wi-Fi, where the player has it.
     /// Bluetooth, on a player that has it.
     fn bluetooth(&self) -> Option<Arc<dyn BluetoothRadio>> {
         None
     }
 
+    /// Wi-Fi, where the player has it.
     fn network(&self) -> Option<Arc<dyn Network>> {
         None
     }
