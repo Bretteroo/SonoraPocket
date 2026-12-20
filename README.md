@@ -29,7 +29,7 @@
 
 <img src="docs/images/y2-logo.webp" alt="An Innioasis Y2 starting Sonora Pocket, its logo on the screen" width="250" align="right">
 
-Sonora Pocket is a native controller for Sonos devices, made for pocket music players. It's a portable version of [Sonora](https://github.com/Bretteroo/Sonora), the web-based controller for Sonos devices.  It runs on the player itself, so it needs no Sonora server running on your network.  Turn the player on, join your Wi-Fi, and your Sonos rooms are there!
+Sonora Pocket is a native controller for handheld music players. It's a portable version of [Sonora](https://github.com/Bretteroo/Sonora), the web-based controller for Sonos devices.  It runs on the player itself, so it needs no Sonora server running on your network.  Turn the player on, join your Wi-Fi, and your Sonos rooms are there!
 
 It runs on these players:
 
@@ -38,13 +38,13 @@ It runs on these players:
 
 Pull requests that add support for any other players are welcome. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains how to build support for additional devices.
 
-Please don't submit support for touchscreen-only devices.  At that point, why wouldn't you just use a phone app?  That's what Sonora and Sonora Pocket are trying to get _away_ from.
+Please don't submit support for touchscreen-only devices.  Because at that point, why wouldn't you just use a phone app?  That's what Sonora and Sonora Pocket are trying to get _away_ from.
 
 <br clear="right">
 
 ## What it does
 
-Sonora Pocket is a port of CR300, the virtual handheld device that ships with Sonora as a theme.
+Sonora Pocket is a port of CR300, the virtual handheld device that ships with Sonora as a theme.  Sonora Pocket is the CR300 made real.
 
 <p align="center">
   <img src="docs/images/cr300-to-y2.webp" alt="Sonora's CR300 and an Innioasis Y2 running Sonora Pocket, with an arrow from one to the other; both show the same song and cover on Now Playing" width="900">
