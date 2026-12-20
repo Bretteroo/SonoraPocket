@@ -97,4 +97,4 @@ If you decide that Sonora Pocket is not for you, you can always restore it back 
 
 You're done!
 
-If you weren't happy with Sonora, and the stock firmware isn't doing it for you, you've got an increasing number of good [alternatative firmware options](https://innioasis.app/firmware.html?model=Y2) to choose from!
+If you weren't happy with Sonora, and the stock firmware isn't doing it for you, there are many good [alternatative firmware options](https://innioasis.app/firmware.html?model=Y2) to choose from!
