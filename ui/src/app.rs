@@ -2274,8 +2274,11 @@ impl App {
         !self.connecting()
     }
 
+    /// Home lists groups, and the backend can know a speaker before it has
+    /// read its household's groups: the search lasts until Home has a
+    /// speaker's row to show.
     pub(crate) fn connecting(&self) -> bool {
-        !self.have_state || !self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID)
+        !self.have_state || !self.state.groups.iter().any(|g| g.coordinator != LOCAL_UUID && self.zone(&g.coordinator).is_some())
     }
 
     /// The screen that finds the speakers is in front: nothing but Home's

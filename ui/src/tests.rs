@@ -2890,3 +2890,19 @@ fn words_only_sonora_pocket_shows_come_in_every_language() {
     app.settings.locale = "de-DE".into();
     assert_eq!(app.t(Key::PowerTitle), "Ausschalten oder neu starten");
 }
+
+#[test]
+fn the_search_lasts_until_home_has_a_speakers_row() {
+    let mut app = App::new(Settings::default(), crate::device::TEST);
+    app.skip_boot();
+    // The speakers are known, their household's groups not yet read.
+    let mut early = sample::state();
+    early.groups.clear();
+    app.event(Event::Snapshot(Box::new(early)));
+    app.tick(0.1);
+    assert!(app.connecting_shown(), "Home would list no speaker yet");
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    app.tick(0.1);
+    assert!(!app.connecting());
+    assert!(list(&app).entries.iter().filter(|e| matches!(&e.action, Action::Room(u) if u != crate::app::LOCAL_UUID)).count() > 0);
+}
