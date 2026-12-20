@@ -609,8 +609,11 @@ impl App {
             t.track_uri.clear();
         }
         if let Some(p) = position {
+            // The clock reads whole seconds; the part of a second is kept
+            // as time since the reading, so a report never sets the
+            // position back (a lyric line would turn back, then on).
             t.rel_time = clock(p);
-            t.position_age = 0.0;
+            t.position_age = p.max(0.0).fract();
             t.position_exact = true;
             t.position_waiting = false;
         }
@@ -1478,6 +1481,21 @@ mod tests {
         app.local_progress(11.0, 0.0, true);
         assert_eq!(app.take_local_out(), vec![LocalOut::Pause]);
         assert!(!app.controlled().unwrap().transport.is_playing);
+    }
+
+    #[test]
+    fn a_report_of_the_position_never_sets_it_back() {
+        let mut app = app();
+        app.set_room(LOCAL_UUID.to_owned());
+        app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/live"}"#);
+        answer(&mut app, r#"{"url":"http://example.invalid/live"}"#);
+        app.local_progress(12.0, 0.0, true);
+        app.tick(0.8);
+        let ticked = app.position;
+        // The player's own reading, as far on as the clock here.
+        app.local_progress(12.8, 0.0, true);
+        assert!(app.position >= ticked - 0.01, "{} went back from {ticked}", app.position);
+        assert!((app.position - 12.8).abs() < 0.01);
     }
 
     #[test]
