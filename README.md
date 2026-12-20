@@ -70,7 +70,7 @@ Once installed via USB, updating Sonora Pocket is all handled on the device itse
 
 ## Developing
 
-To bring Sonora Pocket to a player it doesn't run on yet, see [docs/DEVELOPING.md](docs/DEVELOPING.md). Each supported player's own `DEVELOPING.md` (the Y2's is [devices/y2/DEVELOPING.md](devices/y2/DEVELOPING.md)) covers reaching that player and installing builds on it by hand.
+To bring Sonora Pocket to a player it doesn't run on yet, see [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 ## License
 
