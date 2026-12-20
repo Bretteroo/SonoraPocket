@@ -34,9 +34,6 @@ def main():
     renders = sys.argv[1]
     save(cut(os.path.join(renders, 'hero-logo.png')), 'y2-logo.webp', 640)
     save(cut(os.path.join(renders, 'trio.png')), 'y2-trio.webp', 1500)
-    save(cut(os.path.join(renders, 'hero.png')), 'y2-now-playing.webp', 520)
-    save(cut(os.path.join(renders, 'front-menu.png')), 'y2-menu.webp', 480)
-    save(cut(os.path.join(renders, 'front-output.png')), 'y2-output.webp', 480)
     # Six styles side by side.
     each = [cut(os.path.join(renders, f'style-{name}.png')) for name in STRIP]
     w, h = each[0].size
