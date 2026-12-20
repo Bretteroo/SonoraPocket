@@ -12,7 +12,7 @@ Installing Sonora Pocket will erase your device entirely and will dedicate it to
 
 You don't need an SD card to install or use Sonora Pocket.  Sonora doesn't use external storage, so there's no benefit to having one in the device.  One less thing to buy!
 
-Installation requires a Windows or Linux computer and a USB data cable.
+Installation requires a Windows or Linux computer and a USB data cable.  Proceed at your own risk.
 
 ## 1. Download three things
 
@@ -34,8 +34,6 @@ Unzip all three to separate folders.
 
 Installing erases everything on the player, music included. Copy anything you want to keep to your computer first.
 
-Nothing here writes to the part of the player that holds its Wi-Fi and Bluetooth addresses and its radio calibration, and neither does going back to the factory firmware. Keep it that way: always use "Download Only", never "Format All + Download" or "Firmware Upgrade", and never check rows other than the ones named. If anything goes wrong, you can put the factory firmware back as described in [Revert to Stock Innioasis Firmware](#revert-to-stock-innioasis-firmware).
-
 1. Turn the Y2 **off**.
 2. Open SP Flash Tool. On the Download tab, for the **Scatter-loading File**, select `MT6582_Android_scatter.txt` from the **Sonora Pocket folder**.
 3. Ensure the dropdown menu is set to "Download Only", and that the four rows have their checkboxes checked.
@@ -46,7 +44,7 @@ Nothing here writes to the part of the player that holds its Wi-Fi and Bluetooth
 
 1. Plug the player into the computer again. It'll show up as a drive.
 2. Copy `system.img` from the **Innioasis firmware folder** into the player's `Firmware` folder.
-3. Wait a few seconds. If all goes as planned, the file will disappear and the Firmware folder along with it.  That means the file has been successfully integrated and Wi-Fi is now enabled on your device.
+3. Wait a few seconds. Eventually the file will disappear and the Firmware folder along with it.  That means the file has been successfully integrated and Wi-Fi and Bluetooth are now enabled on your device.
 
 You're done!
 
@@ -58,11 +56,17 @@ The installation process is now complete and you can begin using Sonora Pocket i
 
 ### Updating OTA
 
-Sonora Pocket will check GitHub weekly for new releases, or you can manually ask it to check from `Settings>Online Updates>Check for Updates`.  With your consent, it will then install updates over the air with no additional connection to a computer required. Your settings, Wi-Fi networks, and music stay where they are.
+Sonora Pocket will check GitHub weekly for new releases, or you can manually ask it to check from `Settings>Online Updates>Check for Updates`.
+
+With your consent, it will then install updates over the air with no additional connection to a computer required. Your settings, Wi-Fi networks, and music will stay where they are.
+
+Sonora Pocket updates itself, but it can't update the Y2Linux OS underneath it.  For most releases this is fine.  Future release notes will indicate if a computer update is required.
+
+After the update you'll be on the latest version of Sonora Pocket running on the version of Y2Linux that was installed the last time you flashed it from a computer.
 
 ### Updating from a computer
 
-Sonora Pocket updates itself, but never the Y2Linux underneath it. When a release comes with a newer Y2Linux, you can move your player to it from a computer without losing anything: your settings, Wi-Fi networks, and music stay where they are.
+Sonora Pocket updates itself over the air, but not the Y2Linux OS underneath it.  Doing so would wipe out some Sonora Pocket settings that only a flash from a computer could restore.  To update both Sonora Pocket and its OS, you'll (currently) need to do so from a computer. Your settings, Wi-Fi networks, and music will stay where they are.
 
 1. Download the latest `sonora-pocket-y2-VERSION.zip` from the [releases page](https://github.com/Bretteroo/SonoraPocket/releases) and unzip it. That's your **Sonora Pocket folder**.
 2. Turn the Y2 **off**.
@@ -71,7 +75,7 @@ Sonora Pocket updates itself, but never the Y2Linux underneath it. When a releas
 5. Click Download, then plug in the player.
 6. When a green check appears, unplug the player and press its power button.
 
-Sonora Pocket starts as before, at the version it already had, and keeps updating itself over the air.
+You'll then be on the latest version of Sonora Pocket running atop the latest bundled version of Y2Linux.
 
 ## Revert to Stock Innioasis Firmware
 
