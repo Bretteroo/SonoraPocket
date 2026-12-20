@@ -57,9 +57,9 @@ Sonora Pocket is a port of CR300, the virtual handheld device that ships with So
     <td><img src="docs/images/cr300-to-y2-y2.webp" alt="An Innioasis Y2 running Sonora Pocket, showing the same song on Now Playing" width="205"></td>
   </tr>
   <tr>
-    <td align="center">CR300 in Sonora</td>
+    <td align="center">CR300 in Sonora, running on a browser on your PC or phone</td>
     <td></td>
-    <td align="center">Sonora Pocket</td>
+    <td align="center">Sonora Pocket, running in your hand</td>
   </tr>
 </table>
 
