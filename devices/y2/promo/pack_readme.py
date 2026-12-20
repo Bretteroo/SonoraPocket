@@ -33,7 +33,6 @@ def save(im, name, width):
 def main():
     renders = sys.argv[1]
     save(cut(os.path.join(renders, 'hero-logo.png')), 'y2-logo.webp', 640)
-    save(cut(os.path.join(renders, 'trio.png')), 'y2-trio.webp', 1500)
     # Six styles side by side.
     each = [cut(os.path.join(renders, f'style-{name}.png')) for name in STRIP]
     w, h = each[0].size
