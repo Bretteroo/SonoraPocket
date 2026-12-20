@@ -60,7 +60,7 @@ Sonora Pocket will check GitHub weekly for new releases, or you can manually ask
 
 With your consent, it will then install updates over the air with no additional connection to a computer required. Your settings, Wi-Fi networks, and music will stay where they are.
 
-Sonora Pocket updates itself, but it can't update the Y2Linux OS underneath it.  For most releases this is fine.  Future release notes will indicate if a computer update is required.
+Sonora Pocket updates itself, but it can't update the Y2Linux OS underneath it.  For most releases this is fine.  Future release notes will indicate if an update from a computer is required.
 
 After the update you'll be on the latest version of Sonora Pocket running on the version of Y2Linux that was installed the last time you flashed it from a computer.
 
@@ -97,4 +97,4 @@ If you decide that Sonora Pocket is not for you, you can always restore it back 
 
 You're done!
 
-If stock isn't doing it for you, you've got [half a dozen other good options](https://innioasis.app/firmware.html?model=Y2) to choose from!
+If you weren't happy with Sonora, and the stock firmware isn't doing it for you, you've got an increasing number of good [alternatative firmware options](https://innioasis.app/firmware.html?model=Y2) to choose from!
