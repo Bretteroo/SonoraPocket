@@ -282,7 +282,7 @@ impl Transport {
     /// The last song of the room's own queue plays, in an order that ends
     /// there, and the speaker says there is no next one.
     fn at_queue_end(&self) -> bool {
-        !self.can_next && self.on_queue() && self.queue_length > 0 && self.track_number >= self.queue_length && matches!(self.play_mode.as_str(), "NORMAL" | "REPEAT_ONE")
+        !self.can_next && self.on_queue() && self.queue_length > 0 && self.track_number >= self.queue_length && matches!(self.play_mode.as_str(), "" | "NORMAL" | "REPEAT_ONE")
     }
 
     pub fn can_go_previous(&self) -> bool {
