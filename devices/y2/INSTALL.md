@@ -89,7 +89,9 @@ If you decide that Sonora Pocket is not for you, you can always restore it back 
    - ANDROID (`system.img`)
    - USRDATA (`userdata.img`)
 
-   Never check PRELOADER, UBOOT, MBR, EBR1, EBR2, NVRAM, PROTECT_F, PROTECT_S, or SECCFG. They hold the player's boot code, the map of its storage, and its own radio calibration; writing them can leave the player unable to start or to be flashed again.
+> [!NOTE]
+>    Never check PRELOADER, UBOOT, MBR, EBR1, EBR2, NVRAM, PROTECT_F, PROTECT_S, or SECCFG. They hold the player's boot code, the map of its storage, and its own radio calibration; writing them can leave the player unable to start or to be flashed again.
+
 4. Click Download, then plug in the player.
 5. Progress bars will begin to appear showing you the status of the transfer.  When a green check appears, unplug the player and press its power button.
 
