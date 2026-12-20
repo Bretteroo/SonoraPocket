@@ -1,0 +1,25 @@
+# Assigns every new issue and pull request to the maintainer.
+# pull_request_target runs with this repository's token, so it also works
+# for pull requests from forks; it never checks out their code.
+name: Assign
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  assign:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assign to the maintainer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: gh api --method POST "repos/$GH_REPO/issues/$NUMBER/assignees" -f 'assignees[]=Bretteroo' --silent
