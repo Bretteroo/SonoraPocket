@@ -272,8 +272,17 @@ impl Transport {
     }
 
     /// Where the position cannot be moved, the speaker's word on Next decides.
+    /// On the room's own queue, its last song with the queue not repeating
+    /// has no next one: the speaker refuses Next there (UPnP 711), so it
+    /// is not sent.
     pub fn can_go_next(&self) -> bool {
-        self.can_skip_now() && (self.can_seek || self.can_next)
+        self.can_skip_now() && (self.can_seek || self.can_next) && !self.at_queue_end()
+    }
+
+    /// The last song of the room's own queue plays, in an order that ends
+    /// there, and the speaker says there is no next one.
+    fn at_queue_end(&self) -> bool {
+        !self.can_next && self.on_queue() && self.queue_length > 0 && self.track_number >= self.queue_length && matches!(self.play_mode.as_str(), "NORMAL" | "REPEAT_ONE")
     }
 
     pub fn can_go_previous(&self) -> bool {
@@ -628,6 +637,25 @@ pub fn json_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_stops_at_the_end_of_a_queue_that_does_not_repeat() {
+        // One song in the queue, Play Now's way, on repeat one: the speaker
+        // says there is no next song and refuses one (UPnP 711).
+        let mut t = Transport { state: "PLAYING".into(), source: "queue".into(), media_uri: "x-rincon-queue:RINCON_SAMPLE01#0".into(), track_uri: "x-sonos-http:a.flac".into(), track_number: 1, queue_length: 1, play_mode: "REPEAT_ONE".into(), can_seek: true, can_next: false, can_previous: false, ..Default::default() };
+        assert!(!t.can_go_next(), "the last song of a queue that ends");
+        assert!(t.can_go_previous(), "Previous still goes to the song's start");
+        t.play_mode = "NORMAL".into();
+        assert!(!t.can_go_next());
+        t.play_mode = "REPEAT_ALL".into();
+        assert!(t.can_go_next(), "a repeating queue goes round");
+        t.play_mode = "NORMAL".into();
+        t.queue_length = 4;
+        assert!(t.can_go_next(), "songs after it");
+        t.queue_length = 1;
+        t.can_next = true;
+        assert!(t.can_go_next(), "the speaker's yes is taken");
+    }
 
     #[test]
     fn a_uri_is_never_words() {
