@@ -48,17 +48,16 @@ Sonora Pocket is not affiliated with Sonos, Inc.
 
 ## What it does
 
-Sonora Pocket is a port of CR300, the virtual handheld device that ships with Sonora as a theme.  It does just about everything that Sonora does.
+Sonora Pocket does just about everything that Sonora does.
 
-Sonora Pocket takes Sonora's CR300 interface and puts it on a real hardware device. 
-
+It's a hardware port of CR300, the virtual handheld device that ships with Sonora as a theme:
 <p align="center">
   <img src="docs/images/cr300-to-y2.webp" alt="Sonora's CR300 and an Innioasis Y2 running Sonora Pocket, with an arrow from one to the other; both show the same song and cover on Now Playing" width="900">
 </p>
 
 ## Styles
 
-While Sonora has just over a dozen themes, Sonora Pocket has all of CR300's 48 'styles', drawn again for the smaller screen.
+Sonora Pocket has all of CR300's 48 visual 'styles', reworked for the smaller screen.
 
 <p align="center">
   <img src="docs/images/y2-styles.webp" alt="Six players, in purple, yellow, red, blue, pink, and light yellow, showing the same rooms in six styles: City Lights, Dune, Long Play, Northern Lights, Paper White, and Poolside" width="900">
@@ -96,10 +95,10 @@ It's hard to find many devices that tick both of those boxes.
 
 - A big thanks goes to the [Y2linux project](https://github.com/SchulzCode/Y2Linux).  The work that its developer has done to not only dissect the Innioasis Y2, but also to provide an open platform for others to use has been incredibly helpful.  Sonora Pocket could not exist in its current form without it.
 
-- The [rockslop](https://rockslop.jayd.ml/) project brings vibecoded ports of Rockbox to cheap hardware.  This is what gave me the idea to bring Sonora to handheld devices.
+- The [rockslop](https://rockslop.jayd.ml/) project brings vibecoded ports of Rockbox to cheap hardware.  I've never even used Rockbox before, but rockslop just seemed like such a cool idea that it gave _me_ the idea to bring Sonora to handheld devices.
 
 ## License
 
-This project is licensed under AGPL-3.0-only: the GNU Affero General Public License, version 3, and no later version. The full text is in `LICENSE`.
+This project is licensed under AGPL-3.0-only: the GNU Affero General Public License, version 3, and no later version. The full text is in [LICENSE](LICENSE).
 
 Sonora Pocket is not affiliated with, endorsed by, or supported by Sonos Inc., Innioasis, or the Y2Linux project.  "Sonos" is a trademark of Sonos, Inc.
