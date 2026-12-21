@@ -587,9 +587,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             }
             match input {
                 Input::Power if screen.lit => screen.off(&mut display, panel.as_ref(), platform_ref()),
-                // In the dark only the power key lights the screen; every
-                // other key is ignored.
-                Input::Power => screen.on(&mut app, platform_ref()),
+                // In the dark the power key and OK light the screen; every
+                // other key is ignored. OK only lights it: the press does
+                // nothing else, and held it opens no menu.
+                Input::Power | Input::Select | Input::Menu if !screen.lit => screen.on(&mut app, platform_ref()),
                 // Held, from dark or dimmed too: the screen comes on with
                 // the question.
                 Input::PowerHeld => {
