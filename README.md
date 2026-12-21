@@ -45,7 +45,7 @@ A human designed Sonora Pocket and Claude Code built it.
 
 Sonora Pocket is not affiliated with Sonos, Inc.
 
-\*As an Amazon Associate I earn from qualifying purchases. The second link goes to the same place - I just get nothin'.
+<sub>\*As an Amazon Associate I earn from qualifying purchases. The second link goes to the same place - I just get nothin'.</sub>
 
 <br clear="right">
 
