@@ -38,8 +38,10 @@ Sonora Pocket runs on the player itself, so it needs no Sonora server running on
 
 It runs on these players:
 
-- Innioasis Y2
+- Innioasis Y2 ([find one on Amazon](https://www.amazon.com/s?k=Innioasis+Y2&tag=sonora301-20)\*, or [without the affiliate link](https://www.amazon.com/s?k=Innioasis+Y2))
 - Absolutely nothing else.  Yet!
+
+\*Affiliate disclosure: the first Amazon link above is an affiliate link. As an Amazon Associate I earn from qualifying purchases. The second link goes to the same search without it.
 
 A human designed Sonora Pocket and Claude Code built it.
 
