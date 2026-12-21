@@ -60,6 +60,7 @@ pub mod foreground;
 pub mod local;
 pub mod gfx;
 pub mod haptics;
+pub mod hls;
 pub mod jack;
 pub mod keys;
 pub mod linux;
@@ -1050,6 +1051,8 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     // Leave the panel dark and the socket gone. The backend keeps running
     // for the next app, unless the player goes to another app or off.
     if !scripted {
+        // Where the player's own room is, so a start soon after takes it up.
+        app.local_leaving();
         let _ = host::save_settings(&settings_file, app.settings());
     }
     if let Some(platform) = &platform {

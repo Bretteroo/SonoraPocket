@@ -1927,6 +1927,7 @@ impl App {
             self.state.zones.push(own);
         }
         self.place_local();
+        self.local_resume();
         self.have_state = true;
         self.settle_room();
         self.sync_position();

@@ -219,6 +219,11 @@ impl Stream {
         self.take(n).len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_frames_for_test(&self, n: usize) -> Vec<[i16; 2]> {
+        self.take(n)
+    }
+
     /// Up to `n` frames, fewer if fewer have come.
     fn take(&self, n: usize) -> Vec<[i16; 2]> {
         let mut frames = self.frames.lock().unwrap();

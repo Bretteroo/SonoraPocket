@@ -1,0 +1,624 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! HLS, as some services publish their stations and tracks: a playlist of
+//! short pieces of audio. The pieces are fetched in turn and joined into one
+//! stream that the decoder reads as it would a file: the audio taken out of
+//! MPEG-TS pieces (AAC in ADTS frames, or MPEG audio), packed audio as it
+//! is, and fragmented MP4 after its opening piece. A live playlist is read
+//! again as it grows, and played from a few pieces short of its end, as
+//! hls.js plays one. A playlist whose pieces are encrypted is not played.
+
+use std::collections::VecDeque;
+use std::io::Read;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::local::Alive;
+
+/// How many pieces short of a live playlist's end playback begins
+/// (hls.js's liveSyncDurationCount).
+const LIVE_BEHIND: usize = 3;
+/// The most a playlist, or a piece, is read for, in bytes.
+const PLAYLIST_MOST: u64 = 1 << 20;
+const PIECE_MOST: u64 = 32 << 20;
+/// Times a piece is asked for before it is passed over.
+const PIECE_TRIES: usize = 2;
+
+/// Whether an answer is an HLS playlist, by its type or its name.
+pub(crate) fn is_playlist(mime: &str, path: &str) -> bool {
+    mime.contains("mpegurl") || path.to_ascii_lowercase().ends_with(".m3u8")
+}
+
+/// What the joined stream is, for the decoder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Adts,
+    Mpeg,
+    Mp4,
+}
+
+impl Kind {
+    fn extension(self) -> &'static str {
+        match self {
+            Kind::Adts => "aac",
+            Kind::Mpeg => "mp3",
+            Kind::Mp4 => "mp4",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Piece {
+    url: String,
+    seq: u64,
+    seconds: f32,
+}
+
+/// A media playlist, as far as playing it goes.
+#[derive(Debug, Default, PartialEq)]
+struct Media {
+    pieces: Vec<Piece>,
+    target: f32,
+    ended: bool,
+    /// The opening piece of fragmented MP4 (EXT-X-MAP).
+    init: Option<String>,
+    encrypted: bool,
+}
+
+/// `link` as an address, read against the playlist at `base`.
+fn join(base: &str, link: &str) -> String {
+    if link.starts_with("http://") || link.starts_with("https://") {
+        return link.to_owned();
+    }
+    let scheme = base.split_once("://").map_or("https", |(s, _)| s);
+    if let Some(rest) = link.strip_prefix("//") {
+        return format!("{scheme}://{rest}");
+    }
+    let after = base.split_once("://").map_or(base, |(_, r)| r);
+    let host = after.split(['/', '?', '#']).next().unwrap_or("");
+    if link.starts_with('/') {
+        return format!("{scheme}://{host}{link}");
+    }
+    let path = base.split(['?', '#']).next().unwrap_or(base);
+    let dir = path.rsplit_once('/').map_or(path, |(d, _)| d);
+    // A base with no path of its own ("https://host") is its host's root.
+    if dir.ends_with(':') || dir.ends_with("://") || !dir.contains("://") || dir.len() < format!("{scheme}://{host}").len() {
+        return format!("{scheme}://{host}/{link}");
+    }
+    format!("{dir}/{link}")
+}
+
+/// The value of `name` in an attribute list (`A=1,B="x,y"`).
+fn attribute(list: &str, name: &str) -> Option<String> {
+    let mut rest = list;
+    while !rest.is_empty() {
+        let (key, after) = rest.split_once('=')?;
+        let (value, next) = if let Some(quoted) = after.strip_prefix('"') {
+            let (v, n) = quoted.split_once('"').unwrap_or((quoted, ""));
+            (v, n.strip_prefix(',').unwrap_or(n))
+        } else {
+            after.split_once(',').unwrap_or((after, ""))
+        };
+        if key.trim() == name {
+            return Some(value.to_owned());
+        }
+        rest = next;
+    }
+    None
+}
+
+fn parse_media(text: &str, base: &str) -> Media {
+    let mut media = Media::default();
+    let mut seq = 0u64;
+    let mut seconds = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(v) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
+            media.target = v.trim().parse().unwrap_or(0.0);
+        } else if let Some(v) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            seq = v.trim().parse().unwrap_or(0);
+        } else if line.starts_with("#EXT-X-ENDLIST") {
+            media.ended = true;
+        } else if let Some(v) = line.strip_prefix("#EXTINF:") {
+            seconds = Some(v.split(',').next().unwrap_or("").trim().parse().unwrap_or(0.0));
+        } else if let Some(v) = line.strip_prefix("#EXT-X-MAP:") {
+            media.init = attribute(v, "URI").map(|u| join(base, &u));
+        } else if let Some(v) = line.strip_prefix("#EXT-X-KEY:") {
+            media.encrypted |= attribute(v, "METHOD").is_some_and(|m| m != "NONE");
+        } else if !line.is_empty() && !line.starts_with('#') {
+            media.pieces.push(Piece { url: join(base, line), seq, seconds: seconds.take().unwrap_or(media.target) });
+            seq += 1;
+        }
+    }
+    media
+}
+
+/// The stream a master playlist offers that can be played here: the first
+/// whose codecs are AAC or MPEG audio (or unsaid), by its own address or
+/// its audio rendition's.
+fn variant(text: &str, base: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let renditions: Vec<(String, String)> = lines
+        .iter()
+        .filter_map(|l| l.strip_prefix("#EXT-X-MEDIA:"))
+        .filter(|a| attribute(a, "TYPE").as_deref() == Some("AUDIO"))
+        .filter_map(|a| Some((attribute(a, "GROUP-ID")?, attribute(a, "URI")?)))
+        .collect();
+    let mut offered = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") else { continue };
+        let Some(uri) = lines[i + 1..].iter().find(|l| !l.is_empty() && !l.starts_with('#')) else { continue };
+        offered.push((attrs, *uri));
+    }
+    let playable = |attrs: &str| attribute(attrs, "CODECS").is_none_or(|c| c.contains("mp4a") || c.contains("mp3"));
+    let (attrs, uri) = offered.iter().find(|(a, _)| playable(a)).or(offered.first())?;
+    let audio = attribute(attrs, "AUDIO").and_then(|group| renditions.iter().find(|(g, _)| *g == group).map(|(_, u)| u.clone()));
+    Some(join(base, audio.as_deref().unwrap_or(uri)))
+}
+
+/// A piece with its ID3 tags taken off the front, as packed audio carries
+/// its timestamps.
+fn without_id3(mut bytes: &[u8]) -> &[u8] {
+    while bytes.len() >= 10 && &bytes[..3] == b"ID3" {
+        let size = bytes[6..10].iter().fold(0usize, |n, b| n << 7 | usize::from(b & 0x7f));
+        let whole = 10 + size + if bytes[5] & 0x10 != 0 { 10 } else { 0 };
+        bytes = bytes.get(whole..).unwrap_or(&[]);
+    }
+    bytes
+}
+
+/// How the pieces carry their audio.
+enum Pieces {
+    Ts(Ts),
+    Packed,
+    Mp4,
+}
+
+/// What the first piece is, by its first bytes.
+fn sniff(bytes: &[u8], mapped: bool) -> Option<(Pieces, Option<Kind>)> {
+    if bytes.first() == Some(&0x47) && bytes.get(188).is_none_or(|b| *b == 0x47) {
+        return Some((Pieces::Ts(Ts::default()), None));
+    }
+    let box_type = bytes.get(4..8).unwrap_or(&[]);
+    if mapped || matches!(box_type, b"ftyp" | b"styp" | b"moof" | b"sidx" | b"moov") {
+        return Some((Pieces::Mp4, Some(Kind::Mp4)));
+    }
+    let audio = without_id3(bytes);
+    match audio {
+        [0xff, b, ..] if b & 0xf6 == 0xf0 => Some((Pieces::Packed, Some(Kind::Adts))),
+        [0xff, b, ..] if b & 0xe0 == 0xe0 => Some((Pieces::Packed, Some(Kind::Mpeg))),
+        _ => None,
+    }
+}
+
+/// The audio out of an MPEG transport stream: the first program's first
+/// AAC (ADTS) or MPEG audio stream, its PES headers taken off.
+#[derive(Default)]
+struct Ts {
+    pmt: Option<u16>,
+    audio: Option<u16>,
+    kind: Option<Kind>,
+    /// A packet cut by the end of a piece.
+    carry: Vec<u8>,
+}
+
+impl Ts {
+    fn feed(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        self.carry.extend_from_slice(data);
+        let carry = std::mem::take(&mut self.carry);
+        let mut i = 0;
+        while carry.len() - i >= 188 {
+            if carry[i] != 0x47 {
+                i += 1;
+                continue;
+            }
+            self.packet(&carry[i..i + 188], out);
+            i += 188;
+        }
+        self.carry = carry[i..].to_vec();
+    }
+
+    fn packet(&mut self, p: &[u8], out: &mut Vec<u8>) {
+        let start = p[1] & 0x40 != 0;
+        let pid = u16::from(p[1] & 0x1f) << 8 | u16::from(p[2]);
+        let control = (p[3] >> 4) & 3;
+        let mut at = 4;
+        if control & 2 != 0 {
+            at += 1 + usize::from(p[4]);
+        }
+        if control & 1 == 0 || at >= p.len() {
+            return;
+        }
+        let payload = &p[at..];
+        if pid == 0 {
+            if start {
+                self.pat(payload);
+            }
+        } else if Some(pid) == self.pmt {
+            if start {
+                self.pmt(payload);
+            }
+        } else if Some(pid) == self.audio {
+            if start {
+                if payload.len() < 9 || payload[..3] != [0, 0, 1] {
+                    return;
+                }
+                if let Some(audio) = payload.get(9 + usize::from(payload[8])..) {
+                    out.extend_from_slice(audio);
+                }
+            } else {
+                out.extend_from_slice(payload);
+            }
+        }
+    }
+
+    /// A table's body after its pointer and its first three bytes, less
+    /// its CRC.
+    fn section(payload: &[u8]) -> Option<&[u8]> {
+        let pointer = usize::from(*payload.first()?);
+        let table = payload.get(1 + pointer..)?;
+        let length = usize::from(table.get(1)? & 0x0f) << 8 | usize::from(*table.get(2)?);
+        table.get(3..(3 + length).min(table.len()).saturating_sub(4).max(3))
+    }
+
+    fn pat(&mut self, payload: &[u8]) {
+        let Some(body) = Ts::section(payload) else { return };
+        for entry in body.get(5..).unwrap_or(&[]).chunks_exact(4) {
+            let program = u16::from(entry[0]) << 8 | u16::from(entry[1]);
+            if program != 0 {
+                self.pmt = Some(u16::from(entry[2] & 0x1f) << 8 | u16::from(entry[3]));
+                return;
+            }
+        }
+    }
+
+    fn pmt(&mut self, payload: &[u8]) {
+        if self.audio.is_some() {
+            return;
+        }
+        let Some(body) = Ts::section(payload) else { return };
+        let Some(info) = body.get(7..9) else { return };
+        let mut i = 9 + (usize::from(info[0] & 0x0f) << 8 | usize::from(info[1]));
+        while let Some(s) = body.get(i..i + 5) {
+            let pid = u16::from(s[1] & 0x1f) << 8 | u16::from(s[2]);
+            let kind = match s[0] {
+                0x0f => Some(Kind::Adts),
+                0x03 | 0x04 => Some(Kind::Mpeg),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                self.audio = Some(pid);
+                self.kind = Some(kind);
+                return;
+            }
+            i += 5 + (usize::from(s[3] & 0x0f) << 8 | usize::from(s[4]));
+        }
+    }
+}
+
+/// A fragment of MP4 with the boxes the reader has no use for between
+/// fragments taken out.
+fn fragment(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let size32 = u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize;
+        let size = match size32 {
+            0 => bytes.len() - i,
+            1 => bytes.get(i + 8..i + 16).map_or(0, |b| u64::from_be_bytes(b.try_into().unwrap_or_default()) as usize),
+            n => n,
+        };
+        if size < 8 || i + size > bytes.len() {
+            out.extend_from_slice(&bytes[i..]);
+            break;
+        }
+        if !matches!(&bytes[i + 4..i + 8], b"styp" | b"sidx" | b"prft" | b"emsg" | b"ftyp") {
+            out.extend_from_slice(&bytes[i..i + size]);
+        }
+        i += size;
+    }
+    out
+}
+
+/// The opening piece of fragmented MP4, with a file type box where it has
+/// none: the reader wants one first.
+fn with_file_type(init: Vec<u8>) -> Vec<u8> {
+    if init.get(4..8) == Some(b"ftyp") {
+        return init;
+    }
+    let mut out = vec![0, 0, 0, 16, b'f', b't', b'y', b'p', b'i', b's', b'o', b'6', 0, 0, 0, 0];
+    out.extend(init);
+    out
+}
+
+/// The pieces of a playlist joined, read as one stream.
+pub(crate) struct Hls {
+    agent: ureq::Agent,
+    playlist: String,
+    queue: VecDeque<Piece>,
+    /// The number of the next piece wanted from a live playlist.
+    next: u64,
+    live: bool,
+    target: f32,
+    read_at: Instant,
+    pieces: Pieces,
+    buf: Vec<u8>,
+    at: usize,
+    alive: Alive,
+}
+
+impl Hls {
+    /// The playlist `response` answered for `url`, joined from the piece
+    /// `from` seconds falls in. With the stream: its kind as a file name's
+    /// extension, its length (0 for a live one), and where in it the
+    /// joined stream begins.
+    pub(crate) fn open(agent: ureq::Agent, url: &str, response: ureq::Response, from: f32, alive: Alive) -> Result<(Hls, &'static str, f32, f32), String> {
+        let mut text = read_text(response)?;
+        let mut base = url.to_owned();
+        if text.contains("#EXT-X-STREAM-INF") {
+            let chosen = variant(&text, &base).ok_or("no stream in the playlist that plays here")?;
+            let response = agent.get(&chosen).call().map_err(|e| e.to_string())?;
+            base = response.get_url().to_owned();
+            text = read_text(response)?;
+        }
+        let media = parse_media(&text, &base);
+        if media.encrypted {
+            return Err("its pieces are encrypted".into());
+        }
+        if media.pieces.is_empty() {
+            return Err("an empty playlist".into());
+        }
+        let live = !media.ended;
+        let length = if live { 0.0 } else { media.pieces.iter().map(|p| p.seconds).sum() };
+        let (mut first, mut at) = (0, 0.0);
+        if live {
+            first = media.pieces.len().saturating_sub(LIVE_BEHIND);
+        } else {
+            while first + 1 < media.pieces.len() && at + media.pieces[first].seconds <= from {
+                at += media.pieces[first].seconds;
+                first += 1;
+            }
+        }
+        let mut queue: VecDeque<Piece> = media.pieces[first..].iter().cloned().collect();
+        let next = queue.back().map_or(0, |p| p.seq + 1);
+        let opening = queue.pop_front().ok_or("an empty playlist")?;
+        let mut hls = Hls { agent, playlist: base, queue, next, live, target: media.target.max(1.0), read_at: Instant::now(), pieces: Pieces::Packed, buf: Vec::new(), at: 0, alive };
+        // The first piece says what the audio is.
+        let bytes = hls.fetch(&opening.url)?;
+        let (pieces, kind) = sniff(&bytes, media.init.is_some()).ok_or("pieces of no audio it can read")?;
+        hls.pieces = pieces;
+        if let (Some(init), Kind::Mp4) = (&media.init, kind.unwrap_or(Kind::Adts)) {
+            let init = hls.fetch(init)?;
+            hls.buf.extend(with_file_type(init));
+        }
+        hls.put(&bytes);
+        let kind = match &hls.pieces {
+            Pieces::Ts(ts) => ts.kind.ok_or("no audio in its pieces")?,
+            _ => kind.unwrap_or(Kind::Adts),
+        };
+        eprintln!("player: HLS, {} pieces of {}{}", hls.queue.len() + 1, kind.extension(), if live { ", live" } else { "" });
+        Ok((hls, kind.extension(), length, at))
+    }
+
+    fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+        let mut last = String::new();
+        for _ in 0..PIECE_TRIES {
+            match self.agent.get(url).call() {
+                Ok(response) => {
+                    let mut bytes = Vec::new();
+                    match response.into_reader().take(PIECE_MOST).read_to_end(&mut bytes) {
+                        Ok(_) => return Ok(bytes),
+                        Err(e) => last = e.to_string(),
+                    }
+                }
+                Err(e) => last = e.to_string(),
+            }
+        }
+        Err(last)
+    }
+
+    /// A piece's audio, onto what is to be read.
+    fn put(&mut self, bytes: &[u8]) {
+        match &mut self.pieces {
+            Pieces::Ts(ts) => ts.feed(bytes, &mut self.buf),
+            Pieces::Packed => self.buf.extend_from_slice(without_id3(bytes)),
+            Pieces::Mp4 => self.buf.extend(fragment(bytes)),
+        }
+    }
+
+    /// A live playlist read again, once it may have grown: the pieces new
+    /// since it was last read are queued.
+    fn refresh(&mut self) {
+        let wait = Duration::from_secs_f32((self.target / 2.0).max(1.0));
+        while self.read_at.elapsed() < wait {
+            if !self.alive.get() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        self.read_at = Instant::now();
+        let text = match self.agent.get(&self.playlist).call().map_err(|e| e.to_string()).and_then(read_text) {
+            Ok(text) => text,
+            Err(e) => return eprintln!("player: HLS playlist: {e}"),
+        };
+        let media = parse_media(&text, &self.playlist);
+        // A playlist that started its count again is joined at its end.
+        if media.pieces.last().is_some_and(|p| p.seq + 1 < self.next.saturating_sub(64)) {
+            self.next = media.pieces.len().saturating_sub(LIVE_BEHIND) as u64 + media.pieces[0].seq;
+        }
+        let after = self.next;
+        for piece in media.pieces.into_iter().filter(|p| p.seq >= after) {
+            self.next = piece.seq + 1;
+            self.queue.push_back(piece);
+        }
+        self.live = !media.ended;
+    }
+}
+
+fn read_text(response: ureq::Response) -> Result<String, String> {
+    let mut text = String::new();
+    response.into_reader().take(PLAYLIST_MOST).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    Ok(text)
+}
+
+impl Read for Hls {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if self.at < self.buf.len() {
+                let n = out.len().min(self.buf.len() - self.at);
+                out[..n].copy_from_slice(&self.buf[self.at..self.at + n]);
+                self.at += n;
+                if self.at == self.buf.len() {
+                    self.buf.clear();
+                    self.at = 0;
+                }
+                return Ok(n);
+            }
+            if !self.alive.get() {
+                return Ok(0);
+            }
+            if let Some(piece) = self.queue.pop_front() {
+                match self.fetch(&piece.url) {
+                    Ok(bytes) => self.put(&bytes),
+                    // A live stream goes on past a piece it could not have.
+                    Err(e) if self.live => eprintln!("player: HLS piece passed over: {e}"),
+                    Err(e) => return Err(std::io::Error::other(e)),
+                }
+                continue;
+            }
+            if !self.live {
+                return Ok(0);
+            }
+            self.refresh();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_in_a_playlist_are_read_against_it() {
+        let base = "https://example.invalid/live/station/index.m3u8?token=1";
+        assert_eq!(join(base, "seg1.ts"), "https://example.invalid/live/station/seg1.ts");
+        assert_eq!(join(base, "/other/seg1.ts"), "https://example.invalid/other/seg1.ts");
+        assert_eq!(join(base, "//cdn.example.invalid/a.ts"), "https://cdn.example.invalid/a.ts");
+        assert_eq!(join(base, "http://example.invalid/x.aac"), "http://example.invalid/x.aac");
+        assert_eq!(join("https://example.invalid", "a.ts"), "https://example.invalid/a.ts");
+    }
+
+    #[test]
+    fn a_media_playlist_names_its_pieces_their_lengths_and_whether_it_ends() {
+        let text = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:120\n#EXTINF:9.98,\nseg120.aac\n#EXTINF:10.0,title=\"x, y\"\nseg121.aac\n";
+        let media = parse_media(text, "https://example.invalid/a/list.m3u8");
+        assert_eq!(media.pieces.len(), 2);
+        assert_eq!(media.pieces[1], Piece { url: "https://example.invalid/a/seg121.aac".into(), seq: 121, seconds: 10.0 });
+        assert!(!media.ended && !media.encrypted && media.init.is_none());
+        let text = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:6,\na.m4s\n#EXT-X-ENDLIST\n";
+        let media = parse_media(text, "https://example.invalid/t/list.m3u8");
+        assert!(media.ended && !media.encrypted);
+        assert_eq!(media.init.as_deref(), Some("https://example.invalid/t/init.mp4"));
+        let media = parse_media("#EXT-X-KEY:METHOD=AES-128,URI=\"https://example.invalid/k\"\n#EXTINF:6,\na.ts\n", "https://example.invalid/");
+        assert!(media.encrypted);
+    }
+
+    #[test]
+    fn a_master_playlist_offers_the_first_stream_that_plays_here() {
+        let text = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=320000,CODECS=\"ec-3\"\nsurround.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.5\"\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nhigh.m3u8\n";
+        assert_eq!(variant(text, "https://example.invalid/m/master.m3u8").as_deref(), Some("https://example.invalid/m/low.m3u8"));
+        let text = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"en\",URI=\"audio/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS=\"avc1.4d401f,mp4a.40.2\",AUDIO=\"aud\"\nvideo.m3u8\n";
+        assert_eq!(variant(text, "https://example.invalid/v/master.m3u8").as_deref(), Some("https://example.invalid/v/audio/en.m3u8"));
+    }
+
+    #[test]
+    fn attributes_are_read_with_their_quotes() {
+        let list = "METHOD=AES-128,URI=\"https://example.invalid/k?a=1,b=2\",IV=0x01";
+        assert_eq!(attribute(list, "URI").as_deref(), Some("https://example.invalid/k?a=1,b=2"));
+        assert_eq!(attribute(list, "IV").as_deref(), Some("0x01"));
+        assert_eq!(attribute(list, "KEYFORMAT"), None);
+    }
+
+    /// One transport stream packet: `pid`, whether a unit starts in it,
+    /// and its payload, padded out with an adaptation field.
+    fn packet(pid: u16, start: bool, payload: &[u8]) -> Vec<u8> {
+        let mut p = vec![0x47, (if start { 0x40 } else { 0 }) | (pid >> 8) as u8, pid as u8];
+        let room = 184 - payload.len();
+        if room == 0 {
+            p.push(0x10);
+        } else {
+            p.push(0x30);
+            p.push((room - 1) as u8);
+            if room > 1 {
+                p.push(0);
+                p.extend(std::iter::repeat_n(0xff, room - 2));
+            }
+        }
+        p.extend_from_slice(payload);
+        assert_eq!(p.len(), 188);
+        p
+    }
+
+    fn table(id: u8, body: &[u8]) -> Vec<u8> {
+        let length = body.len() + 4;
+        let mut t = vec![0, id, 0xb0 | (length >> 8) as u8, length as u8];
+        t.extend_from_slice(body);
+        t.extend([0, 0, 0, 0]);
+        t
+    }
+
+    #[test]
+    fn the_audio_is_taken_out_of_a_transport_stream() {
+        // Program 1's map at PID 0x1000; its AAC at 0x101, beside an ID3
+        // stream at 0x102 that is passed over.
+        let pat = table(0x00, &[0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0x00]);
+        let pmt = table(0x02, &[0, 1, 0xc1, 0, 0, 0xe1, 0x01, 0xf0, 0, 0x15, 0xe1, 0x02, 0xf0, 0, 0x0f, 0xe1, 0x01, 0xf0, 0]);
+        let adts = [0xff, 0xf1, 0x50, 0x80, 0x01, 0x7f, 0xfc, 1, 2, 3];
+        let mut pes = vec![0, 0, 1, 0xc0, 0, 0, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1];
+        pes.extend_from_slice(&adts);
+        let mut stream = Vec::new();
+        stream.extend(packet(0, true, &pat));
+        stream.extend(packet(0x1000, true, &pmt));
+        stream.extend(packet(0x102, true, &[0, 0, 1, 0xbd, 0, 0, 0x80, 0x80, 0, 9, 9]));
+        stream.extend(packet(0x101, true, &pes));
+        stream.extend(packet(0x101, false, &[4, 5, 6]));
+        let Some((Pieces::Ts(mut ts), None)) = sniff(&stream, false) else { panic!("a transport stream") };
+        let mut out = Vec::new();
+        // Cut anywhere, as a piece may be.
+        ts.feed(&stream[..300], &mut out);
+        ts.feed(&stream[300..], &mut out);
+        assert_eq!(ts.kind, Some(Kind::Adts));
+        assert_eq!(out, [&adts[..], &[4, 5, 6]].concat());
+    }
+
+    #[test]
+    fn packed_audio_loses_its_tags_and_fragments_their_spare_boxes() {
+        let mut piece = vec![b'I', b'D', b'3', 4, 0, 0, 0, 0, 0, 3, 1, 2, 3];
+        piece.extend([0xff, 0xf1, 0x50, 0x80]);
+        assert_eq!(without_id3(&piece), [0xff, 0xf1, 0x50, 0x80]);
+        assert!(matches!(sniff(&piece, false), Some((Pieces::Packed, Some(Kind::Adts)))));
+        assert!(matches!(sniff(&[0xff, 0xfb, 0x90, 0x00], false), Some((Pieces::Packed, Some(Kind::Mpeg)))));
+        assert!(sniff(b"<html>", false).is_none());
+        let boxed = |kind: &[u8; 4], body: &[u8]| [&((8 + body.len()) as u32).to_be_bytes()[..], kind, body].concat();
+        let piece = [boxed(b"styp", b"msdh"), boxed(b"moof", b"m"), boxed(b"mdat", b"audio")].concat();
+        assert!(matches!(sniff(&piece, false), Some((Pieces::Mp4, Some(Kind::Mp4)))));
+        assert_eq!(fragment(&piece), [boxed(b"moof", b"m"), boxed(b"mdat", b"audio")].concat());
+        assert_eq!(&with_file_type(boxed(b"moov", b""))[4..8], b"ftyp");
+    }
+
+    /// Played from a real playlist, for a check by hand: the address in
+    /// `SONORA_HLS_URL` (an HLS stream made with ffmpeg and served on this
+    /// computer, say) is opened and read.
+    #[test]
+    #[ignore]
+    fn a_playlist_from_the_environment_is_joined() {
+        let Ok(url) = std::env::var("SONORA_HLS_URL") else { return };
+        let from: f32 = std::env::var("SONORA_HLS_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        let agent = ureq::AgentBuilder::new().build();
+        let response = agent.get(&url).call().unwrap();
+        let (mut hls, extension, length, at) = Hls::open(agent, &url, response, from, Alive::always()).unwrap();
+        let mut bytes = Vec::new();
+        hls.by_ref().take(1 << 20).read_to_end(&mut bytes).unwrap();
+        eprintln!("{extension}, {length} s, begins at {at} s, {} bytes read", bytes.len());
+        assert!(!bytes.is_empty());
+    }
+}
