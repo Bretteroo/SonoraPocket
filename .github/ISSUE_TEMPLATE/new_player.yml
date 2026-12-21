@@ -1,0 +1,42 @@
+name: Bring Sonora Pocket to another player
+description: Say which player you'd like to add support for, before starting the work.
+labels: [new player]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for wanting to bring Sonora Pocket to another player. [docs/DEVELOPING.md](https://github.com/Bretteroo/SonoraPocket/blob/main/docs/DEVELOPING.md) describes the work. A player needs physical controls that reach every action and Wi-Fi; a touchscreen-only player, or one without Wi-Fi, won't be accepted.
+  - type: input
+    id: player
+    attributes:
+      label: Player
+      description: Maker, model, and hardware revision.
+      placeholder: e.g. Maker X1, revision 2
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: What it runs, with its version. Stock firmware, or a Linux system someone maintains (with a link).
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: The hardware
+      description: Screen size in pixels, controls (wheel, buttons), CPU, memory, and Wi-Fi.
+    validations:
+      required: true
+  - type: textarea
+    id: access
+    attributes:
+      label: Reaching it
+      description: How you get a shell on it (SSH, serial), how it is flashed from a computer, and how you'd put its stock firmware back.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Work already done, questions, or links.

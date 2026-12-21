@@ -1,0 +1,58 @@
+name: Something isn't working
+description: Report a problem with Sonora Pocket.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. The more of the form you fill in, the faster it can be found and fixed. Please leave out anything about your home you'd rather not share, such as room names or network addresses; made-up names are fine.
+  - type: input
+    id: version
+    attributes:
+      label: Sonora Pocket version
+      description: Shown in Settings, About Sonora Pocket.
+      placeholder: e.g. 0.0.2
+    validations:
+      required: true
+  - type: dropdown
+    id: player
+    attributes:
+      label: Player
+      options:
+        - Innioasis Y2
+        - Another player (name it below)
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System version
+      description: The system under Sonora Pocket, shown in Settings, About Sonora Pocket (for a Y2, the Y2Linux release).
+      placeholder: e.g. Y2Linux 1.0.0 Beta 9.3.71
+  - type: dropdown
+    id: sonos
+    attributes:
+      label: Sonos system
+      options:
+        - S2
+        - S1
+        - Both
+        - Not sure
+  - type: input
+    id: where
+    attributes:
+      label: Where it happened
+      description: The page, the style, and whether it was a Sonos room or This device.
+      placeholder: e.g. Now Playing, Poolside style, a Sonos room
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. A photo of the screen helps.
+    validations:
+      required: true
+  - type: textarea
+    id: again
+    attributes:
+      label: Does it happen again?
+      description: If it does, the steps that make it happen.
