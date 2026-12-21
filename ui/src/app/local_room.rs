@@ -238,7 +238,6 @@ pub(crate) struct Local {
     /// A list too long to have been kept: the service's id for the track
     /// it was at, to begin there when its source is asked for again.
     start: String,
-    muted: bool,
     /// Shuffle and repeat, as a speaker's play mode names them.
     mode: String,
     /// The order the list plays in while shuffled: its indexes, the track
@@ -337,6 +336,29 @@ fn clear_format(t: &mut model::Transport) {
     t.audio_bit_depth = 0.0;
     t.audio_lossless = None;
     t.audio_pending = false;
+}
+
+/// The text of the first `tag` in a DIDL document, its entities read.
+fn didl_field(metadata: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut from = 0;
+    while let Some(at) = metadata[from..].find(&open).map(|i| i + from) {
+        from = at + open.len();
+        let rest = &metadata[from..];
+        // `<dc:title>`, or one with attributes, never `<dc:titleX>`.
+        if !rest.starts_with(['>', ' ']) {
+            continue;
+        }
+        let Some(start) = rest.find('>') else { break };
+        let body = &rest[start + 1..];
+        let Some(end) = body.find('<') else { break };
+        if !body[end..].starts_with(&close) {
+            continue;
+        }
+        return body[..end].replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+    }
+    String::new()
 }
 
 fn seconds(value: &serde_json::Value) -> f32 {
@@ -533,8 +555,7 @@ impl App {
     }
 
     fn local_gain(&self) -> f32 {
-        let muted = self.local.as_ref().is_some_and(|l| l.muted);
-        if muted {
+        if self.settings.local_muted {
             return 0.0;
         }
         let level = self.settings.local_volume.min(100) as f32 / 100.0;
@@ -552,9 +573,11 @@ impl App {
     /// Put the room among the rooms, after the speakers, as a group of
     /// its own (after each snapshot, which knows nothing of it).
     pub(super) fn place_local(&mut self) {
-        let Some(local) = &self.local else { return };
+        if self.local.is_none() {
+            return;
+        }
         let name = self.t(Key::LocalName).to_owned();
-        let muted = local.muted;
+        let muted = self.settings.local_muted;
         let volume = self.settings.local_volume as i32;
         if !self.state.zones.iter().any(|z| z.uuid == LOCAL_UUID) {
             let mut zone = Zone { uuid: LOCAL_UUID.to_owned(), online: true, is_coordinator: true, ..Zone::default() };
@@ -616,7 +639,11 @@ impl App {
         let changed = t.state != state;
         t.state = state.to_owned();
         t.is_playing = loaded && playing;
-        t.can_pause = true;
+        // A broadcast, or a stream with no length playing, stops rather
+        // than pausing, as a speaker's does (Sonora's liveActions).
+        let length = model::parse_time(&t.track_duration).unwrap_or(0.0);
+        let live = asked.starts_with("x-sonosapi-stream:") || (loaded && playing && length <= 0.0);
+        t.can_pause = !live;
         t.can_next = can_next;
         t.can_previous = can_previous;
         // A list can be shuffled and repeated; a station cannot.
@@ -1223,7 +1250,16 @@ impl App {
                     self.local_again();
                 }
             }
-            "transport/pause" | "transport/stop" => {
+            // Stop lets the stream go, as Sonora's does: Play asks for it
+            // again. What the room shows stays.
+            "transport/stop" => {
+                local.playing = false;
+                local.held = false;
+                local.paused_at = None;
+                local.out.push(LocalOut::Stop);
+                self.local_mark(Some(0.0));
+            }
+            "transport/pause" => {
                 if local.playing {
                     local.paused_at = Some(now);
                 }
@@ -1271,7 +1307,8 @@ impl App {
                 }
             }
             "mute" => {
-                local.muted = value.get("muted").and_then(|v| v.as_bool()).unwrap_or(!local.muted);
+                self.settings.local_muted = value.get("muted").and_then(|v| v.as_bool()).unwrap_or(!self.settings.local_muted);
+                self.settings_dirty = true;
                 self.local_level();
             }
             "source" => self.local_source(&value),
@@ -1461,7 +1498,14 @@ impl App {
         }
         // What the room has stays until the answer names something to
         // play (`local_take`): a source that is refused changes nothing.
-        let item = Item { uri: uri.clone(), title: text("title"), metadata: text("metadata"), ..Item::default() };
+        // The browsed item's own DIDL names what the backend's answer may
+        // not: a lone track's artist and album, and a cover.
+        let metadata = text("metadata");
+        let title = Some(text("title")).filter(|t| !t.is_empty()).unwrap_or_else(|| didl_field(&metadata, "dc:title"));
+        let artist = Some(didl_field(&metadata, "dc:creator")).filter(|a| !a.is_empty()).unwrap_or_else(|| didl_field(&metadata, "upnp:artist"));
+        let album = didl_field(&metadata, "upnp:album");
+        let art = Some(text("art")).filter(|a| !a.is_empty()).unwrap_or_else(|| self.didl_art(&metadata, &home));
+        let item = Item { uri: uri.clone(), title, artist, album, art, metadata, ..Item::default() };
         let mut path = format!("/api/stream?uri={}&zone={}", encode(&uri), encode(&home));
         // Play from Here: the page's list begins at this song.
         let start = text("start");
@@ -1472,6 +1516,21 @@ impl App {
         self.local_ask(path, Ask::Stream);
         if let Some(local) = &mut self.local {
             local.fresh = Some((token, item, home));
+        }
+    }
+
+    /// The cover a browsed item's DIDL names, made whole: a speaker's own
+    /// path is fetched from the speaker it was browsed through, or any
+    /// speaker found (Sonora's artFrom).
+    fn didl_art(&self, metadata: &str, home: &str) -> String {
+        let raw = didl_field(metadata, "upnp:albumArtURI");
+        if raw.is_empty() || raw.starts_with("http://") || raw.starts_with("https://") {
+            return raw;
+        }
+        let host = self.zone(home).map(|z| z.host.clone()).filter(|h| !h.is_empty()).or_else(|| self.state.zones.iter().find(|z| !z.host.is_empty() && z.online).map(|z| z.host.clone()));
+        match host {
+            Some(host) => format!("http://{host}:1400{}{raw}", if raw.starts_with('/') { "" } else { "/" }),
+            None => String::new(),
         }
     }
 
@@ -1645,6 +1704,12 @@ mod tests {
         assert_eq!(app.take_local_out(), vec![LocalOut::Gain(0.25), LocalOut::Gain(0.0)]);
         assert!(app.take_requests().is_empty());
         assert_eq!(app.settings().local_volume, 50);
+        // Both are there after the app starts again (Sonora's saved level).
+        let mut app = restarted(&app);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Gain(0.0)]);
+        assert!(app.controlled().unwrap().muted);
+        app.local_command("mute", r#"{"muted":false}"#);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Gain(0.25)]);
     }
 
     #[test]
@@ -2285,6 +2350,46 @@ mod tests {
         app.take_requests();
         app.tick(20.0);
         assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Get { path, .. } if path.starts_with("/api/stream/title"))), "a track of a list");
+    }
+
+    #[test]
+    fn a_lone_tracks_artist_album_and_cover_come_from_its_own_metadata() {
+        let mut app = app();
+        app.event(Event::Snapshot(Box::new(crate::sample::state())));
+        app.set_room(LOCAL_UUID.to_owned());
+        let host = app.state.zones.iter().find(|z| z.uuid != LOCAL_UUID && !z.host.is_empty()).unwrap().host.clone();
+        let didl = r#"<DIDL-Lite><item><dc:title>Low Tide</dc:title><dc:creator>The Gulls &amp; Co</dc:creator><upnp:album>Shore</upnp:album><upnp:albumArtURI>/getaa?s=1&amp;u=x</upnp:albumArtURI><upnp:class>object.item.audioItem.musicTrack</upnp:class></item></DIDL-Lite>"#;
+        let body = serde_json::json!({ "uri": "x-sonos-http:tr%3a5.mp3?sid=9", "metadata": didl, "title": "" }).to_string();
+        app.local_command("source", &body);
+        answer(&mut app, r#"{"url":"/api/stream/audio/k5","track":{"duration":200}}"#);
+        let t = &app.controlled().unwrap().transport;
+        assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str()), ("Low Tide", "The Gulls & Co", "Shore"));
+        assert_eq!(t.album_art_uri, format!("http://{host}:1400/getaa?s=1&u=x"));
+        // What the backend says comes first.
+        app.local_command("source", &body);
+        answer(&mut app, r#"{"url":"/api/stream/audio/k6","track":{"title":"Low Tide","artist":"Harbor","art":"http://example.invalid/a.jpg","duration":200}}"#);
+        let t = &app.controlled().unwrap().transport;
+        assert_eq!((t.artist.as_str(), t.album_art_uri.as_str()), ("Harbor", "http://example.invalid/a.jpg"));
+        assert_eq!(didl_field("<dc:titleX>no</dc:titleX><dc:title id=\"1\">yes</dc:title>", "dc:title"), "yes");
+    }
+
+    #[test]
+    fn a_broadcast_or_a_stream_with_no_length_stops_rather_than_pausing() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-sonosapi-stream:s1?sid=254","title":"Harbor Reggae"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/k1","track":{"title":"Harbor Reggae","duration":0}}"#);
+        app.take_local_out();
+        let t = app.controlled().unwrap().transport.clone();
+        assert!(!t.can_pause);
+        assert_eq!(t.next_press(), Some("stop"));
+        app.local_command("transport/stop", "");
+        assert_eq!(app.take_local_out(), vec![LocalOut::Stop]);
+        assert!(!app.controlled().unwrap().transport.is_playing);
+        app.local_command("transport/play", "");
+        assert!(asked(&mut app)[0].1.starts_with("/api/stream?uri=x-sonosapi-stream"));
+        // A track pauses.
+        album(&mut app, 2);
+        assert!(app.controlled().unwrap().transport.can_pause);
     }
 
     #[test]

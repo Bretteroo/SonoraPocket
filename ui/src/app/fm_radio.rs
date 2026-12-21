@@ -356,9 +356,11 @@ mod tests {
         let t = &app.controlled().unwrap().transport;
         assert_eq!((t.title.as_str(), t.artist.as_str(), t.is_playing), ("FM Radio", "98.5 MHz", true));
         assert!(t.can_next && t.can_previous);
-        // Pause stops the capture; Play tunes again, never a resume.
+        // A broadcast with no length stops, as a speaker's does; Play tunes
+        // again, never a resume.
+        assert!(!app.controlled().unwrap().transport.can_pause);
         app.input(Input::PlayPause);
-        assert_eq!(app.take_local_out(), vec![LocalOut::Pause]);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Stop]);
         assert!(!app.controlled().unwrap().transport.is_playing);
         app.input(Input::PlayPause);
         assert_eq!(app.take_local_out(), vec![LocalOut::Tune(98_500)]);
