@@ -83,7 +83,7 @@ To read from a real Sonora backend without sending commands, add `--backend http
 
 ## How a player fits in
 
-Nearly everything is shared: the interface (`ui/`), the backend client (`client/`), updates (`update/`), the main loop and the rest of the program (`runtime/`), Doom (`doom/`), and the build and release scripts (`scripts/`). A new player adds one folder, `devices/<id>/`. Outside it, the only changes are its name in the workspace's members and in the two lists of players in `README.md` (the players it runs on, and their install guides).
+Nearly everything is shared: the interface (`ui/`), the backend client (`client/`), updates (`update/`), the main loop and the rest of the program (`runtime/`), Doom (`doom/`), and the build and release scripts (`scripts/`). A new player adds one folder, `devices/<id>/`. Outside it, the only changes are its name in the workspace's members and in the list of players in `README.md`, and a card in `INSTALL.md` with a picture of the player and a link to its install guide.
 
 Pick a short lowercase id with your user, such as `x1` (used as the example below). It names the folder, the crate (`sonora-pocket-x1`), the release files (`sonora-pocket-x1-app-VERSION.tar.gz`, `manifest-x1.json`), and the `device` field of its update manifests.
 

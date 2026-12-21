@@ -13,10 +13,11 @@ one of
     screen:FILE        the top of the player, FILE on its screen
     wheel:FILE         the wheel and the keys, FILE on the screen
     three:A,B,C        three whole players, A in front and B and C behind
+    whole:FILE         the whole player alone, cut close, FILE on its screen
 
 where FILE, A, B, and C are 480x360 simulator snapshots. OUT gets
-NAME.webp for each, with a transparent background that fades out at the
-bottom, so the card's own color shows behind it.
+NAME.webp for each, with a transparent background (fading out at the
+bottom for a screen picture), so the color behind it shows through.
 
 Needs Pillow and NumPy.
 """
@@ -105,6 +106,9 @@ def main():
                 shadow.putalpha(p.getchannel('A').point(lambda v: v * 0.5).filter(ImageFilter.GaussianBlur(14)))
                 pic.alpha_composite(shadow, (x + 6, y + 14))
                 pic.alpha_composite(p, (x, y))
+        elif kind == 'whole':
+            pic = player(files).crop(box)
+            pic = pic.resize((480, round(pic.height * 480 / pic.width)), Image.LANCZOS)
         else:
             sys.exit(f'{name}: no picture kind {kind}')
         path = os.path.join(out, name + '.webp')

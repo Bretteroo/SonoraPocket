@@ -73,10 +73,7 @@ Sonora Pocket includes 48 visual 'styles'. Some animated, some not.
 
 ## Installing
 
-Each player has its own installation instructions:
-
-- [Innioasis Y2](devices/y2/INSTALL.md)
-- More TBA...
+Each player installs Sonora Pocket its own way. [INSTALL.md](INSTALL.md) lists the supported players, each with a link to its installation instructions.
 
 ### Updates
 
