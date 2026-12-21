@@ -159,10 +159,11 @@ pub fn cover_accent(cover: &Image, style: &Style) -> Option<Color> {
 
 /// A backdrop's pixels: red, green, blue and an opaque alpha.
 pub fn decode(jpeg: &[u8]) -> Option<Image> {
+    use zune_jpeg::zune_core::bytestream::ZCursor;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
-    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(jpeg, options);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
     let rgba = decoder.decode().ok()?;
     let (w, h) = decoder.dimensions()?;
     Some(Image { w: w as u32, h: h as u32, rgba })
