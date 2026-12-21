@@ -10,7 +10,7 @@
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-1e5aa8?style=flat-square" alt="license: AGPL-3.0-only"></a>
 <img src="https://img.shields.io/badge/Sonos-S1%20%7C%20S2-000000?logo=sonos&logoColor=white&style=flat-square" alt="Sonos: S1 and S2">
 <img src="https://img.shields.io/badge/OS-Y2Linux-444444?logo=linux&logoColor=white&style=flat-square" alt="OS: Y2Linux">
-<img src="https://img.shields.io/badge/Rust-2021-b7410e?logo=rust&logoColor=white&style=flat-square" alt="Rust: 2021 edition">
+<img src="https://img.shields.io/badge/Rust-2024-b7410e?logo=rust&logoColor=white&style=flat-square" alt="Rust: 2024 edition">
 <img src="https://img.shields.io/badge/OpenGL%20ES-2.0-5586A4?logo=opengl&logoColor=white&style=flat-square" alt="OpenGL ES 2.0">
 <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white&style=flat-square" alt="Python 3.13 on the player">
 </p>
