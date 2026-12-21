@@ -192,3 +192,16 @@ fn a_new_sonos_playlist_is_made_then_the_song_added_and_said_once_in() {
     app.event(Event::Reply { token: added[0].0, result: Ok(r#"{"ok": true, "added": 1}"#.into()) });
     assert_eq!(app.toast, "Added Window Seat to q.");
 }
+
+#[test]
+fn a_line_in_is_titled_by_its_own_name_with_the_room_under_it() {
+    let mut app = app();
+    let mut state = sample::state();
+    state.zones.iter_mut().find(|z| z.uuid == "RINCON_SAMPLE06").unwrap().line_in_name = "Turntable".into();
+    app.event(Event::Snapshot(Box::new(state)));
+    open_music(&mut app);
+    focus(&mut app, "Line-In");
+    keys(&mut app, &[Input::Select]);
+    let row = list(&app).entries.iter().find(|e| e.title == "Turntable").expect("the input's own name");
+    assert_eq!(row.detail, "Studio");
+}

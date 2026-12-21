@@ -103,6 +103,9 @@ pub struct Zone {
     pub supports_line_in: bool,
     /// Something is plugged in to the input.
     pub line_in_connected: bool,
+    /// The input's own name, where the zone carries it.
+    #[serde(deserialize_with = "or_default")]
+    pub line_in_name: String,
     pub is_coordinator: bool,
     pub group_members: Vec<String>,
     pub group_volume: i32,

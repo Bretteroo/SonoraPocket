@@ -3139,9 +3139,12 @@ impl App {
                 .into_iter()
                 .filter(|z| z.supports_line_in && z.line_in_connected)
                 // A pick asks how to play it, as anything else to play does.
+                // Titled by the input's own name, with the room's under it.
                 .map(|z| {
-                    let item = Item { title: z.name.clone(), uri: format!("x-rincon-stream:{}", z.uuid), ..Default::default() };
-                    Entry::new(z.name.clone(), Action::Item(Box::new(item), None))
+                    let title = if z.line_in_name.is_empty() { z.name.clone() } else { z.line_in_name.clone() };
+                    let item = Item { title: title.clone(), uri: format!("x-rincon-stream:{}", z.uuid), ..Default::default() };
+                    let under = if z.line_in_name.is_empty() { String::new() } else { z.name.clone() };
+                    Entry::new(title, Action::Item(Box::new(item), None)).detail(under)
                 })
                 .collect(),
             Kind::Grouping => {
