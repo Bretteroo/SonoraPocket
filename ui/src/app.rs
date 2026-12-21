@@ -2622,6 +2622,13 @@ impl App {
             if list.kind == Kind::Rooms {
                 self.focus_room(&mut list);
             }
+            // With nothing to show, Now Playing's menu opens on Music (the
+            // row CR300's list focuses then).
+            if list.kind == Kind::NowMenu && self.ringing().is_none() && !self.now_shown() {
+                if let Some(i) = list.entries.iter().position(|e| matches!(&e.action, Action::Open(Kind::Music, _))) {
+                    list.jump(i);
+                }
+            }
         }
         list
     }
@@ -8038,7 +8045,15 @@ impl App {
             }
             Action::Room(uuid) => {
                 self.set_room(uuid);
-                self.stack.push(Screen::Now);
+                // A room that plays opens on its cover; any other on its menu
+                // (CR300's openRoom).
+                let playing = self.controlled().is_some_and(|z| matches!(z.transport.state.as_str(), "PLAYING" | "TRANSITIONING"));
+                if playing {
+                    self.stack.push(Screen::Now);
+                } else {
+                    let title = self.controlled().map(|z| self.group_name(z)).unwrap_or_default();
+                    self.push(Kind::NowMenu, title, None);
+                }
             }
             Action::Open(kind, title) => {
                 if kind == Kind::Wifi {

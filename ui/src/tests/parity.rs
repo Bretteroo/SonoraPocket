@@ -289,3 +289,24 @@ fn now_playings_menu_stays_where_there_is_nothing_to_show() {
     }
     assert!(matches!(app.top(), Screen::List(l) if l.kind == Kind::NowMenu));
 }
+
+#[test]
+fn a_room_opens_on_its_cover_only_while_it_plays_and_otherwise_on_its_menu() {
+    let mut app = app();
+    focus(&mut app, "Study");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Now), "a playing room opens on its cover");
+    keys(&mut app, &[Input::Back]);
+    // Paused, with a song to show: the menu, on Now Playing.
+    focus(&mut app, "Hall");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::List(l) if l.kind == Kind::NowMenu));
+    assert_eq!(list(&app).focused().unwrap().title, "Now Playing");
+    keys(&mut app, &[Input::Back]);
+    assert_eq!(list(&app).kind, Kind::Rooms, "Back from the menu is Home");
+    // Nothing to show: the menu, on Music.
+    focus(&mut app, "Garage");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::List(l) if l.kind == Kind::NowMenu));
+    assert_eq!(list(&app).focused().unwrap().title, "Music");
+}
