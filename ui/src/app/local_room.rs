@@ -77,6 +77,8 @@ enum Ask {
     Saved,
     /// What a stream says is on now.
     Title,
+    /// What the audio is, read from the stream's opening.
+    Format,
     /// A session made again for the list the room holds.
     Rebuilt,
 }
@@ -155,6 +157,10 @@ struct Track {
     duration: serde_json::Value,
     /// The service's own id for it, for its rating buttons.
     id: String,
+    /// What the service states about the audio: its type, and a station's
+    /// bitrate. The format tags show these until the stream is read.
+    mime: String,
+    bitrate: serde_json::Value,
 }
 
 /// What `/api/stream` and the session's calls answer.
@@ -167,6 +173,8 @@ struct Answer {
     session: String,
     hls: bool,
     host: String,
+    /// A station's playlist: every address in it, the one to play first.
+    urls: Vec<String>,
     track: Option<Track>,
     #[serde(deserialize_with = "listed")]
     queue: Option<Vec<Item>>,
@@ -250,6 +258,10 @@ pub(crate) struct Local {
     /// The question out now, so an answer about an earlier stream is dropped.
     title_token: Option<u64>,
     title_misses: u8,
+    /// The format question out now, and the playlist's other addresses to
+    /// ask in turn if it finds nothing.
+    format_token: Option<u64>,
+    format_later: Vec<String>,
     /// The show on air, which gives up the second line to a title.
     show: String,
     tokens: HashMap<u64, Ask>,
@@ -313,6 +325,18 @@ impl Local {
         }
         (self.repeat() != 0).then(|| order[at.rem_euclid(count as i32) as usize])
     }
+}
+
+/// No format tags: the tuner's sound is not a stream to read.
+fn clear_format(t: &mut model::Transport) {
+    t.audio_codec.clear();
+    t.audio_mime.clear();
+    t.audio_bitrate = 0.0;
+    t.audio_variable = false;
+    t.audio_sample_rate = 0.0;
+    t.audio_bit_depth = 0.0;
+    t.audio_lossless = None;
+    t.audio_pending = false;
 }
 
 fn seconds(value: &serde_json::Value) -> f32 {
@@ -684,6 +708,7 @@ impl App {
             Ask::Stream => self.local_take(answer, fresh.map(|(_, item, home)| (item, home))),
             Ask::List => self.local_list(answer),
             Ask::Rebuilt => self.local_rebuilt(answer),
+            Ask::Format => self.local_format(token, result),
             Ask::Title => {
                 let title = result.as_ref().ok().and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok()).and_then(|v| v.get("title").and_then(|t| t.as_str()).map(str::to_owned));
                 self.local_title(token, title.unwrap_or_default());
@@ -807,6 +832,18 @@ impl App {
         t.service_id = (sid > 0).then_some(sid);
         let length = seconds(&track.duration);
         t.track_duration = if length > 0.0 { clock(length) } else { String::new() };
+        // The format tags: what the service states, held back until the
+        // stream's own opening has been read, so they arrive together.
+        t.audio_mime = track.mime.clone();
+        t.audio_bitrate = seconds(&track.bitrate).max(0.0);
+        t.audio_codec.clear();
+        t.audio_variable = false;
+        t.audio_sample_rate = 0.0;
+        t.audio_bit_depth = 0.0;
+        t.audio_lossless = None;
+        t.audio_pending = true;
+        let others: Vec<String> = answer.urls.iter().filter(|u| !u.is_empty() && **u != answer.url).take(2).cloned().collect();
+        let read = answer.url.clone();
         t.track_uri = answer.url;
         // Named as a speaker names what it plays, for the source line: the
         // service by its own name, a list as a queue with its place, and a
@@ -826,7 +863,57 @@ impl App {
         }
         self.local_mark(Some(0.0));
         self.local_remember();
+        self.local_read_format(read, length, others);
         self.refresh(|_| false);
+    }
+
+    /// Ask the backend what the audio is (`/api/stream/format`), as it reads
+    /// a speaker's: the encoding, the bitrate and whether it varies, and the
+    /// sample format. Once per stream, after it has been started.
+    fn local_read_format(&mut self, url: String, length: f32, later: Vec<String>) {
+        let path = format!("/api/stream/format?url={}&duration={}", encode(&url), length.max(0.0).floor() as u32);
+        let token = self.next_id;
+        self.local_ask(path, Ask::Format);
+        if let Some(local) = &mut self.local {
+            local.format_token = Some(token);
+            local.format_later = later;
+        }
+    }
+
+    /// The backend's reading of the audio. A station's playlist may open
+    /// with a second of silence that says nothing, so its other addresses
+    /// are asked in turn; the tags show once there is an answer or none.
+    fn local_format(&mut self, token: u64, result: &Result<String, String>) {
+        let Some(local) = &mut self.local else { return };
+        if local.format_token != Some(token) {
+            return;
+        }
+        local.format_token = None;
+        let read = result.as_ref().ok().and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok()).unwrap_or_default();
+        let number = |key: &str| read.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        let codec = read.get("codec").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let found = !codec.is_empty() || number("bitrate") > 0.0;
+        if !found && !local.format_later.is_empty() {
+            let next = local.format_later.remove(0);
+            let later = std::mem::take(&mut local.format_later);
+            let length = self.zone(LOCAL_UUID).and_then(|z| model::parse_time(&z.transport.track_duration)).unwrap_or(0.0);
+            return self.local_read_format(next, length, later);
+        }
+        let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == LOCAL_UUID) else { return };
+        let t = &mut zone.transport;
+        if found {
+            t.audio_codec = codec;
+            if number("bitrate") > 0.0 {
+                t.audio_bitrate = number("bitrate");
+            }
+            t.audio_variable = read.get("variable").and_then(|v| v.as_bool()).unwrap_or(false);
+            t.audio_sample_rate = number("sample_rate");
+            t.audio_bit_depth = number("bit_depth");
+            t.audio_lossless = read.get("lossless").and_then(|v| v.as_bool());
+        }
+        t.audio_pending = false;
+        self.refresh(|_| false);
+        self.dirty = true;
     }
 
     /// Time passing: a stream that may name what is on is asked for its
@@ -1274,6 +1361,7 @@ impl App {
         t.service_id = None;
         t.service_name.clear();
         t.track_duration.clear();
+        clear_format(t);
         t.track_uri = uri;
         t.source = "radio".to_owned();
         self.local_mark(Some(0.0));
@@ -1437,6 +1525,23 @@ mod tests {
             .take_requests()
             .into_iter()
             .find_map(|r| match r {
+                Request::Get { path, .. } if path.starts_with("/api/stream/format") => None,
+                Request::Get { token, .. } | Request::PostFor { token, .. } => Some(token),
+                _ => None,
+            })
+            .expect("a request");
+        assert!(app.local_reply(token, &Ok(body.to_owned())));
+        // The format question a stream raises is the tests' of it alone.
+        app.requests.retain(|r| !matches!(r, Request::Get { path, .. } if path.starts_with("/api/stream/format")));
+    }
+
+    /// As `answer`, keeping the format question the answer raises.
+    fn answer_read(app: &mut App, body: &str) {
+        let token = app
+            .take_requests()
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Get { path, .. } if path.starts_with("/api/stream/format") => None,
                 Request::Get { token, .. } | Request::PostFor { token, .. } => Some(token),
                 _ => None,
             })
@@ -1643,6 +1748,7 @@ mod tests {
         assert!(app.take_requests().is_empty(), "nothing goes to a speaker");
         let next = |app: &mut App, to: usize, body: &str| {
             let (token, path) = app.take_requests().into_iter().find_map(|r| match r {
+                Request::Get { path, .. } if path.starts_with("/api/stream/format") => None,
                 Request::Get { token, path } => Some((token, path)),
                 _ => None,
             }).expect("the track is asked for");
@@ -1739,6 +1845,8 @@ mod tests {
     /// The requests out now, as method, path and body.
     fn asked(app: &mut App) -> Vec<(u64, String, String)> {
         app.take_requests().into_iter().filter_map(|r| match r {
+            // The format question a stream raises is the tests' of it alone.
+            Request::Get { path, .. } if path.starts_with("/api/stream/format") => None,
             Request::Get { token, path } => Some((token, path, String::new())),
             Request::PostFor { token, path, body } => Some((token, path, body)),
             _ => None,
@@ -2045,6 +2153,59 @@ mod tests {
             .expect("the title asked for");
         assert!(app.local_reply(token, &Ok(serde_json::json!({ "title": title }).to_string())));
         path
+    }
+
+    /// The format question out now: its path, answered with `read`.
+    fn format(app: &mut App, read: serde_json::Value) -> String {
+        let (token, path) = app
+            .take_requests()
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Get { token, path } if path.starts_with("/api/stream/format") => Some((token, path)),
+                _ => None,
+            })
+            .expect("the format asked for");
+        assert!(app.local_reply(token, &Ok(read.to_string())));
+        path
+    }
+
+    #[test]
+    fn this_device_shows_the_format_the_backend_reads_from_the_stream() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-sonos-http:tr%3a1.flac?sid=9","title":"Low Tide"}"#);
+        answer_read(&mut app, r#"{"url":"/api/stream/audio/k1","track":{"title":"Low Tide","duration":229,"mime":"audio/flac"}}"#);
+        // Nothing shows while the stream is read, so the tags arrive together.
+        let t = app.controlled().unwrap().transport.clone();
+        assert!(t.audio_pending && crate::audio_format::of(&t).is_none());
+        let path = format(&mut app, serde_json::json!({"codec": "flac", "bitrate": 1411.2, "sample_rate": 96000, "bit_depth": 24, "lossless": true, "variable": false}));
+        assert_eq!(path, "/api/stream/format?url=%2Fapi%2Fstream%2Faudio%2Fk1&duration=229");
+        let t = app.controlled().unwrap().transport.clone();
+        assert!(!t.audio_pending);
+        let shown = crate::audio_format::of(&t).expect("tags");
+        assert_eq!((shown.codec, shown.kbps, shown.bits, shown.khz), ("FLAC", 1411, 24.0, 96.0));
+    }
+
+    #[test]
+    fn a_station_whose_first_address_says_nothing_is_read_at_the_next() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/reggae","title":"Harbor Reggae"}"#);
+        answer_read(&mut app, r#"{"url":"http://example.invalid/a","urls":["http://example.invalid/a","http://example.invalid/b"],"track":{"bitrate":128}}"#);
+        format(&mut app, serde_json::json!({}));
+        assert!(app.controlled().unwrap().transport.audio_pending, "still being read");
+        let path = format(&mut app, serde_json::json!({"codec": "mp3", "bitrate": 128}));
+        assert!(path.starts_with("/api/stream/format?url=http%3A%2F%2Fexample.invalid%2Fb"), "{path}");
+        let shown = crate::audio_format::of(&app.controlled().unwrap().transport).expect("tags");
+        assert_eq!((shown.codec, shown.kbps), ("MP3", 128));
+    }
+
+    #[test]
+    fn a_stream_that_cannot_be_read_shows_what_the_service_said() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-sonos-http:tr%3a2.mp3?sid=9","title":"Song"}"#);
+        answer_read(&mut app, r#"{"url":"/api/stream/audio/k2","track":{"title":"Song","duration":200,"mime":"audio/mpeg","bitrate":256}}"#);
+        format(&mut app, serde_json::json!({}));
+        let shown = crate::audio_format::of(&app.controlled().unwrap().transport).expect("tags");
+        assert_eq!((shown.codec, shown.kbps), ("MP3", 256));
     }
 
     #[test]
