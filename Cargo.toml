@@ -10,7 +10,7 @@ default-members = ["ui", "client", "update", "sim"]
 
 [workspace.package]
 version = "0.0.2"
-edition = "2021"
+edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
 

@@ -92,7 +92,7 @@ struct DrmEventContext {
 const DRM_MODE_CONNECTED: c_uint = 1;
 const DRM_MODE_PAGE_FLIP_EVENT: u32 = 1;
 
-extern "C" {
+unsafe extern "C" {
     fn drmModeGetResources(fd: c_int) -> *mut DrmModeRes;
     fn drmModeFreeResources(res: *mut DrmModeRes);
     fn drmModeGetConnector(fd: c_int, id: u32) -> *mut DrmModeConnector;
@@ -120,7 +120,7 @@ const GBM_FORMAT_XRGB8888: u32 = 0x3432_5258;
 const GBM_BO_USE_SCANOUT: u32 = 1;
 const GBM_BO_USE_RENDERING: u32 = 4;
 
-extern "C" {
+unsafe extern "C" {
     fn gbm_create_device(fd: c_int) -> *mut c_void;
     fn gbm_surface_create(device: *mut c_void, w: u32, h: u32, format: u32, flags: u32) -> *mut c_void;
     fn gbm_surface_lock_front_buffer(surface: *mut c_void) -> *mut c_void;
@@ -144,7 +144,7 @@ const EGL_NONE: i32 = 0x3038;
 const EGL_NATIVE_VISUAL_ID: i32 = 0x302E;
 const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
 
-extern "C" {
+unsafe extern "C" {
     fn eglGetPlatformDisplay(platform: c_uint, native: *mut c_void, attribs: *const isize) -> *mut c_void;
     fn eglInitialize(display: *mut c_void, major: *mut i32, minor: *mut i32) -> c_uint;
     fn eglBindAPI(api: c_uint) -> c_uint;
@@ -187,7 +187,7 @@ const GL_COMPILE_STATUS: c_uint = 0x8B81;
 const GL_LINK_STATUS: c_uint = 0x8B82;
 const GL_RENDERER: c_uint = 0x1F01;
 
-extern "C" {
+unsafe extern "C" {
     fn glCreateShader(kind: c_uint) -> c_uint;
     fn glShaderSource(shader: c_uint, count: i32, strings: *const *const c_char, lengths: *const i32);
     fn glCompileShader(shader: c_uint);
@@ -250,7 +250,9 @@ void main() {
 }";
 
 unsafe extern "C" fn flip_done(_fd: c_int, _seq: c_uint, _sec: c_uint, _usec: c_uint, user: *mut c_void) {
-    *(user as *mut bool) = false;
+    unsafe {
+        *(user as *mut bool) = false;
+    }
 }
 
 pub struct Display {
@@ -281,79 +283,83 @@ fn egl_error(what: &str) -> Error {
 }
 
 unsafe fn compile(kind: c_uint, source: &CStr) -> Result<c_uint, Error> {
-    let shader = glCreateShader(kind);
-    let text = source.as_ptr();
-    glShaderSource(shader, 1, &text, ptr::null());
-    glCompileShader(shader);
-    let mut ok = 0;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &mut ok);
-    if ok == 0 {
-        let mut log = [0 as c_char; 512];
-        glGetShaderInfoLog(shader, 511, ptr::null_mut(), log.as_mut_ptr());
-        return Err(format!("shader: {}", CStr::from_ptr(log.as_ptr()).to_string_lossy()).into());
+    unsafe {
+        let shader = glCreateShader(kind);
+        let text = source.as_ptr();
+        glShaderSource(shader, 1, &text, ptr::null());
+        glCompileShader(shader);
+        let mut ok = 0;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &mut ok);
+        if ok == 0 {
+            let mut log = [0 as c_char; 512];
+            glGetShaderInfoLog(shader, 511, ptr::null_mut(), log.as_mut_ptr());
+            return Err(format!("shader: {}", CStr::from_ptr(log.as_ptr()).to_string_lossy()).into());
+        }
+        Ok(shader)
     }
-    Ok(shader)
 }
 
 /// The first card with a connected display: (card, connector, crtc, mode).
 unsafe fn find_output() -> Result<(File, u32, u32, DrmModeModeInfo), Error> {
-    for n in 0..16 {
-        let Ok(card) = OpenOptions::new().read(true).write(true).open(format!("/dev/dri/card{n}")) else {
-            continue;
-        };
-        let fd = card.as_raw_fd();
-        let res = drmModeGetResources(fd);
-        if res.is_null() {
-            continue;
-        }
-        let mut found = None;
-        for i in 0..(*res).count_connectors {
-            let connector = drmModeGetConnector(fd, *(*res).connectors.offset(i as isize));
-            if connector.is_null() {
+    unsafe {
+        for n in 0..16 {
+            let Ok(card) = OpenOptions::new().read(true).write(true).open(format!("/dev/dri/card{n}")) else {
+                continue;
+            };
+            let fd = card.as_raw_fd();
+            let res = drmModeGetResources(fd);
+            if res.is_null() {
                 continue;
             }
-            if (*connector).connection == DRM_MODE_CONNECTED && (*connector).count_modes > 0 {
-                let mode = *(*connector).modes;
-                let mut crtc = 0;
-                let ids: Vec<u32> = std::iter::once((*connector).encoder_id)
-                    .chain((0..(*connector).count_encoders).map(|e| *(*connector).encoders.offset(e as isize)))
-                    .filter(|id| *id != 0)
-                    .collect();
-                for id in ids {
-                    let encoder = drmModeGetEncoder(fd, id);
-                    if encoder.is_null() {
-                        continue;
-                    }
-                    crtc = (*encoder).crtc_id;
-                    if crtc == 0 {
-                        // Not driving anything yet: take the first CRTC it can use.
-                        for c in 0..(*res).count_crtcs {
-                            if (*encoder).possible_crtcs & (1 << c) != 0 {
-                                crtc = *(*res).crtcs.offset(c as isize);
-                                break;
+            let mut found = None;
+            for i in 0..(*res).count_connectors {
+                let connector = drmModeGetConnector(fd, *(*res).connectors.offset(i as isize));
+                if connector.is_null() {
+                    continue;
+                }
+                if (*connector).connection == DRM_MODE_CONNECTED && (*connector).count_modes > 0 {
+                    let mode = *(*connector).modes;
+                    let mut crtc = 0;
+                    let ids: Vec<u32> = std::iter::once((*connector).encoder_id)
+                        .chain((0..(*connector).count_encoders).map(|e| *(*connector).encoders.offset(e as isize)))
+                        .filter(|id| *id != 0)
+                        .collect();
+                    for id in ids {
+                        let encoder = drmModeGetEncoder(fd, id);
+                        if encoder.is_null() {
+                            continue;
+                        }
+                        crtc = (*encoder).crtc_id;
+                        if crtc == 0 {
+                            // Not driving anything yet: take the first CRTC it can use.
+                            for c in 0..(*res).count_crtcs {
+                                if (*encoder).possible_crtcs & (1 << c) != 0 {
+                                    crtc = *(*res).crtcs.offset(c as isize);
+                                    break;
+                                }
                             }
                         }
+                        drmModeFreeEncoder(encoder);
+                        if crtc != 0 {
+                            break;
+                        }
                     }
-                    drmModeFreeEncoder(encoder);
                     if crtc != 0 {
-                        break;
+                        found = Some(((*connector).connector_id, crtc, mode));
                     }
                 }
-                if crtc != 0 {
-                    found = Some(((*connector).connector_id, crtc, mode));
+                drmModeFreeConnector(connector);
+                if found.is_some() {
+                    break;
                 }
             }
-            drmModeFreeConnector(connector);
-            if found.is_some() {
-                break;
+            drmModeFreeResources(res);
+            if let Some((connector, crtc, mode)) = found {
+                return Ok((card, connector, crtc, mode));
             }
         }
-        drmModeFreeResources(res);
-        if let Some((connector, crtc, mode)) = found {
-            return Ok((card, connector, crtc, mode));
-        }
+        Err("no connected display found under /dev/dri".into())
     }
-    Err("no connected display found under /dev/dri".into())
 }
 
 impl Display {
@@ -629,12 +635,14 @@ fn splash_release(socket: &str) -> Option<std::os::unix::net::UnixStream> {
 }
 
 unsafe fn new_texture() -> c_uint {
-    let mut name = 0;
-    glGenTextures(1, &mut name);
-    glBindTexture(GL_TEXTURE_2D, name);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    name
+    unsafe {
+        let mut name = 0;
+        glGenTextures(1, &mut name);
+        glBindTexture(GL_TEXTURE_2D, name);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        name
+    }
 }

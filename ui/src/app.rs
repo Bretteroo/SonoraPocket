@@ -4922,9 +4922,9 @@ impl App {
         let gens: std::collections::BTreeSet<&str> = self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect();
         let mut lines = vec![("Sonora Pocket".to_owned(), app_ok)];
         if gens.len() > 1 {
-            for gen in gens {
-                let ok = !self.state.households.iter().any(|h| h.generation == gen && due(h));
-                lines.push((strings::fill(self.t(Key::DevicesGen), &[("gen", gen)]), ok));
+            for generation in gens {
+                let ok = !self.state.households.iter().any(|h| h.generation == generation && due(h));
+                lines.push((strings::fill(self.t(Key::DevicesGen), &[("gen", generation)]), ok));
             }
         } else {
             lines.push((self.t(Key::SonosDevices).to_owned(), !self.state.households.iter().any(due)));
