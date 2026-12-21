@@ -46,3 +46,149 @@ fn deleting_a_favorite_says_so_once_the_speakers_have_it() {
     app.event(Event::Reply { token, result: Ok("{}".into()) });
     assert_eq!(app.toast, format!("\u{201c}{first}\u{201d} was removed from Sonos Favorites."));
 }
+
+/// The app with the Study's transport changed, and Info & Options opened
+/// on what it plays, every read answered from the sample but those `keep`
+/// names, which are returned unanswered.
+fn info_on_study(change: impl Fn(&mut crate::model::Transport), keep: &[&str]) -> (App, Vec<(u64, String)>) {
+    let mut app = app();
+    let mut state = sample::state();
+    change(&mut state.zones.iter_mut().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap().transport);
+    app.event(Event::Snapshot(Box::new(state)));
+    app.take_requests();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Info & Options");
+    keys(&mut app, &[Input::Select]);
+    let mut kept = Vec::new();
+    for _ in 0..3 {
+        for request in app.take_requests() {
+            if let Request::Get { token, path } = request {
+                if keep.iter().any(|k| path.contains(k)) {
+                    kept.push((token, path));
+                } else {
+                    app.event(Event::Reply { token, result: sample::reply(&path) });
+                }
+            }
+        }
+    }
+    (app, kept)
+}
+
+fn post_for(app: &mut App) -> Vec<(u64, String, serde_json::Value)> {
+    app.take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::PostFor { token, path, body } => Some((token, path, serde_json::from_str(&body).unwrap_or_default())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_favorite_already_kept_is_said_to_be_so_from_the_answer() {
+    let (mut app, _) = info_on_study(|_| {}, &[]);
+    focus(&mut app, "Add Song to Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
+    let sent = post_for(&mut app);
+    assert_eq!(sent[0].1, "/api/zones/RINCON_SAMPLE05/favorite");
+    assert!(app.toast_left <= 0.0, "nothing is said before the answer");
+    app.event(Event::Reply { token: sent[0].0, result: Ok(r#"{"id": "", "title": "Window Seat", "exists": true}"#.into()) });
+    assert_eq!(app.toast, "\u{201c}Window Seat\u{201d} is already in Sonos Favorites.");
+    // Read again, so that the row follows.
+    assert!(app.take_requests().iter().any(|r| matches!(r, Request::Get { path, .. } if path.starts_with("/api/favorites?"))));
+}
+
+#[test]
+fn the_show_on_air_on_tunein_is_added_to_my_radio_shows() {
+    let station = |t: &mut crate::model::Transport| {
+        t.source = "radio".into();
+        t.media_uri = "x-sonosapi-stream:s1?sid=254&flags=8224&sn=0".into();
+        t.title = "Harbor FM".into();
+        t.container_title = "Harbor FM".into();
+        t.artist.clear();
+        t.album.clear();
+        t.stream_show = "Night Desk".into();
+        t.stream_show_id = "p77".into();
+    };
+    let (mut app, _) = info_on_study(station, &[]);
+    assert_eq!(titles(&app), ["Add to My Radio Stations", "Add to My Radio Shows", "Add Station to Sonos Favorites"]);
+    focus(&mut app, "Add to My Radio Shows");
+    keys(&mut app, &[Input::Select]);
+    let sent = post_for(&mut app);
+    assert_eq!(sent[0].1, "/api/radio");
+    assert_eq!(sent[0].2["kind"], "shows");
+    assert_eq!(sent[0].2["title"], "Night Desk");
+    assert_eq!(sent[0].2["url"], "x-sonosapi-stream:p77?sid=254&flags=8224&sn=0");
+    app.event(Event::Reply { token: sent[0].0, result: Ok(r#"{"id": "R:0/1/4", "title": "Night Desk", "exists": false}"#.into()) });
+    assert_eq!(app.toast, "Added Night Desk to My Radio Shows");
+    // Saved already.
+    focus(&mut app, "Add to My Radio Stations");
+    keys(&mut app, &[Input::Select]);
+    let sent = post_for(&mut app);
+    app.event(Event::Reply { token: sent[0].0, result: Ok(r#"{"id": "", "title": "Harbor FM", "exists": true}"#.into()) });
+    assert_eq!(app.toast, "Harbor FM is already in My Radio Stations");
+}
+
+fn service_song(t: &mut crate::model::Transport) {
+    t.media_uri = "x-sonos-http:track%3a1001.flac?sid=9&flags=8232&sn=3".into();
+    t.service_id = Some(9);
+}
+
+#[test]
+fn a_song_goes_into_one_of_the_services_own_playlists_or_a_new_one() {
+    let (mut app, kept) = info_on_study(service_song, &["user-playlists"]);
+    assert!(!titles(&app).iter().any(|t| t.contains("Tidewater Music Playlist")), "no row before the service says it keeps playlists");
+    let (token, path) = &kept[0];
+    assert_eq!(path, "/api/services/9/user-playlists?zone=RINCON_SAMPLE05&probe=true");
+    app.event(Event::Reply { token: *token, result: Ok(r#"{"available": true, "items": []}"#.into()) });
+    focus(&mut app, "Add Song to Tidewater Music Playlist");
+    keys(&mut app, &[Input::Select]);
+    let read = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } => Some((token, path)), _ => None }).unwrap();
+    assert_eq!(read.1, "/api/services/9/user-playlists?zone=RINCON_SAMPLE05");
+    app.event(Event::Reply { token: read.0, result: Ok(r#"{"available": true, "items": [
+        {"id": "pl1", "title": "Road Mix", "owner": "Pat", "art": "", "editable": true},
+        {"id": "pl2", "title": "Their Hits", "owner": "Sam", "art": "", "editable": false}]}"#.into()) });
+    assert_eq!(titles(&app), ["New Playlist", "Road Mix"]);
+    focus(&mut app, "Road Mix");
+    keys(&mut app, &[Input::Select]);
+    let sent = post_for(&mut app);
+    assert_eq!(sent[0].1, "/api/services/9/user-playlists/add");
+    assert_eq!(sent[0].2["item"], "track:1001");
+    assert_eq!(sent[0].2["playlist"], "pl1");
+    assert_eq!(list(&app).kind, Kind::Info, "back on Info & Options");
+    app.event(Event::Reply { token: sent[0].0, result: Ok(r#"{"ok": true, "playlist": "pl1"}"#.into()) });
+    assert_eq!(app.toast, "Added Window Seat to Road Mix.");
+
+    // A new one, named first.
+    focus(&mut app, "Add Song to Tidewater Music Playlist");
+    keys(&mut app, &[Input::Select]);
+    let read = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, .. } => Some(token), _ => None }).unwrap();
+    app.event(Event::Reply { token: read, result: Ok(r#"{"available": true, "items": []}"#.into()) });
+    focus(&mut app, "New Playlist");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Entry(e) if e.title == "Name this Playlist"));
+    keys(&mut app, &[Input::Select, Input::PlayPause]);
+    let sent = post_for(&mut app);
+    assert_eq!(sent[0].2["title"], "q");
+    assert!(sent[0].2.get("playlist").is_none());
+}
+
+#[test]
+fn a_new_sonos_playlist_is_made_then_the_song_added_and_said_once_in() {
+    let (mut app, _) = info_on_study(|_| {}, &[]);
+    focus(&mut app, "Add Song to Sonos Playlist");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(titles(&app), ["New Playlist", "Dinner Party", "Road Trip"]);
+    keys(&mut app, &[Input::Select]);
+    keys(&mut app, &[Input::Select, Input::PlayPause]);
+    let made = post_for(&mut app);
+    assert_eq!(made[0].1, "/api/playlists");
+    assert_eq!(made[0].2["title"], "q");
+    app.event(Event::Reply { token: made[0].0, result: Ok(r#"{"id": "SQ:9", "title": "q"}"#.into()) });
+    let added = post_for(&mut app);
+    assert_eq!(added[0].1, "/api/playlists/add");
+    assert_eq!(added[0].2["id"], "SQ:9");
+    app.event(Event::Reply { token: added[0].0, result: Ok(r#"{"ok": true, "added": 1}"#.into()) });
+    assert_eq!(app.toast, "Added Window Seat to q.");
+}

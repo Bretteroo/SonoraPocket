@@ -1333,8 +1333,8 @@ fn info_and_options_says_what_it_is_and_offers_the_favorite() {
     assert!(titles(&app).contains(&"Remove from Sonos Favorites"), "{:?}", titles(&app));
     focus(&mut app, "Remove from Sonos Favorites");
     keys(&mut app, &[Input::Select]);
-    let sent = posts(&mut app);
-    assert_eq!(sent[0].0, "/api/favorites/remove");
+    let sent: Vec<String> = app.take_requests().into_iter().filter_map(|r| match r { Request::PostFor { path, .. } => Some(path), _ => None }).collect();
+    assert_eq!(sent[0], "/api/favorites/remove");
 }
 
 #[test]

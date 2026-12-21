@@ -89,6 +89,8 @@ pub enum Purpose {
     AccountPass,
     /// A new name for a favorite or a playlist.
     LibName,
+    /// The name of a new playlist the Info item goes into.
+    PlaylistName,
 }
 
 pub struct EntryScreen {

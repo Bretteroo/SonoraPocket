@@ -179,6 +179,9 @@ pub struct Transport {
     /// The show a station says is on air.
     #[serde(deserialize_with = "or_default")]
     pub stream_show: String,
+    /// The provider's id for that show, which Add to My Radio Shows saves.
+    #[serde(deserialize_with = "or_default")]
+    pub stream_show_id: String,
     /// The song the speaker says comes next, where the queue it plays is
     /// not its own (a Connect session's).
     #[serde(deserialize_with = "or_default")]

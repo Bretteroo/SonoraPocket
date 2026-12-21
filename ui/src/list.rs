@@ -187,6 +187,9 @@ pub enum Kind {
     InfoText { sid: i64, item: String, kind: String },
     /// The Sonos playlists, to add the item in Info & Options to one.
     PlaylistPick,
+    /// The account's own playlists on a service (by its id), to add the
+    /// song in Info & Options to one.
+    ServicePlaylists(i64),
     /// An alarm being made or changed, and its pages.
     AlarmEdit,
     AlarmAdvanced,
@@ -253,7 +256,7 @@ impl Kind {
     pub fn fetched(&self) -> bool {
         matches!(
             self,
-            Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Services | Kind::Service { .. } | Kind::Alarms | Kind::SearchResults { .. } | Kind::PlaylistPick | Kind::Scenes | Kind::MyServices(_) | Kind::AvailableServices(_)
+            Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Services | Kind::Service { .. } | Kind::Alarms | Kind::SearchResults { .. } | Kind::PlaylistPick | Kind::ServicePlaylists(_) | Kind::Scenes | Kind::MyServices(_) | Kind::AvailableServices(_)
         ) || matches!(self, Kind::SearchBy(Some(_)))
     }
 }
@@ -324,6 +327,8 @@ pub enum InfoAct {
     RemoveFavorite(String),
     AddMyStation,
     RemoveMyStation(String),
+    /// Save the show on air to TuneIn's My Radio Shows.
+    AddMyShow,
     StartRadio,
     /// A service's own favorite row: add or remove, and its label.
     ServiceFavorite(bool, String),
@@ -453,6 +458,11 @@ pub enum Action {
     InfoDo(InfoAct),
     /// Add the Info item to this Sonos playlist (id, title).
     AddToPlaylist(String, String),
+    /// Add the Info song to this playlist of the service's (id, title).
+    AddToServicePlaylist(String, String),
+    /// Name a new playlist, Sonos' or the service's, and add the Info item
+    /// to it.
+    NewPlaylist,
     /// Open an alarm to change it, or a new one.
     EditAlarm(Option<String>),
     AlarmSet(AlarmChange),

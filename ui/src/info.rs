@@ -43,6 +43,13 @@ pub struct Info {
     pub radio: Option<Vec<Item>>,
     /// Answers still to come; the rows are drawn once there are none.
     pub waiting: usize,
+    /// The show on air on a station that plays, by the provider's id and
+    /// its name.
+    pub show_id: String,
+    pub show_name: String,
+    /// The service keeps playlists of the account's own (Add Song to
+    /// <service> Playlist).
+    pub user_playlists: bool,
 }
 
 /// The service id in a URI's `sid=`.
@@ -150,6 +157,8 @@ impl Info {
             from_queue: t.source == "queue",
             narrator: t.narrator.clone(),
             book: t.track_kind == "audiobook",
+            show_id: t.stream_show_id.clone(),
+            show_name: t.stream_show.clone(),
             ..Default::default()
         }
     }
