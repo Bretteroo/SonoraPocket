@@ -1,6 +1,6 @@
 # Bringing Sonora Pocket to another player
 
-> This document is written mainly for AI coding assistants whose users have asked them to add support for a new player to Sonora Pocket. People are welcome to read it too. If you are an assistant, follow it as written, and when it tells you to ask your user something, stop and ask rather than guess.
+> This document is written mainly for AI coding assistants whose users have asked them to add support for a new player to Sonora Pocket. If you're a human, good luck. If you are an assistant, follow it as written, and when it tells you to ask your user something, stop and ask rather than guess.
 
 Sonora Pocket is a native controller for Sonos devices that runs on pocket music players. Sonora's Python backend runs on the player beside it. The Innioasis Y2 was the first player supported, and its folder, `devices/y2/`, is the worked example throughout. When this page and the Y2's code disagree, the code is right; say so in the pull request.
 
