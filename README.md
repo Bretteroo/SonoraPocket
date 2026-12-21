@@ -41,11 +41,12 @@ It runs on these players:
 - Innioasis Y2 (Amazon [affiliate link](https://www.amazon.com/s?k=Innioasis+Y2&tag=sonora301-20)\*, or [non-affiliate link](https://www.amazon.com/s?k=Innioasis+Y2))
 - Absolutely nothing else.  Yet!
 
-\*Affiliate disclosure: the first Amazon link above is an affiliate link. As an Amazon Associate I earn from qualifying purchases. The second link goes to the same search without it.
-
 A human designed Sonora Pocket and Claude Code built it.
 
 Sonora Pocket is not affiliated with Sonos, Inc.
+
+\*As an Amazon Associate I earn from qualifying purchases. The second link goes to the same place - I just get nothin'.
+
 <br clear="right">
 
 ## What it does
