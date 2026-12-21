@@ -658,6 +658,9 @@ pub struct App {
     /// What a service's page says when Sonora has no login for it, by the
     /// page's id.
     link_needed: HashMap<u64, String>,
+    /// While a page's rows are made: the service's display types, and the
+    /// display type and kind of the item the page is of.
+    browse_lines: (serde_json::Value, String, String),
     /// Places of TuneIn's tree looked into, to know what each holds: the
     /// page they are rows of, and the place.
     city_peeks: HashMap<u64, (u64, String)>,
@@ -1062,6 +1065,7 @@ impl App {
             info_text: None,
             said_tokens: HashMap::new(),
             link_needed: HashMap::new(),
+            browse_lines: (serde_json::Value::Null, String::new(), String::new()),
             city_peeks: HashMap::new(),
             picked: None,
             new_playlist: None,
@@ -3707,27 +3711,77 @@ impl App {
     }
 
     fn item_entry(&self, item: Item, sid: Option<i64>, number: Option<usize>) -> Entry {
-        let detail = match (item.artist.is_empty(), item.album.is_empty()) {
-            (false, false) => format!("{} \u{b7} {}", item.artist, item.album),
-            (false, true) => item.artist.clone(),
-            (true, false) => item.album.clone(),
-            (true, true) => item.summary.clone(),
+        let favorite = item.kind == "favorite";
+        let unavailable = favorite && item.available == Some(false);
+        let restricted = !favorite && !item.is_container && item.can_play == Some(false);
+        let (title, detail) = match number {
+            // A queue row says the artist and the album.
+            Some(_) => (item.title.clone(), [item.artist.as_str(), item.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")),
+            None => self.row_lines(&item),
         };
         // Marked as opening only where a press opens it (Sonora's ItemRow).
-        let container = (!item.playable_leaf() && (item.is_container || item.can_enumerate == Some(true)) && !item.dead()) || (item.kind == "favorite" && !item.browse_id.is_empty() && item.available != Some(false));
-        let mut entry = Entry::new(item.title.clone(), Action::None).detail(detail);
+        let container = (!item.playable_leaf() && (item.is_container || item.can_enumerate == Some(true)) && !item.dead()) || (favorite && !item.browse_id.is_empty() && !unavailable);
+        let mut entry = Entry::new(title, Action::None).detail(detail);
         entry.art = item.art.clone();
+        // A row that cannot be played has CR300's mark in place of its
+        // picture: restricted, or a favorite whose service is gone.
+        if number.is_none() && (restricted || unavailable) {
+            entry.art.clear();
+            entry = entry.lead(if restricted { "Prohibit" } else { "Warning" });
+        }
         match number {
             // A queue row: its number is its place in the queue.
             Some(n) => entry.action = Action::Jump(n as u32),
             None => {
                 entry.mark = if container { Mark::Opens } else { Mark::None };
-                entry.dim = !container && item.uri.is_empty();
+                entry.dim = (!container && item.uri.is_empty()) || restricted || unavailable || item.dead();
                 entry.action = Action::Item(Box::new(item), sid);
             }
         }
         entry.item = true;
         entry
+    }
+
+    /// A browse row's title and what it says under it (CR300's ItemRow and
+    /// subtitleOf): a favorite's description; the lines the service's
+    /// display type names; an episode's date; artist and album; or how
+    /// many items a container holds.
+    fn row_lines(&self, item: &Item) -> (String, String) {
+        let (types, parent_type, parent_kind) = &self.browse_lines;
+        let typed = row_typed_lines(item, types);
+        let title = match &typed {
+            Some((second, true)) => format!("{} / {second}", item.title),
+            _ => item.title.clone(),
+        };
+        if item.kind == "favorite" {
+            return (title, item.description.clone());
+        }
+        let parent_lines: Option<Vec<&str>> = types.get(parent_type.as_str()).and_then(|t| t.get("lines")).and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|v| v.as_str()).collect());
+        let artist_kept = parent_lines.as_ref().is_none_or(|l| l.contains(&"artist"));
+        let kind = if item.item_type.is_empty() { item.kind.as_str() } else { item.item_type.as_str() };
+        if (parent_kind == "artist" || !artist_kept) && kind == "album" {
+            return (title, String::new());
+        }
+        if (parent_kind == "artist" || parent_lines.as_ref().is_some_and(|l| !l.is_empty() && !l.contains(&"artist"))) && !item.is_container && (item.item_type.is_empty() || item.item_type == "track") {
+            return (title, String::new());
+        }
+        if let Some((second, inline)) = typed {
+            return (title, if inline { String::new() } else { second });
+        }
+        if item.semantic_type.starts_with("episode.") && !item.release_date.is_empty() {
+            let day = now_lines::numeric_date(&item.release_date, &self.say());
+            if !day.is_empty() {
+                return (title, day);
+            }
+        }
+        let container = item.is_container && !item.playable_leaf();
+        let by = if item.artist.is_empty() { item.author.as_str() } else { item.artist.as_str() };
+        let line = [by, item.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        if (!container || matches!(kind, "album" | "playlist")) && !line.is_empty() {
+            return (title, line);
+        }
+        let count = item.child_count.filter(|n| *n > 0).map(|n| strings::fill(self.t(if n == 1 { Key::ItemsOne } else { Key::ItemsOther }), &[("count", &n.to_string())])).unwrap_or_default();
+        (title, count)
     }
 
     fn reply(&mut self, token: u64, result: Result<String, String>) {
@@ -4091,8 +4145,8 @@ impl App {
         }
         let Some((screen, fetch)) = self.pending.remove(&token) else { return };
         let Some(at) = self.stack.iter().position(|s| matches!(s, Screen::List(l) if l.id == screen)) else { return };
-        let (kind, had) = match &self.stack[at] {
-            Screen::List(l) => (l.kind.clone(), l.entries.len()),
+        let (kind, had, subject) = match &self.stack[at] {
+            Screen::List(l) => (l.kind.clone(), l.entries.len(), l.subject.as_ref().map(|i| (i.display_type.clone(), i.item_type.clone())).unwrap_or_default()),
             _ => return,
         };
         let sid = match &kind {
@@ -4114,6 +4168,7 @@ impl App {
                 Fetch::Page | Fetch::Whole => {
                     let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                     self.link_needed.remove(&screen);
+                    self.browse_lines = (value.get("display_types").cloned().unwrap_or_default(), subject.0.clone(), subject.1.clone());
                     if let Some(error) = value.get("error") {
                         message = error.get("message").and_then(|m| m.as_str()).unwrap_or("").to_owned();
                         // A service the speakers have but Sonora has no
@@ -4220,6 +4275,7 @@ impl App {
                 }
                 Fetch::Categories(_) | Fetch::Found if !body.is_empty() => {
                     let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    self.browse_lines = (value.get("display_types").cloned().unwrap_or_default(), String::new(), String::new());
                     if let Some(error) = value.get("error") {
                         message = error.get("message").and_then(|m| m.as_str()).unwrap_or("").to_owned();
                     }
@@ -4346,6 +4402,7 @@ impl App {
                 }
             }
         }
+        self.browse_lines = Default::default();
         let first_page = !append && splice.is_none();
         let Screen::List(list) = &mut self.stack[at] else { return };
         list.loading = false;
@@ -9848,6 +9905,30 @@ fn show_picked(t: &mut Transport, number: u32, item: &Item) {
     t.position_waiting = false;
     t.next_title.clear();
     t.next_artist.clear();
+}
+
+/// The lines a service's display type names for a row, past the title,
+/// and whether they go on the title's own line (a container whose type
+/// has no mode); none where the row names no type the service lists
+/// (CR300's linesOf).
+fn row_typed_lines(item: &Item, types: &serde_json::Value) -> Option<(String, bool)> {
+    let name = if item.display_type.is_empty() { item.item_type.as_str() } else { item.display_type.as_str() };
+    let declared = types.get(name)?;
+    let mode = declared.get("mode").and_then(|m| m.as_str()).unwrap_or("");
+    if !matches!(mode, "" | "LIST" | "EDITORIAL") {
+        return None;
+    }
+    let line = |token: &str| match token {
+        "title" => item.title.clone(),
+        "artist" => if item.artist.is_empty() { item.author.clone() } else { item.artist.clone() },
+        "album" => item.album.clone(),
+        "summary" => item.summary.clone(),
+        _ => String::new(),
+    };
+    let lines: Vec<String> = declared.get("lines").and_then(|l| l.as_array()).into_iter().flatten().skip(1).filter_map(|v| v.as_str()).map(line).filter(|s| !s.is_empty()).collect();
+    let second = lines.join(" \u{b7} ");
+    let inline = !second.is_empty() && item.can_play != Some(true) && mode.is_empty();
+    Some((second, inline))
 }
 
 fn off_or_label(locale: usize, seconds: u32, off: &str) -> String {

@@ -381,6 +381,17 @@ pub struct Item {
     /// A track's length, as "h:mm:ss".
     #[serde(deserialize_with = "or_default")]
     pub duration: String,
+    /// What a favorite is, as it was saved ("Spotify Playlist").
+    #[serde(deserialize_with = "or_default")]
+    pub description: String,
+    /// The service's display type for the row, which names its lines.
+    #[serde(deserialize_with = "or_default")]
+    pub display_type: String,
+    /// When an episode came out.
+    #[serde(deserialize_with = "or_default")]
+    pub release_date: String,
+    /// How many items a container holds, where the speakers say.
+    pub child_count: Option<u64>,
     /// A collection with no address of its own, played by these songs.
     #[serde(skip)]
     pub songs: Vec<Item>,

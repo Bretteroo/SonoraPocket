@@ -220,15 +220,32 @@ fn audiobook(tr: &Transport, provider: Option<&Provider>) -> bool {
 /// 'medium'), from the service's "2026-03-09" or "2026-03-09T08:00:00Z";
 /// nothing for what is not a date.
 fn medium_date(text: &str, say: &Say) -> String {
+    let Some((year, month, day)) = local_day(text, say) else { return String::new() };
+    let at = say.locale.min(strings::MEDIUM_DATE.len() - 1);
+    let month = strings::MEDIUM_MONTHS[at][(month as usize).clamp(1, 12) - 1];
+    strings::fill(strings::MEDIUM_DATE[at], &[("y", &year.to_string()), ("m", month), ("dd", &format!("{day:02}")), ("d", &day.to_string())])
+}
+
+/// A date in figures alone, as the language writes one (Intl's numeric
+/// year, month and day), from the service's "2026-03-09" or
+/// "2026-03-09T08:00:00Z"; nothing for what is not a date.
+pub fn numeric_date(text: &str, say: &Say) -> String {
+    let Some((year, month, day)) = local_day(text, say) else { return String::new() };
+    let at = say.locale.min(strings::NUMERIC_DATE.len() - 1);
+    strings::fill(strings::NUMERIC_DATE[at], &[("y", &year.to_string()), ("nn", &format!("{month:02}")), ("n", &month.to_string()), ("dd", &format!("{day:02}")), ("d", &day.to_string())])
+}
+
+/// The day here of a service's date, with or without its time.
+fn local_day(text: &str, say: &Say) -> Option<(i64, i64, i64)> {
     let text = text.trim();
     let (date, time) = match text.split_once(['T', ' ']) {
         Some((d, t)) => (d, Some(t)),
         None => (text, None),
     };
     let mut parts = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
-    let (Some(Some(year)), Some(Some(month)), Some(Some(day))) = (parts.next(), parts.next(), parts.next()) else { return String::new() };
+    let (Some(Some(year)), Some(Some(month)), Some(Some(day))) = (parts.next(), parts.next(), parts.next()) else { return None };
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return String::new();
+        return None;
     }
     let midnight = crate::zones::days(year, month, day) * 86_400;
     let local = match time {
@@ -256,10 +273,7 @@ fn medium_date(text: &str, say: &Say) -> String {
             }
         }
     };
-    let (year, month, day) = crate::zones::date_of(local);
-    let at = say.locale.min(strings::MEDIUM_DATE.len() - 1);
-    let month = strings::MEDIUM_MONTHS[at][(month as usize).clamp(1, 12) - 1];
-    strings::fill(strings::MEDIUM_DATE[at], &[("y", &year.to_string()), ("m", month), ("dd", &format!("{day:02}")), ("d", &day.to_string())])
+    Some(crate::zones::date_of(local))
 }
 
 /// The lines under a piece of music, each with what it is: a queue track

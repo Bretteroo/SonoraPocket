@@ -74,9 +74,9 @@ pub const QUEUE: &str = r#"{"object_id": "Q:0", "start": 0, "returned": 4, "tota
 ]}"#;
 
 const FAVORITES: &str = r#"{"items": [
-  {"id": "FV:2/1", "title": "Morning Coffee", "kind": "playlist", "uri": "x-sample:fav1", "metadata": "<DIDL-Lite/>", "summary": "Playlist"},
-  {"id": "FV:2/2", "title": "Harbor FM", "kind": "station", "uri": "x-sample:fav2", "metadata": "<DIDL-Lite/>", "summary": "Station"},
-  {"id": "FV:2/3", "title": "Glass Harbor", "artist": "The Low Tides", "kind": "album", "uri": "x-sample:fav3", "metadata": "<DIDL-Lite/>"}
+  {"id": "FV:2/1", "title": "Morning Coffee", "kind": "playlist", "uri": "x-sample:fav1", "metadata": "<DIDL-Lite/>", "summary": "Playlist", "description": "Harbor Music Playlist"},
+  {"id": "FV:2/2", "title": "Harbor FM", "kind": "station", "uri": "x-sample:fav2", "metadata": "<DIDL-Lite/>", "summary": "Station", "description": "Harbor Radio Station"},
+  {"id": "FV:2/3", "title": "Glass Harbor", "artist": "The Low Tides", "kind": "album", "uri": "x-sample:fav3", "metadata": "<DIDL-Lite/>", "description": "Album by The Low Tides"}
 ]}"#;
 
 const ALBUMS: &str = r#"{"object_id": "A:ALBUM", "start": 0, "returned": 3, "total": 3, "items": [

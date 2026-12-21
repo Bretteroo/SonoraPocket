@@ -323,6 +323,11 @@ fn main() {
         .collect();
     writeln!(code, "/// Each locale's date in short: {{y}} the year, {{m}} the month, {{d}} the day, {{dd}} the day in two digits.").unwrap();
     writeln!(code, "pub const MEDIUM_DATE: [&str; {}] = {:?};", medium.len(), medium).unwrap();
+    // A date in figures alone, for an episode's row in a list; the medium
+    // date stands in where dates.json was made before it had these.
+    let numeric: Vec<String> = tags.iter().zip(&medium).map(|(t, m)| dates[t]["numeric"].as_str().unwrap_or(m).to_owned()).collect();
+    writeln!(code, "/// Each locale's date in figures: {{y}} the year, {{n}} the month's number, {{nn}} in two digits, {{d}} the day, {{dd}} in two digits.").unwrap();
+    writeln!(code, "pub const NUMERIC_DATE: [&str; {}] = {:?};", numeric.len(), numeric).unwrap();
     writeln!(code, "/// Each locale's months as its short date writes them, January first.").unwrap();
     writeln!(code, "pub const MEDIUM_MONTHS: [[&str; 12]; {}] = {:?};", medium_months.len(), medium_months).unwrap();
     writeln!(code, "/// Each locale's day as words: {{w}} the weekday, {{m}} the month, {{d}} the day.").unwrap();

@@ -435,3 +435,53 @@ fn local_radio_moves_by_a_zip_code_or_a_city_picked_from_tunein_s_places() {
     assert_eq!((body["node"].as_str(), body["city"].as_str()), (Some("c1"), Some("Harborton")));
     assert_eq!(app.toast, "Local radio is now Harborton.");
 }
+
+/// Open Tidewater Music's home and answer it with this body.
+fn service_page(body: &str) -> App {
+    let mut app = app();
+    open_music(&mut app);
+    focus(&mut app, "Tidewater Music");
+    keys(&mut app, &[Input::Select]);
+    let read = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/services/9/browse") => Some(token), _ => None }).unwrap();
+    app.event(Event::Reply { token: read, result: Ok(body.to_owned()) });
+    app
+}
+
+fn detail_of<'a>(app: &'a App, title: &str) -> &'a str {
+    list(app).entries.iter().find(|e| e.title == title).map(|e| e.detail.as_str()).unwrap_or_else(|| panic!("no row {title} in {:?}", titles(app)))
+}
+
+#[test]
+fn browse_rows_say_under_their_titles_what_cr300s_do() {
+    let app = service_page(r#"{"total": 6, "display_types": {"Mixes": {"mode": "", "lines": ["title", "summary"]}, "Shows": {"mode": "LIST", "lines": ["title", "artist", "summary"]}},
+      "items": [
+        {"id": "e1", "title": "Tide Tables", "item_type": "track", "semantic_type": "episode.podcast", "release_date": "2026-03-09", "uri": "x-sonos-http:e1?sid=9", "can_play": true},
+        {"id": "c1", "title": "Deep Cuts", "item_type": "container", "is_container": true, "child_count": 12},
+        {"id": "m1", "title": "Morning Mix", "display_type": "Mixes", "item_type": "container", "is_container": true, "summary": "Fresh each day"},
+        {"id": "s1", "title": "Harbor Hour", "display_type": "Shows", "item_type": "program", "is_container": true, "artist": "Pat Reed", "summary": "Weekly", "uri": "x-sonosapi-radio:s1?sid=9", "can_play": true},
+        {"id": "t1", "title": "Locked Song", "item_type": "track", "uri": "x-sonos-http:t1?sid=9", "can_play": false},
+        {"id": "a1", "title": "Glass Harbor", "item_type": "album", "is_container": true, "artist": "The Low Tides", "uri": "x-rincon-cpcontainer:a1"}
+      ]}"#);
+    assert_eq!(detail_of(&app, "Tide Tables"), "3/9/2026");
+    assert_eq!(detail_of(&app, "Deep Cuts"), "12 items");
+    assert_eq!(detail_of(&app, "Morning Mix / Fresh each day"), "", "a container whose type has no mode reads its lines on one");
+    assert_eq!(detail_of(&app, "Harbor Hour"), "Pat Reed \u{b7} Weekly");
+    assert_eq!(detail_of(&app, "Glass Harbor"), "The Low Tides");
+    let locked = list(&app).entries.iter().find(|e| e.title == "Locked Song").unwrap();
+    assert!(locked.dim && locked.glyph.is_some() && locked.art.is_empty(), "restricted: dim, with the mark in place of a picture");
+}
+
+#[test]
+fn a_favorite_says_what_it_is_and_one_whose_service_is_gone_is_marked() {
+    let mut app = app();
+    open_music(&mut app);
+    focus(&mut app, "Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
+    let read = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/favorites") => Some(token), _ => None }).unwrap();
+    app.event(Event::Reply { token: read, result: Ok(r#"{"items": [
+        {"id": "FV:2/1", "title": "Morning Coffee", "kind": "favorite", "description": "Tidewater Music Playlist", "uri": "x-sample:fav1", "is_container": true},
+        {"id": "FV:2/2", "title": "Gone Station", "kind": "favorite", "description": "Old Radio Station", "uri": "x-sample:fav2", "available": false}]}"#.into()) });
+    assert_eq!(detail_of(&app, "Morning Coffee"), "Tidewater Music Playlist");
+    let gone = list(&app).entries.iter().find(|e| e.title == "Gone Station").unwrap();
+    assert!(gone.dim && gone.glyph.is_some());
+}
