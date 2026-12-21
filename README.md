@@ -38,7 +38,7 @@ Sonora Pocket runs on the player itself, so it needs no Sonora server running on
 
 It runs on these players:
 
-- Innioasis Y2 (Amazon [affiliate link](https://www.amazon.com/s?k=Innioasis+Y2&tag=sonora301-20)\*, or [non-affiliate link](https://www.amazon.com/s?k=Innioasis+Y2))
+- Innioasis Y2 ($50-60 on Amazon) [ [affiliate link](https://www.amazon.com/s?k=Innioasis+Y2&tag=sonora301-20)\* | [non-affiliate link](https://www.amazon.com/s?k=Innioasis+Y2) ]
 - Absolutely nothing else.  Yet!
 
 A human designed Sonora Pocket and Claude Code built it.
@@ -60,7 +60,7 @@ It's a hardware port of CR300, the virtual handheld device that ships with Sonor
 
 ## Styles
 
-Sonora Pocket includes 48 visual 'styles', reworked for the smaller screen.  Some animated, some not.
+Sonora Pocket includes 48 visual 'styles'. Some animated, some not.
 
 <p align="center">
   <img src="docs/images/y2-style-poolside.webp" alt="A blue player in Poolside, turning through the rooms on the home screen" width="135">
@@ -84,7 +84,7 @@ Once installed via USB, updating Sonora Pocket is handled on the device itself o
 
 ## Future Devices
 
-Pull requests that add support for additional hardware devices are welcome. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains how to build that support.
+Pull requests that add support for additional hardware devices are welcome. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains how you or your robot can build that support.
 
 For a new device to be accepted into the project, it must:
 - **Have physical controls**.
