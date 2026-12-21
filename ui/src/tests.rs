@@ -2830,7 +2830,7 @@ fn joining_a_network_before_any_speakers_are_known_asks_the_backend_to_look_now(
 }
 
 #[test]
-fn ok_while_the_volume_shows_mutes_and_unmutes_the_room_or_the_whole_group() {
+fn ok_while_the_volume_shows_mutes_and_unmutes_a_room_alone() {
     let mut app = app();
     keys(&mut app, &[Input::Select]);
     assert!(matches!(app.top(), Screen::Now));
@@ -2850,15 +2850,36 @@ fn ok_while_the_volume_shows_mutes_and_unmutes_the_room_or_the_whole_group() {
     keys(&mut app, &[Input::Select]);
     assert_eq!(posts(&mut app), []);
     assert_eq!(list(&app).kind, Kind::NowMenu);
-    // A group is muted whole.
-    let mut app = self::app();
+}
+
+#[test]
+fn ok_while_a_groups_volume_shows_opens_every_rooms_volume_as_in_cr300() {
+    let mut app = app();
     focus(&mut app, "Gym + Loft");
     keys(&mut app, &[Input::Select, Input::VolumeDown]);
     posts(&mut app);
+    assert!(app.volume_shown > 0.0);
+    keys(&mut app, &[Input::Select]);
+    assert!(posts(&mut app).is_empty(), "nothing is muted");
+    assert_eq!(list(&app).kind, Kind::Mixer);
+    assert_eq!(list(&app).title, "Volume");
+    assert_eq!(titles(&app), ["Group", "Gym", "Loft"]);
+    assert_eq!(app.volume_shown, 0.0, "the bar is put away");
+    // OK takes hold of a room, and Back lets go, then leaves the page.
+    focus(&mut app, "Gym");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.mixer_held.is_some());
+    keys(&mut app, &[Input::Back]);
+    assert!(app.mixer_held.is_none());
+    assert_eq!(list(&app).kind, Kind::Mixer);
+    keys(&mut app, &[Input::Back]);
+    assert!(matches!(app.top(), Screen::Now));
+    // The group is muted from the Mute row of its menu, as in CR300.
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Mute");
     keys(&mut app, &[Input::Select]);
     let sent = posts(&mut app);
-    assert_eq!(sent.len(), 1);
-    assert!(sent[0].0.ends_with("/mute") && sent[0].1 == "{\"muted\":true,\"group\":true}", "{sent:?}");
+    assert!(sent.iter().any(|(path, body)| path.ends_with("/mute") && body == "{\"muted\":true,\"group\":true}"), "{sent:?}");
 }
 
 #[test]
