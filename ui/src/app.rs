@@ -655,6 +655,9 @@ pub struct App {
     info_tokens: HashMap<u64, InfoPart>,
     info_text: Option<String>,
     said_tokens: HashMap<u64, Said>,
+    /// What a service's page says when Sonora has no login for it, by the
+    /// page's id.
+    link_needed: HashMap<u64, String>,
     picked: Option<Picked>,
     /// A new Sonos playlist asked for, by its name, for the Info item to go
     /// into once the speakers have made it.
@@ -1055,6 +1058,7 @@ impl App {
             info_tokens: HashMap::new(),
             info_text: None,
             said_tokens: HashMap::new(),
+            link_needed: HashMap::new(),
             picked: None,
             new_playlist: None,
             scenes: serde_json::Value::Null,
@@ -1533,6 +1537,9 @@ impl App {
     pub(crate) fn prose(&self, list: &ListScreen) -> String {
         if list.kind == Kind::Lyrics && !self.settings.lyrics_agreed {
             return self.t(Key::LyricsNotice).to_owned();
+        }
+        if let Some(words) = self.link_needed.get(&list.id) {
+            return words.clone();
         }
         match &list.kind {
             Kind::Info => return self.info_prose(),
@@ -4097,8 +4104,15 @@ impl App {
             Ok(body) => match fetch {
                 Fetch::Page | Fetch::Whole => {
                     let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    self.link_needed.remove(&screen);
                     if let Some(error) = value.get("error") {
                         message = error.get("message").and_then(|m| m.as_str()).unwrap_or("").to_owned();
+                        // A service the speakers have but Sonora has no
+                        // login for: CR300's words, and a row that links it.
+                        if let (Some(sid), true) = (sid, error.get("needs_auth").and_then(|v| v.as_bool()) == Some(true)) {
+                            message.clear();
+                            entries.extend(self.needs_link(screen, sid));
+                        }
                     }
                     // A service's home that comes as shelves (Sonos Radio's):
                     // a shelf with an id is one plain row that opens it, with
@@ -4257,7 +4271,7 @@ impl App {
         }
         // A source's own list begins with Search, which searches that source.
         if let Kind::Service { sid, item } = &kind {
-            if item == "root" && !append && message.is_empty() {
+            if item == "root" && !append && message.is_empty() && !self.link_needed.contains_key(&screen) {
                 entries.insert(0, Entry::opens(self.t(Key::Search).to_owned(), Kind::SearchBy(Some(*sid))).bare());
             }
             // Radio's own rows lead its list: the stations and shows kept,
@@ -6944,6 +6958,20 @@ impl App {
         let done = strings::fill(self.t(Key::AddedToPlaylist), &[("playlist", playlist)]);
         // The answer names the playlist, not the song.
         self.post_said(path, body.to_string(), Said { done: strings::fill(&done, &[("title", &song)]), exists: None, title: song, failed: None, info: false });
+    }
+
+    /// A service's page that Sonora cannot read without its own login: the
+    /// words for the page's left, and the row that sets the service up.
+    fn needs_link(&mut self, page: u64, sid: i64) -> Option<Entry> {
+        let room = self.browse_room();
+        let household = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)).map(|h| (h.id.clone(), h.generation.clone()))?;
+        let name = self.service_name(sid);
+        let generation = if household.1.is_empty() { "S1".to_owned() } else { household.1.clone() };
+        self.link_needed.insert(page, strings::fill(self.t(Key::NeedsLinkBody), &[("service", &name), ("gen", &generation)]));
+        let account = self.service_account.get(&sid).cloned().unwrap_or_default();
+        let again = self.service(&household.0, sid, &account, true).is_some();
+        let title = strings::fill(self.t(Key::LinkSetUp), &[("service", &name)]);
+        Some(Entry::opens(title, Kind::ServiceLink(household.0, sid, account, again)))
     }
 
     /// Send a change, and say how it went once the backend answers.

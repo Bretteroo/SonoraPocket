@@ -380,3 +380,18 @@ fn save_queue_offers_the_queues_source_or_the_weekdays_mix() {
     let Screen::Entry(entry) = app.top() else { panic!("no keyboard") };
     assert_eq!(entry.text, "Glass Harbor");
 }
+
+#[test]
+fn a_service_sonora_has_no_login_for_says_so_and_offers_to_set_it_up() {
+    let mut app = app();
+    open_music(&mut app);
+    focus(&mut app, "Tidewater Music");
+    keys(&mut app, &[Input::Select]);
+    let read = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/services/9/browse") => Some(token), _ => None }).unwrap();
+    app.event(Event::Reply { token: read, result: Ok(r#"{"items": [], "total": 0, "error": {"message": "Tidewater Music needs a login", "needs_auth": true}}"#.into()) });
+    assert_eq!(titles(&app), ["Set up Tidewater Music"]);
+    let words = app.prose(list(&app));
+    assert!(words.starts_with("Tidewater Music is linked to your Sonos S2 system."), "{words}");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(&list(&app).kind, Kind::ServiceLink(h, 9, _, _) if h == "Sonos_SAMPLE"));
+}

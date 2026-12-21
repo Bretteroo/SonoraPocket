@@ -376,6 +376,7 @@ AuthAnonymous = desk.add.auth.Anonymous
 AuthAppLink = desk.add.auth.AppLink
 AuthDeviceLink = desk.add.auth.DeviceLink
 LinkSetUp = c3.link.setUp
+NeedsLinkBody = desk.browse.needsLink.body
 LinkLinking = desk.add.linking
 LinkStarting = desk.add.starting
 LinkNeedsApp = desk.add.needsApp
