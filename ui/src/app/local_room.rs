@@ -1288,6 +1288,13 @@ impl App {
         }
     }
 
+    /// Seconds left on the room's own sleep timer, which no speaker keeps:
+    /// shown wherever a speaker's is, and among every room's.
+    pub(super) fn local_sleep_left(&self) -> Option<i64> {
+        let at = self.local.as_ref()?.sleep_at?;
+        Some(at - self.now_utc).filter(|s| *s > 0)
+    }
+
     /// Pause the player's own output, if it plays (Pause All, the sleep timer).
     pub(super) fn local_pause(&mut self) {
         let Some(local) = &mut self.local else { return };
@@ -2278,5 +2285,36 @@ mod tests {
         app.take_requests();
         app.tick(20.0);
         assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Get { path, .. } if path.starts_with("/api/stream/title"))), "a track of a list");
+    }
+
+    #[test]
+    fn the_players_own_sleep_timer_shows_wherever_a_timer_does() {
+        let mut app = app();
+        app.local_command("sleep", r#"{"duration":"0:15:00"}"#);
+        assert_eq!(app.sleep_seconds(), Some(900));
+        app.now_utc += 60;
+        assert_eq!(app.sleep_seconds(), Some(840));
+        // Its own page asks no speaker for it, and every room's lists it.
+        let title = app.t(Key::AlarmsTimers).to_owned();
+        app.push(Kind::AlarmsTimers(false), title.clone(), None);
+        assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Get { path, .. } if path.contains(LOCAL_UUID))));
+        app.push(Kind::AlarmsTimers(true), title, None);
+        let token = app
+            .take_requests()
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Get { token, path } if path == "/api/sleep" => Some(token),
+                _ => None,
+            })
+            .expect("every room's timers");
+        app.event(Event::Reply { token, result: Ok(r#"{"items":[{"zone":"RINCON_SAMPLE01","remaining":"0:20:00"}]}"#.to_owned()) });
+        let all = app.sleep_all_left();
+        assert!(all.contains(&(LOCAL_UUID.to_owned(), 840)), "{all:?}");
+        assert!(all.iter().any(|(u, _)| u == "RINCON_SAMPLE01"));
+        // Set from that list while a speaker is in hand, it stays the player's.
+        app.sleep_for = Some(LOCAL_UUID.to_owned());
+        app.act(Action::Sleep(0), Kind::Sleep);
+        assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Post { path, .. } | Request::PostFor { path, .. } if path.contains("/sleep"))));
+        assert_eq!(app.local_sleep_left(), None);
     }
 }

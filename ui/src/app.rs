@@ -1617,7 +1617,7 @@ impl App {
     /// Tell the app the time: seconds since 1970, UTC.
     pub fn set_clock(&mut self, now_utc: i64) {
         // A new second moves the clock's ring, and the sleep timer's count.
-        let counting = matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::AlarmsTimers(_)) && (self.sleep_left.is_some() || !self.sleep_all.is_empty()));
+        let counting = matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::AlarmsTimers(_)) && (self.sleep_left.is_some() || !self.sleep_all.is_empty() || self.local_sleep_left().is_some()));
         // A scene's time left counts down on its page.
         let scene_clock = matches!(self.top(), Screen::List(l) if l.kind == Kind::Scenes)
             && self.scenes.get("active").and_then(|a| a.as_object()).is_some_and(|a| a.values().any(|v| v.get("ends").is_some_and(|e| !e.is_null())));
@@ -2066,12 +2066,18 @@ impl App {
     }
 
     /// Every room's sleep timer still running, and the seconds it has left.
+    /// The player's own room keeps its timer here, and is listed with the
+    /// speakers' (Sonora's sleepTimers).
     fn sleep_all_left(&self) -> Vec<(String, i64)> {
         let gone = self.now_utc - self.sleep_all_at;
-        self.sleep_all.iter().map(|(u, s)| (u.clone(), s - gone)).filter(|(_, s)| *s > 0).collect()
+        let speakers = self.sleep_all.iter().filter(|(u, _)| u != LOCAL_UUID).map(|(u, s)| (u.clone(), s - gone)).filter(|(_, s)| *s > 0);
+        speakers.chain(self.local_sleep_left().map(|s| (LOCAL_UUID.to_owned(), s))).collect()
     }
 
     fn sleep_seconds(&self) -> Option<i64> {
+        if self.is_local() {
+            return self.local_sleep_left();
+        }
         let (left, at) = self.sleep_left?;
         Some(left - (self.now_utc - at)).filter(|s| *s > 0)
     }
@@ -8265,6 +8271,7 @@ impl App {
                 let mine = self.controlled().map(|z| z.uuid.clone());
                 let room = self.sleep_for.take().or_else(|| mine.clone().filter(|_| !self.is_local()));
                 match &room {
+                    Some(uuid) if uuid == LOCAL_UUID => self.local_command("sleep", &body),
                     Some(uuid) if Some(uuid) != mine.as_ref() => self.post(format!("/api/zones/{}/sleep", encode(uuid)), body),
                     _ => self.zone_post("sleep", body),
                 }
@@ -8949,7 +8956,7 @@ impl App {
         if let Some((_, age)) = self.volume_local {
             sooner(VOLUME_HOLD - age);
         }
-        if matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::AlarmsTimers(_)) && (self.sleep_left.is_some() || !self.sleep_all.is_empty())) {
+        if matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::AlarmsTimers(_)) && (self.sleep_left.is_some() || !self.sleep_all.is_empty() || self.local_sleep_left().is_some())) {
             sooner(0.25);
         }
         if self.sleep_shown() != (false, false) {
