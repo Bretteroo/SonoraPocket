@@ -502,6 +502,21 @@ enum InfoPart {
     UserPlaylists,
 }
 
+/// A song just chosen in the queue, shown at once: the room, its place in
+/// the queue, the room's own transport under it, and how long it has
+/// shown.
+struct Picked {
+    uuid: String,
+    number: u32,
+    item: Item,
+    real: Transport,
+    age: f32,
+}
+
+/// How long a song chosen in the queue is shown before the room has to
+/// say it is on it (CR300's Player).
+const PICKED_WAIT: f32 = 4.0;
+
 /// What to say once a change is done, from the backend's answer: the
 /// words when it was made, and when it was there already, with `{title}`
 /// the name the answer gives or else this one. `failed` is said where the
@@ -640,6 +655,7 @@ pub struct App {
     info_tokens: HashMap<u64, InfoPart>,
     info_text: Option<String>,
     said_tokens: HashMap<u64, Said>,
+    picked: Option<Picked>,
     /// A new Sonos playlist asked for, by its name, for the Info item to go
     /// into once the speakers have made it.
     new_playlist: Option<(u64, String)>,
@@ -1039,6 +1055,7 @@ impl App {
             info_tokens: HashMap::new(),
             info_text: None,
             said_tokens: HashMap::new(),
+            picked: None,
             new_playlist: None,
             scenes: serde_json::Value::Null,
             scene_tokens: HashMap::new(),
@@ -1952,6 +1969,7 @@ impl App {
         }
         self.place_local();
         self.local_resume();
+        self.keep_picked();
         self.have_state = true;
         self.settle_room();
         self.sync_position();
@@ -1982,11 +2000,41 @@ impl App {
             Some(slot) => *slot = *zone,
             None => self.state.zones.push(*zone),
         }
+        self.keep_picked();
         if is_lead {
             self.sync_position();
         }
         self.watch_alarms();
         self.refresh(|_| false);
+    }
+
+    /// A song chosen in the queue stays shown over what the room says
+    /// until the room is on it; the room's own word is kept under it.
+    fn keep_picked(&mut self) {
+        let Some(picked) = &mut self.picked else { return };
+        let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == picked.uuid) else { return };
+        if zone.transport.track_number == picked.number {
+            self.picked = None;
+            return;
+        }
+        picked.real = zone.transport.clone();
+        show_picked(&mut zone.transport, picked.number, &picked.item);
+    }
+
+    /// The room's own word again, once a chosen song has shown long enough.
+    fn tick_picked(&mut self, dt: f32) -> bool {
+        let Some(picked) = &mut self.picked else { return false };
+        picked.age += dt;
+        if picked.age < PICKED_WAIT {
+            return false;
+        }
+        let Some(picked) = self.picked.take() else { return false };
+        if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == picked.uuid) {
+            zone.transport = picked.real;
+        }
+        self.sync_position();
+        self.refresh(|_| false);
+        true
     }
 
     /// Ask the queue for the songs after and before this one, while Now
@@ -8165,6 +8213,16 @@ impl App {
                 if from != Kind::Queue {
                     self.pop();
                 }
+                // The song chosen shows at once, from its start, until the
+                // room says it is on it (CR300's picked).
+                if let (false, Some(item), Some(uuid)) = (self.is_local(), self.queue_items.get(&n).cloned(), self.controlled().map(|z| z.uuid.clone())) {
+                    if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) {
+                        let real = zone.transport.clone();
+                        show_picked(&mut zone.transport, n, &item);
+                        self.picked = Some(Picked { uuid, number: n, item, real, age: 0.0 });
+                        self.sync_position();
+                    }
+                }
                 // The song chosen, playing: on to Now Playing, as Sonora's
                 // queue does.
                 self.stack.push(Screen::Now);
@@ -8886,6 +8944,7 @@ impl App {
         let dt = real_dt.min(0.25);
         self.fm_watch();
         let mut dirty = std::mem::take(&mut self.dirty);
+        dirty |= self.tick_picked(real_dt);
         // Left alone, Now Playing's menu goes and the cover takes the
         // screen, as CR300's does.
         if self.menu_can_go() {
@@ -9641,6 +9700,29 @@ const TICK_MS: u16 = 60;
 /// The buzz that says a charger is plugged in.
 const PLUGGED_MS: u16 = 180;
 
+
+/// A transport read as already on a song chosen in the queue, from its
+/// start.
+fn show_picked(t: &mut Transport, number: u32, item: &Item) {
+    t.title = item.title.clone();
+    t.artist = item.artist.clone();
+    t.album = item.album.clone();
+    t.album_art_uri.clear();
+    t.provider_art_uri = item.art.clone();
+    t.track_number = number;
+    if !item.uri.is_empty() {
+        t.track_uri = item.uri.clone();
+    }
+    if !item.duration.is_empty() {
+        t.track_duration = item.duration.clone();
+    }
+    t.rel_time = "0:00:00".to_owned();
+    t.position_age = 0.0;
+    t.position_exact = true;
+    t.position_waiting = false;
+    t.next_title.clear();
+    t.next_artist.clear();
+}
 
 fn off_or_label(locale: usize, seconds: u32, off: &str) -> String {
     if seconds == 0 { off.to_owned() } else { sleep_label(locale, seconds) }

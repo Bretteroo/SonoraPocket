@@ -310,3 +310,29 @@ fn a_room_opens_on_its_cover_only_while_it_plays_and_otherwise_on_its_menu() {
     assert!(matches!(app.top(), Screen::List(l) if l.kind == Kind::NowMenu));
     assert_eq!(list(&app).focused().unwrap().title, "Music");
 }
+
+#[test]
+fn a_song_chosen_in_the_queue_shows_at_once_until_the_room_is_on_it_or_four_seconds_pass() {
+    let mut app = app();
+    let asked = open_queue(&mut app);
+    app.event(Event::Reply { token: asked_token(&asked), result: sample::reply("/api/queue/") });
+    focus(&mut app, "Salt and Static");
+    app.input(Input::Select);
+    assert!(matches!(app.top(), Screen::Now));
+    let t = &app.controlled().unwrap().transport;
+    assert_eq!((t.title.as_str(), t.track_number, t.rel_time.as_str()), ("Salt and Static", 4, "0:00:00"));
+    // The room still says the old song: the chosen one stays.
+    let mut zone = sample::state().zones.into_iter().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap();
+    app.event(Event::Zone(Box::new(zone.clone())));
+    assert_eq!(app.controlled().unwrap().transport.title, "Salt and Static");
+    app.tick(2.0);
+    app.tick(2.1);
+    assert_eq!(app.controlled().unwrap().transport.title, "Window Seat", "the room's own word after four seconds");
+    // Once the room is on it, the room's word is shown as it comes.
+    zone.transport.track_number = 4;
+    zone.transport.title = "Salt and Static".into();
+    app.event(Event::Zone(Box::new(zone.clone())));
+    zone.transport.title = "Salt and Static (Live)".into();
+    app.event(Event::Zone(Box::new(zone)));
+    assert_eq!(app.controlled().unwrap().transport.title, "Salt and Static (Live)");
+}

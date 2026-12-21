@@ -374,6 +374,9 @@ pub struct Item {
     pub podcast: String,
     #[serde(deserialize_with = "or_default")]
     pub semantic_type: String,
+    /// A track's length, as "h:mm:ss".
+    #[serde(deserialize_with = "or_default")]
+    pub duration: String,
     /// A collection with no address of its own, played by these songs.
     #[serde(skip)]
     pub songs: Vec<Item>,
