@@ -170,6 +170,10 @@ pub(crate) const LOGO_ART: u32 = 32;
 /// lacked the playing one's logo, doubling each time up to the longest.
 const SERVICES_FIRST_WAIT: f32 = 5.0;
 const SERVICES_LONGEST_WAIT: f32 = 120.0;
+/// While a sleep timer shows, it is read again this often, as Sonora's
+/// useSleepTimer and useSleepTimers do, so the countdown stays near the
+/// speakers' own.
+const SLEEP_READ_EVERY: f32 = 30.0;
 /// How long the search for speakers goes on, with Wi-Fi up, before OK is
 /// offered to choose another network.
 const SEARCH_HINT_AFTER: f32 = 30.0;
@@ -716,6 +720,8 @@ pub struct App {
     sleep_all: Vec<(String, i64)>,
     sleep_all_at: i64,
     sleep_all_token: Option<u64>,
+    /// How long until the sleep timers shown are read again.
+    sleep_read_in: f32,
     /// The Sonos account, once the backend has said: whether it is signed
     /// in, and with which email.
     pub(crate) account: Option<(bool, String)>,
@@ -1039,6 +1045,7 @@ impl App {
             sleep_all: Vec::new(),
             sleep_all_at: 0,
             sleep_all_token: None,
+            sleep_read_in: SLEEP_READ_EVERY,
             account: None,
             account_token: None,
             account_error: String::new(),
@@ -4261,7 +4268,43 @@ impl App {
             }
             Event::Notice { kind, zone } => {
                 let ours = zone.is_empty() || self.coordinator_of(&zone).map(|z| &z.uuid) == self.controlled().map(|z| &z.uuid);
+                let open = |app: &Self, which: &dyn Fn(&Kind) -> bool| app.stack.iter().any(|s| matches!(s, Screen::List(l) if which(&l.kind)));
                 match kind.as_str() {
+                    // A timer set, cleared, or run out, here or elsewhere:
+                    // the timers shown are read again.
+                    "sleep" => {
+                        let every = open(self, &|k| *k == Kind::AlarmsTimers(true));
+                        let room = open(self, &|k| matches!(k, Kind::AlarmsTimers(_) | Kind::Sleep | Kind::NowMenu));
+                        self.read_sleep(every, room);
+                    }
+                    // A service linked or removed, here or elsewhere: the
+                    // lists of services, and Music, are read again.
+                    "services" => {
+                        self.refresh(|k| matches!(k, Kind::Services | Kind::MyServices(_) | Kind::AvailableServices(_)));
+                        if self.have_state && self.services_token.is_none() && (!self.services.is_null() || open(self, &|k| *k == Kind::Music)) {
+                            let token = self.next_id;
+                            self.next_id += 1;
+                            self.services_token = Some(token);
+                            self.requests.push(Request::Get { token, path: "/api/services".to_owned() });
+                        }
+                    }
+                    // A share added or removed, or an index begun or done:
+                    // every system's library read so far is read again,
+                    // which brings Music's library row and the library's
+                    // pages up to date.
+                    "library" => {
+                        let known: Vec<String> = self.library.keys().filter(|h| !self.library_tokens.values().any(|t| t == *h)).cloned().collect();
+                        for household in known {
+                            self.library_read(&household);
+                        }
+                    }
+                    // An update found for the speakers, or begun: read again
+                    // wherever it has been read or shows.
+                    "softwareUpdate" => {
+                        if !self.speaker_updates.is_empty() || open(self, &|k| matches!(k, Kind::Settings | Kind::Updates | Kind::Music)) {
+                            self.ask_speaker_updates(false);
+                        }
+                    }
                     "queue" if ours => self.refresh(|k| *k == Kind::Queue),
                     "favorites" => self.refresh(|k| *k == Kind::Favorites),
                     "playlists" => self.refresh(|k| *k == Kind::Playlists),
@@ -4686,6 +4729,40 @@ impl App {
     pub(crate) fn ringing(&self) -> Option<&Zone> {
         let mine = self.controlled().filter(|z| z.transport.alarm_running || z.transport.snooze_running);
         mine.or_else(|| self.household_zones().into_iter().find(|z| z.is_coordinator && z.transport.alarm_running))
+    }
+
+    /// Read the sleep timers: every room's (`every`), and the room in
+    /// hand's (`room`), unless that is this player's own, whose timer is
+    /// kept here.
+    fn read_sleep(&mut self, every: bool, room: bool) {
+        self.sleep_read_in = SLEEP_READ_EVERY;
+        if every && self.sleep_all_token.is_none() {
+            let token = self.next_id;
+            self.next_id += 1;
+            self.sleep_all_token = Some(token);
+            self.requests.push(Request::Get { token, path: "/api/sleep".to_owned() });
+        }
+        if room && self.sleep_token.is_none() {
+            if let Some(uuid) = self.controlled().map(|z| z.uuid.clone()).filter(|u| u != LOCAL_UUID) {
+                let token = self.next_id;
+                self.next_id += 1;
+                self.sleep_token = Some(token);
+                self.requests.push(Request::Get { token, path: format!("/api/zones/{}/sleep", encode(&uuid)) });
+            }
+        }
+    }
+
+    /// Which sleep timers the page on top shows and keeps reading, every
+    /// room's and the room in hand's: every room's all the while, the
+    /// room's while it has one running.
+    fn sleep_shown(&self) -> (bool, bool) {
+        let Screen::List(l) = self.top() else { return (false, false) };
+        let running = self.sleep_left.is_some();
+        match l.kind {
+            Kind::AlarmsTimers(true) => (true, running),
+            Kind::AlarmsTimers(false) | Kind::Sleep | Kind::NowMenu => (false, running),
+            _ => (false, false),
+        }
     }
 
     /// Read the scenes again, as CR300 does whenever they change: the
@@ -6739,6 +6816,11 @@ impl App {
             }
             self.ask_speaker_updates(true);
         }
+        // Now Playing's list shows the room's sleep timer, read as it
+        // opens, as Sonora's useSleepTimer reads it.
+        if list.kind == Kind::NowMenu {
+            self.read_sleep(false, true);
+        }
         // Now Playing's list reads a soundbar's switches.
         if list.kind == Kind::NowMenu {
             if let Some(uuid) = self.controlled().filter(|z| z.transport.source == "tv").map(|z| z.uuid.clone()) {
@@ -6822,19 +6904,8 @@ impl App {
         if matches!(list.kind, Kind::ControllerAdvanced | Kind::Account) && self.account_token.is_none() {
             self.account_ask("/api/cloud/status", String::new(), false);
         }
-        if list.kind == Kind::AlarmsTimers(true) {
-            let token = self.next_id;
-            self.next_id += 1;
-            self.sleep_all_token = Some(token);
-            self.requests.push(Request::Get { token, path: "/api/sleep".to_owned() });
-        }
-        if matches!(list.kind, Kind::AlarmsTimers(_)) {
-            if let Some(uuid) = self.controlled().map(|z| z.uuid.clone()) {
-                let token = self.next_id;
-                self.next_id += 1;
-                self.sleep_token = Some(token);
-                self.requests.push(Request::Get { token, path: format!("/api/zones/{}/sleep", encode(&uuid)) });
-            }
+        if let Kind::AlarmsTimers(every) = list.kind {
+            self.read_sleep(every, true);
         }
         if let Kind::InfoText { sid, item, kind } = &list.kind {
             self.info_text = None;
@@ -8312,6 +8383,16 @@ impl App {
             }
         }
         self.want_next_song();
+        // The sleep timers shown are read again now and then.
+        let (every, room) = self.sleep_shown();
+        if every || room {
+            self.sleep_read_in -= real_dt;
+            if self.sleep_read_in <= 0.0 {
+                self.read_sleep(every, room);
+            }
+        } else {
+            self.sleep_read_in = SLEEP_READ_EVERY;
+        }
         // A quiet scene's question waits for a game to go; once put, it is
         // done with when its page is.
         match &self.scene_quiet {
@@ -8668,6 +8749,9 @@ impl App {
         }
         if matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::AlarmsTimers(_)) && (self.sleep_left.is_some() || !self.sleep_all.is_empty())) {
             sooner(0.25);
+        }
+        if self.sleep_shown() != (false, false) {
+            sooner(self.sleep_read_in.max(0.0));
         }
         if self.shows_now() && self.controlled().is_some_and(|z| z.transport.is_playing) {
             sooner(1.0 - self.position.fract());

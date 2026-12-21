@@ -418,7 +418,7 @@ pub fn parse_message(text: &str) -> Option<Event> {
             name: text_of(&value, "name"),
             over: value.get("over").and_then(|v| v.as_bool()).unwrap_or(false),
         }),
-        "queue" | "favorites" | "playlists" | "radio" | "alarms" | "sleep" | "scenes" => Some(Event::Notice { kind, zone: text_of(&value, "zone") }),
+        "queue" | "favorites" | "playlists" | "radio" | "alarms" | "sleep" | "scenes" | "services" | "library" | "softwareUpdate" => Some(Event::Notice { kind, zone: text_of(&value, "zone") }),
         _ => None,
     }
 }
@@ -495,6 +495,10 @@ mod tests {
         assert!(matches!(quiet, Some(Event::SceneQuiet { key, name, over: false }) if key == "sc2" && name == "Evening"));
         let over = parse_message(r#"{"type":"sceneQuiet","key":"sc2","over":true}"#);
         assert!(matches!(over, Some(Event::SceneQuiet { key, over: true, .. }) if key == "sc2"));
+        for kind in ["sleep", "services", "library", "softwareUpdate"] {
+            let notice = parse_message(&format!(r#"{{"type":"{kind}","household":"Sonos_X"}}"#));
+            assert!(matches!(notice, Some(Event::Notice { kind: k, .. }) if k == kind), "{kind}");
+        }
         assert!(parse_message(r#"{"type":"nothing we know"}"#).is_none());
         assert!(parse_message("not json").is_none());
     }

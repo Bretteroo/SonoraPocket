@@ -3053,3 +3053,98 @@ fn no_or_back_leaves_a_quiet_scene_on_and_the_backend_can_take_the_question_back
     app.tick(0.5);
     assert_eq!(list(&app).kind, Kind::Rooms);
 }
+
+/// Answer the read of this path with this body.
+fn answer_get(app: &mut App, requests: &[Request], start: &str, body: &str) {
+    let token = requests
+        .iter()
+        .find_map(|r| match r {
+            Request::Get { token, path } if path.starts_with(start) => Some(*token),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no read of {start}: {requests:?}"));
+    app.event(Event::Reply { token, result: Ok(body.into()) });
+}
+
+#[test]
+fn sleep_timers_are_read_again_on_the_push_and_every_thirty_seconds() {
+    let mut app = app();
+    // From Settings, every room's timers.
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Alarms & Timers");
+    keys(&mut app, &[Input::Select]);
+    let asked = app.take_requests();
+    answer_get(&mut app, &asked, "/api/sleep", r#"{"items": []}"#);
+    answer_get(&mut app, &asked, &format!("{STUDY}/sleep"), r#"{"remaining": ""}"#);
+    assert!(titles(&app).iter().any(|t| t.ends_with("(Off)")), "{:?}", titles(&app));
+    // A timer set from another controller: the speaker says so, and the
+    // page reads every timer again.
+    app.event(Event::Notice { kind: "sleep".into(), zone: "RINCON_SAMPLE05".into() });
+    let asked = app.take_requests();
+    answer_get(&mut app, &asked, "/api/sleep", r#"{"items": [{"zone": "RINCON_SAMPLE05", "remaining": "0:14:30"}]}"#);
+    answer_get(&mut app, &asked, &format!("{STUDY}/sleep"), r#"{"remaining": "0:14:30"}"#);
+    assert!(titles(&app).iter().any(|t| t.contains("14:30")), "{:?}", titles(&app));
+    // Read again every thirty seconds while the page shows.
+    assert!(app.wake_in().is_some_and(|w| w <= 30.0));
+    for _ in 0..29 {
+        app.tick(1.0);
+    }
+    assert!(gets(&mut app).is_empty(), "not before the thirty seconds");
+    app.tick(1.0);
+    let paths = gets(&mut app);
+    assert!(paths.contains(&"/api/sleep".to_owned()) && paths.contains(&format!("{STUDY}/sleep")), "{paths:?}");
+    // Home shows no timer: the push asks for nothing there.
+    let mut app = self::app();
+    app.event(Event::Notice { kind: "sleep".into(), zone: "RINCON_SAMPLE05".into() });
+    assert!(app.take_requests().is_empty());
+}
+
+#[test]
+fn now_playings_menu_reads_the_rooms_sleep_timer_as_it_opens() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    assert_eq!(list(&app).kind, Kind::NowMenu);
+    let asked = app.take_requests();
+    answer_get(&mut app, &asked, &format!("{STUDY}/sleep"), r#"{"remaining": "0:05:00"}"#);
+    let row = list(&app).entries.iter().find(|e| e.title == "Alarms & Timers").expect("the row");
+    assert_eq!(row.value, "5:00");
+}
+
+#[test]
+fn a_services_push_reads_the_services_again() {
+    let mut app = app();
+    open_music(&mut app);
+    app.event(Event::Notice { kind: "services".into(), zone: String::new() });
+    assert_eq!(gets(&mut app), ["/api/services"]);
+    // The page of the services in use is fetched again where it is open.
+    let mut app = self::app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    for title in ["Manage Music Sources", "Manage Music Services", "My Services"] {
+        focus(&mut app, title);
+        keys(&mut app, &[Input::Select]);
+        serve(&mut app);
+    }
+    assert!(matches!(list(&app).kind, Kind::MyServices(_)));
+    app.event(Event::Notice { kind: "services".into(), zone: String::new() });
+    assert!(gets(&mut app).iter().any(|p| p == "/api/services"));
+}
+
+#[test]
+fn library_and_speaker_update_pushes_read_again_what_has_been_read() {
+    let mut app = app();
+    // Nothing read yet: nothing asked.
+    app.event(Event::Notice { kind: "library".into(), zone: String::new() });
+    app.event(Event::Notice { kind: "softwareUpdate".into(), zone: String::new() });
+    assert!(app.take_requests().is_empty());
+    // Music reads the system's library and its updates.
+    open_music(&mut app);
+    app.event(Event::Notice { kind: "library".into(), zone: String::new() });
+    let paths = gets(&mut app);
+    assert_eq!(paths.len(), 1);
+    assert!(paths[0].starts_with("/api/library?zone="), "{paths:?}");
+    app.event(Event::Notice { kind: "softwareUpdate".into(), zone: String::new() });
+    let paths = gets(&mut app);
+    assert!(!paths.is_empty() && paths.iter().all(|p| p.ends_with("/software-update")), "{paths:?}");
+}
