@@ -14,6 +14,8 @@ use crate::sample;
 use crate::text::Fonts;
 use crate::strings::Key;
 
+mod parity;
+
 fn app() -> App {
     // The motor's ticks are left out, so that a test sees only what the
     // keys themselves ask for.

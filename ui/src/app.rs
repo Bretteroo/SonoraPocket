@@ -3155,10 +3155,10 @@ impl App {
                 Entry::new(t(Key::SplitRings), Action::SplitRings)
                     .value(self.on_off(self.settings.split_rings)).lit(self.settings.split_rings)
                     .say(t(if self.settings.split_rings { Key::SplitRingsOn } else { Key::SplitRingsOff })),
-                Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
+                Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.locale(), self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
                 Entry::opens(t(Key::HapticsWords), Kind::HapticsChoices).value(self.haptics_label(&self.settings.haptics)),
-                Entry::opens(t(Key::NowDimWords), Kind::NowDimChoices).value(off_or_label(self.settings.now_dim, t(Key::Off))),
-                Entry::opens(t(Key::NowDimSleepWords), Kind::NowDimSleepChoices).value(off_or_label(self.settings.now_dim_sleep, t(Key::Off))),
+                Entry::opens(t(Key::NowDimWords), Kind::NowDimChoices).value(off_or_label(self.locale(), self.settings.now_dim, t(Key::Off))),
+                Entry::opens(t(Key::NowDimSleepWords), Kind::NowDimSleepChoices).value(off_or_label(self.locale(), self.settings.now_dim_sleep, t(Key::Off))),
                 slide_row(t(Key::Brightness), Slide::Brightness, self.settings.brightness.to_string()).say(t(Key::SayBrightness)),
                 Entry::opens(t(Key::Style), Kind::Styles).value(style::ALL[self.settings.style % style::ALL.len()].name).say(t(Key::SayStyle)),
                 Entry::opens(t(Key::AdvancedSettings), Kind::ControllerAdvanced).say(t(Key::SayAdvanced)),
@@ -3191,11 +3191,11 @@ impl App {
                 .into_iter()
                 .map(|h| Entry::new(self.haptics_label(h), Action::HapticsSet(h.to_owned())).check(h == self.settings.haptics))
                 .collect(),
-            Kind::NowDimChoices => NOW_DIM.iter().map(|s| Entry::new(off_or_label(*s, t(Key::Off)), Action::NowDimSet(*s)).check(*s == self.settings.now_dim)).collect(),
-            Kind::NowDimSleepChoices => NOW_DIM_SLEEP.iter().map(|s| Entry::new(off_or_label(*s, t(Key::Off)), Action::NowDimSleepSet(*s)).check(*s == self.settings.now_dim_sleep)).collect(),
+            Kind::NowDimChoices => NOW_DIM.iter().map(|s| Entry::new(off_or_label(self.locale(), *s, t(Key::Off)), Action::NowDimSet(*s)).check(*s == self.settings.now_dim)).collect(),
+            Kind::NowDimSleepChoices => NOW_DIM_SLEEP.iter().map(|s| Entry::new(off_or_label(self.locale(), *s, t(Key::Off)), Action::NowDimSleepSet(*s)).check(*s == self.settings.now_dim_sleep)).collect(),
             Kind::DisplaySleepChoices => DISPLAY_SLEEP
                 .iter()
-                .map(|s| Entry::new(sleep_label(*s), Action::DisplaySleepSet(*s)).check(*s == self.settings.display_sleep))
+                .map(|s| Entry::new(sleep_label(self.locale(), *s), Action::DisplaySleepSet(*s)).check(*s == self.settings.display_sleep))
                 .collect(),
             Kind::ControllerAdvanced => vec![
                 Entry::opens_plain(t(Key::AccountTitle), Kind::Account).detail(match &self.account {
@@ -9024,8 +9024,8 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// How long the screen may stay lit, in seconds.
-const DISPLAY_SLEEP: [u32; 5] = [15, 30, 60, 120, 300];
+/// How long the screen may stay lit, in seconds: CR300's lengths.
+const DISPLAY_SLEEP: [u32; 13] = [10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 18000, 28800, 43200];
 /// Now Playing's dimming: after how long, or not at all (0); and how long
 /// dimmed before it sleeps, or never (0).
 const NOW_DIM: [u32; 7] = [0, 15, 30, 60, 120, 300, 600];
@@ -9036,8 +9036,8 @@ const TICK_MS: u16 = 60;
 const PLUGGED_MS: u16 = 180;
 
 
-fn off_or_label(seconds: u32, off: &str) -> String {
-    if seconds == 0 { off.to_owned() } else { sleep_label(seconds) }
+fn off_or_label(locale: usize, seconds: u32, off: &str) -> String {
+    if seconds == 0 { off.to_owned() } else { sleep_label(locale, seconds) }
 }
 
 /// What the screen should be, left alone for a while.
@@ -9049,8 +9049,19 @@ pub enum Shade {
     Dark,
 }
 
-fn sleep_label(seconds: u32) -> String {
-    if seconds >= 60 && seconds % 60 == 0 { format!("{} min", seconds / 60) } else { format!("{seconds} s") }
+/// A length of time as CR300 writes it on its Display Sleep page.
+fn sleep_label(locale: usize, seconds: u32) -> String {
+    let t = |key| strings::text(locale, key);
+    if seconds < 60 {
+        strings::fill(t(Key::DurSeconds), &[("count", &seconds.to_string())])
+    } else if seconds == 60 {
+        t(Key::DurMinute).to_owned()
+    } else if seconds < 3600 {
+        strings::fill(t(Key::LengthMinutes), &[("count", &(seconds / 60).to_string())])
+    } else {
+        let hours = seconds / 3600;
+        strings::fill(t(if hours == 1 { Key::LengthHoursOne } else { Key::LengthHoursOther }), &[("count", &hours.to_string())])
+    }
 }
 
 /// A row whose number is set on a slider.
