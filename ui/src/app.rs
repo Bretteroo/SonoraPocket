@@ -658,6 +658,9 @@ pub struct App {
     /// What a service's page says when Sonora has no login for it, by the
     /// page's id.
     link_needed: HashMap<u64, String>,
+    /// Places of TuneIn's tree looked into, to know what each holds: the
+    /// page they are rows of, and the place.
+    city_peeks: HashMap<u64, (u64, String)>,
     picked: Option<Picked>,
     /// A new Sonos playlist asked for, by its name, for the Info item to go
     /// into once the speakers have made it.
@@ -1059,6 +1062,7 @@ impl App {
             info_text: None,
             said_tokens: HashMap::new(),
             link_needed: HashMap::new(),
+            city_peeks: HashMap::new(),
             picked: None,
             new_playlist: None,
             scenes: serde_json::Value::Null,
@@ -3298,6 +3302,7 @@ impl App {
                     .collect();
                 rows
             }
+            Kind::LocationHow => vec![Entry::new(t(Key::EnterZip), Action::ChangeLocation), Entry::opens(t(Key::PickCity), Kind::PickCity("r0".to_owned()))],
             Kind::SaveQueueHow => vec![Entry::new(t(Key::QueueEnterNew), Action::SaveQueueNew), Entry::opens(t(Key::QueueSaveOver), Kind::SaveQueueOver)],
             Kind::SaveQueueOver => self
                 .save_over
@@ -3681,6 +3686,7 @@ impl App {
             Kind::Alarms => (format!("/api/alarms?zone={zone}"), Fetch::Alarms),
             Kind::PlaylistPick => (format!("/api/playlists?zone={zone}"), Fetch::Whole),
             Kind::ServicePlaylists(sid) => (format!("/api/services/{sid}/user-playlists?zone={zone}"), Fetch::Whole),
+            Kind::PickCity(item) => (format!("/api/services/254/browse?zone={zone}&item={}&index={start}&count={PAGE}", encode(item)), Fetch::Page),
             Kind::Scenes => ("/api/scenes".to_owned(), Fetch::Scenes),
             Kind::MyServices(_) | Kind::AvailableServices(_) => ("/api/services".to_owned(), Fetch::ServiceAdmin),
             Kind::SearchBy(Some(sid)) => (format!("/api/services/{sid}/search?zone={zone}&term="), Fetch::Categories(*sid)),
@@ -3743,6 +3749,9 @@ impl App {
         }
         if let Some(said) = self.said_tokens.remove(&token) {
             return self.said_reply(said, result);
+        }
+        if let Some((page, place)) = self.city_peeks.remove(&token) {
+            return self.city_peeked(page, &place, result);
         }
         if self.new_playlist.as_ref().is_some_and(|(t, _)| *t == token) {
             let (_, title) = self.new_playlist.take().unwrap_or_default();
@@ -4178,6 +4187,20 @@ impl App {
                         total = total.max(entries.len() + page.items.len());
                     }
                     for (i, item) in page.items.into_iter().enumerate() {
+                        // A place opens on the places in it until it is
+                        // known to hold stations: then it is a city to pick.
+                        if matches!(kind, Kind::PickCity(_)) && item.is_container {
+                            let token = self.next_id;
+                            self.next_id += 1;
+                            self.city_peeks.insert(token, (screen, item.id.clone()));
+                            let zone = encode(&self.browse_room());
+                            self.requests.push(Request::Get { token, path: format!("/api/services/254/browse?zone={zone}&item={}&index=0&count=1", encode(&item.id)) });
+                            let mut entry = Entry::opens(item.title.clone(), Kind::PickCity(item.id.clone()));
+                            entry.art = item.art.clone();
+                            entry.item = true;
+                            entries.push(entry);
+                            continue;
+                        }
                         if kind == Kind::PlaylistPick {
                             entries.push(Entry::new(item.title.clone(), Action::AddToPlaylist(item.id.clone(), item.title.clone())).lead("Playlist"));
                             continue;
@@ -4294,7 +4317,7 @@ impl App {
             // Local radio ends with the way to move it.
             let local = item == "local" || (!self.radio_location.0.is_empty() && *item == self.radio_location.0);
             if *sid == 254 && local && !append {
-                entries.push(Entry::new(self.t(Key::ChangeLocation), Action::ChangeLocation).mark(Mark::Opens));
+                entries.push(Entry::opens(self.t(Key::ChangeLocation), Kind::LocationHow));
             }
         }
         if entries.is_empty() && message.is_empty() && !append {
@@ -6960,6 +6983,37 @@ impl App {
         self.post_said(path, body.to_string(), Said { done: strings::fill(&done, &[("title", &song)]), exists: None, title: song, failed: None, info: false });
     }
 
+    /// What a place of TuneIn's tree holds, looked at one level down:
+    /// nothing, and its row goes; stations, and it is a city to pick; more
+    /// places, and it opens on them (CR300's peek).
+    fn city_peeked(&mut self, page: u64, place: &str, result: Result<String, String>) {
+        let first = result.ok().and_then(|b| serde_json::from_str::<model::Page>(&b).ok()).map(|p| p.items.into_iter().next());
+        let Some(Screen::List(list)) = self.stack.iter_mut().find(|s| matches!(s, Screen::List(l) if l.id == page)) else { return };
+        let Some(at) = list.entries.iter().position(|e| matches!(&e.action, Action::Open(Kind::PickCity(id), _) if id == place)) else { return };
+        match first {
+            Some(None) => {
+                list.entries.remove(at);
+                list.total = list.total.saturating_sub(1);
+                list.drum.clamp(list.entries.len());
+            }
+            Some(Some(item)) if !item.is_container => {
+                let row = &mut list.entries[at];
+                row.action = Action::SetCity(place.to_owned(), row.title.clone());
+                row.mark = Mark::None;
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    /// Back to radio's own list, with local radio moved.
+    fn back_to_radio(&mut self) {
+        while self.stack.len() > 1 && !matches!(self.top(), Screen::List(l) if matches!(&l.kind, Kind::Service { sid: 254, item } if item == "root")) {
+            self.stack.pop();
+        }
+        self.refresh(|k| matches!(k, Kind::Service { sid: 254, item } if item == "root"));
+    }
+
     /// A service's page that Sonora cannot read without its own login: the
     /// words for the page's left, and the row that sets the service up.
     fn needs_link(&mut self, page: u64, sid: i64) -> Option<Entry> {
@@ -7909,11 +7963,7 @@ impl App {
                         self.post("/api/radio-location".to_owned(), serde_json::json!({ "zone": zone, "node": node, "city": "" }).to_string());
                         self.show_toast(strings::fill(self.t(Key::LocationSet), &[("city", &place)]));
                         self.radio_location = (node.clone(), String::new());
-                        // Back to radio's own list, with local radio moved.
-                        while self.stack.len() > 1 && !matches!(self.top(), Screen::List(l) if matches!(&l.kind, Kind::Service { sid: 254, item } if item == "root")) {
-                            self.stack.pop();
-                        }
-                        return self.refresh(|k| matches!(k, Kind::Service { sid: 254, item } if item == "root"));
+                        return self.back_to_radio();
                     }
                     if entry.purpose == Purpose::SceneName {
                         self.scene_named(entry.text.trim());
@@ -8679,6 +8729,13 @@ impl App {
             Action::Crossfade => {
                 let on = self.controlled().is_some_and(|z| z.transport.crossfade);
                 self.zone_post("crossfade", format!("{{\"enabled\":{}}}", !on));
+            }
+            Action::SetCity(place, city) => {
+                let zone = self.browse_room();
+                self.post("/api/radio-location".to_owned(), serde_json::json!({ "zone": zone, "node": place, "city": city }).to_string());
+                self.show_toast(strings::fill(self.t(Key::LocationSet), &[("city", &city)]));
+                self.radio_location = (place, city);
+                self.back_to_radio();
             }
             Action::ChangeLocation => {
                 let mut entry = EntryScreen::new(self.t(Key::EnterZip).to_owned(), self.t(Key::ZipBody).to_owned(), self.t(Key::Ok), self.t(Key::Space), 12);

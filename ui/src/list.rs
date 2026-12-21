@@ -190,6 +190,10 @@ pub enum Kind {
     InfoText { sid: i64, item: String, kind: String },
     /// The Sonos playlists, to add the item in Info & Options to one.
     PlaylistPick,
+    /// How to move local radio: a ZIP code, or a city picked.
+    LocationHow,
+    /// A level of TuneIn's tree of places (by its id), to pick a city in.
+    PickCity(String),
     /// The account's own playlists on a service (by its id), to add the
     /// song in Info & Options to one.
     ServicePlaylists(i64),
@@ -259,7 +263,7 @@ impl Kind {
     pub fn fetched(&self) -> bool {
         matches!(
             self,
-            Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Services | Kind::Service { .. } | Kind::Alarms | Kind::SearchResults { .. } | Kind::PlaylistPick | Kind::ServicePlaylists(_) | Kind::Scenes | Kind::MyServices(_) | Kind::AvailableServices(_)
+            Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Services | Kind::Service { .. } | Kind::Alarms | Kind::SearchResults { .. } | Kind::PlaylistPick | Kind::ServicePlaylists(_) | Kind::PickCity(_) | Kind::Scenes | Kind::MyServices(_) | Kind::AvailableServices(_)
         ) || matches!(self, Kind::SearchBy(Some(_)))
     }
 }
@@ -512,6 +516,8 @@ pub enum Action {
     Lock,
     /// Ask for a postcode for local radio.
     ChangeLocation,
+    /// Make this place of TuneIn's (its id, its name) local radio's.
+    SetCity(String, String),
     /// Minutes, or 0 for off.
     Sleep(u32),
     /// Open the picker for a time or a date.

@@ -395,3 +395,43 @@ fn a_service_sonora_has_no_login_for_says_so_and_offers_to_set_it_up() {
     keys(&mut app, &[Input::Select]);
     assert!(matches!(&list(&app).kind, Kind::ServiceLink(h, 9, _, _) if h == "Sonos_SAMPLE"));
 }
+
+/// Answer every read of TuneIn's tree of places from this table of what
+/// each place holds.
+fn serve_places(app: &mut App, places: &[(&str, &str)]) {
+    for _ in 0..3 {
+        for request in app.take_requests() {
+            if let Request::Get { token, path } = request {
+                let item = path.split("item=").nth(1).and_then(|r| r.split('&').next()).unwrap_or("");
+                let body = places.iter().find(|(id, _)| *id == item).map(|(_, b)| *b).unwrap_or(r#"{"items": [], "total": 0}"#);
+                app.event(Event::Reply { token, result: Ok(body.to_owned()) });
+            }
+        }
+    }
+}
+
+#[test]
+fn local_radio_moves_by_a_zip_code_or_a_city_picked_from_tunein_s_places() {
+    let mut app = app();
+    app.act(Action::Open(Kind::LocationHow, "Change Location".into()), Kind::Rooms);
+    assert_eq!(titles(&app), ["Enter ZIP Code", "Pick a City"]);
+    focus(&mut app, "Pick a City");
+    keys(&mut app, &[Input::Select]);
+    let places = [
+        ("r0", r#"{"items": [{"id": "r1", "title": "Coastland", "is_container": true}, {"id": "r9", "title": "Nowhere", "is_container": true}], "total": 2}"#),
+        ("r1", r#"{"items": [{"id": "c1", "title": "Harborton", "is_container": true}], "total": 1}"#),
+        ("c1", r#"{"items": [{"id": "s1", "title": "Harbor FM", "uri": "x-sonosapi-stream:s1?sid=254", "item_type": "stream"}], "total": 1}"#),
+    ];
+    serve_places(&mut app, &places);
+    assert_eq!(titles(&app), ["Coastland"], "a place with nothing in it is not shown");
+    keys(&mut app, &[Input::Select]);
+    serve_places(&mut app, &places);
+    let row = list(&app).focused().unwrap();
+    assert_eq!((row.title.as_str(), &row.action), ("Harborton", &Action::SetCity("c1".into(), "Harborton".into())));
+    keys(&mut app, &[Input::Select]);
+    let sent = posts(&mut app);
+    assert_eq!(sent[0].0, "/api/radio-location");
+    let body: serde_json::Value = serde_json::from_str(&sent[0].1).unwrap();
+    assert_eq!((body["node"].as_str(), body["city"].as_str()), (Some("c1"), Some("Harborton")));
+    assert_eq!(app.toast, "Local radio is now Harborton.");
+}
