@@ -3,8 +3,7 @@
 </p>
 
 <p align="center">
-  Sonora Pocket replaces the software on a pocket music player, so each player installs it its own way.<br>
-  Pick yours below for its instructions.
+  Sonora Pocket can live on a number of different handheld music players. Installation methods differ for each.<br>Or at least they will, once more than one device is supported...<br>
 </p>
 
 ## Supported players
@@ -25,6 +24,6 @@
 
 Once Sonora Pocket is installed, it updates itself over Wi-Fi, so you only need a computer the first time.
 
-## Your player isn't listed?
+## Don't see your device?
 
-Sonora Pocket can be brought to other players with physical controls. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains what that takes and how to send the work back.
+Sonora Pocket can be brought to other players with physical controls and Wi-Fi. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains how.
