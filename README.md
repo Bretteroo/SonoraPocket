@@ -71,26 +71,26 @@ Sonora Pocket includes 48 visual 'styles'. Some gently animated, some still.
   <img src="docs/images/y2-style-dragon-skin.webp" alt="A pale teal player in Dragon Skin, showing lyrics" width="135">
 </p>
 
-## Installing
+## Installation
 
-Each player installs Sonora Pocket its own way. [INSTALL.md](INSTALL.md) lists the supported players, each with a link to its installation instructions.
+Get started with [INSTALL.md](INSTALL.md).  Installation methods vary per device. 
 
 ### Updates
 
-Once installed via USB, updating Sonora Pocket is handled on the device itself over Wi-Fi.
+Once installed, Sonora Pocket can either update itself over Wi-Fi, or via a PC with a little help from you.
 
 ## Future Devices
 
 Pull requests that add support for additional hardware devices are welcome. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains how you or your robot can build that support.
 
 For a new device to be accepted into the project, it must:
-- **Have physical controls**.
-
-  A touchscreen doesn't disqualify a device outright, but the user should be able to control the app completely from whatever knobs, buttons, or keys the device has without resorting to tapping a screen.  I'm going for a certain vibe here.
-
 - **Contain Wi-Fi hardware**.
 
   Even if the device's stock firmware may not use Wi-Fi, there's a good chance Sonora Pocket can.
+
+- **Have physical controls**.
+
+  Having a touchscreen doesn't disqualify a device outright, but the user should be able to control the app completely from whatever knobs, buttons, or keys the device has without resorting to tapping a screen.  I'm going for a certain vibe here, you know?
 
 It's hard to find many devices that tick both of those boxes.
 
