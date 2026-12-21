@@ -4892,6 +4892,23 @@ impl App {
         true
     }
 
+    /// The name Save Queue offers: the album or playlist the queue holds
+    /// alone, else "<Weekday> <Part> Mix" (Sonora's suggestedQueueName).
+    fn suggested_queue_name(&self) -> String {
+        if let Some(source) = self.controlled().map(|z| z.transport.queue_source.clone()).filter(|s| !s.is_empty()) {
+            return source;
+        }
+        let local = self.local_now();
+        // 1970-01-01 was a Thursday, day 4 counting from Sunday.
+        let weekday = ((local.div_euclid(86_400) + 4).rem_euclid(7)) as usize;
+        let hour = local.rem_euclid(86_400) / 3600;
+        let day = [Key::DayLong0, Key::DayLong1, Key::DayLong2, Key::DayLong3, Key::DayLong4, Key::DayLong5, Key::DayLong6][weekday];
+        // The apps' three parts: Morning from midnight, Afternoon from
+        // noon, Night from five.
+        let part = if hour < 12 { Key::MixMorning } else if hour < 17 { Key::MixAfternoon } else { Key::MixNight };
+        strings::fill(self.t(Key::MixName), &[("weekday", self.t(day)), ("part", self.t(part))])
+    }
+
     /// Every room muted, or every room unmuted where all are muted: CR300's
     /// Mute key held for three seconds, Play/Pause held on the player.
     fn mute_all(&mut self) {
@@ -8545,6 +8562,7 @@ impl App {
             Action::SaveQueue if self.is_local() => {
                 let mut entry = EntryScreen::new(self.t(Key::SaveQueue).to_owned(), self.t(Key::QueueName).to_owned(), self.t(Key::Ok), self.t(Key::Space), 100);
                 entry.purpose = Purpose::QueueName;
+                entry.text = self.suggested_queue_name();
                 self.stack.push(Screen::Entry(entry));
             }
             Action::SaveQueue => {
@@ -8564,6 +8582,7 @@ impl App {
                 self.pop();
                 let mut entry = EntryScreen::new(self.t(Key::SaveQueue).to_owned(), self.t(Key::QueueName).to_owned(), self.t(Key::Ok), self.t(Key::Space), 100);
                 entry.purpose = Purpose::QueueName;
+                entry.text = self.suggested_queue_name();
                 self.stack.push(Screen::Entry(entry));
             }
             Action::Whole if self.picking_alarm_music() => {

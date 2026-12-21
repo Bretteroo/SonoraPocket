@@ -352,3 +352,31 @@ fn play_pause_held_mutes_every_room_or_unmutes_them_all_once_all_are_muted() {
     keys(&mut app, &[Input::PlayPauseHeld]);
     assert!(posts(&mut app).iter().all(|(_, body)| body == "{\"muted\":false,\"group\":true}"));
 }
+
+#[test]
+fn save_queue_offers_the_queues_source_or_the_weekdays_mix() {
+    let mut app = app();
+    // Saturday 2026-12-19, 18:30 in the time zone chosen (UTC).
+    app.settings.time_zone = Some((0..crate::zones::ZONES.len()).find(|&i| crate::zones::offset_at(i, 1_797_705_000) == 0).unwrap());
+    app.set_clock(1_797_705_000);
+    let asked = open_queue(&mut app);
+    app.event(Event::Reply { token: asked_token(&asked), result: sample::reply("/api/queue/") });
+    focus(&mut app, "Save Queue");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Enter a new name");
+    keys(&mut app, &[Input::Select]);
+    let Screen::Entry(entry) = app.top() else { panic!("no keyboard") };
+    assert_eq!(entry.text, "Saturday Night Mix");
+    let mut app = super::app();
+    let mut state = sample::state();
+    state.zones.iter_mut().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap().transport.queue_source = "Glass Harbor".into();
+    app.event(Event::Snapshot(Box::new(state)));
+    let asked = open_queue(&mut app);
+    app.event(Event::Reply { token: asked_token(&asked), result: sample::reply("/api/queue/") });
+    focus(&mut app, "Save Queue");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Enter a new name");
+    keys(&mut app, &[Input::Select]);
+    let Screen::Entry(entry) = app.top() else { panic!("no keyboard") };
+    assert_eq!(entry.text, "Glass Harbor");
+}

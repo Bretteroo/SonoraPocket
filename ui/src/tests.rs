@@ -1496,7 +1496,8 @@ fn a_queue_row_moves_and_the_queue_is_saved_by_name() {
     keys(&mut app, &[Input::Select, Input::PlayPause]);
     let sent = posts(&mut app);
     assert_eq!(sent[0].0, "/api/queue/RINCON_SAMPLE05/save");
-    assert_eq!(sent[0].1, "{\"title\":\"q\"}");
+    // The name offered, a mix's on a clock not yet set, with a letter typed.
+    assert_eq!(sent[0].1, "{\"title\":\"Thursday Morning Mixq\"}");
 
     // Over a playlist already kept, once asked.
     serve(&mut app);

@@ -177,6 +177,10 @@ pub struct Transport {
     pub can_crossfade: bool,
     pub service_name: String,
     pub container_title: String,
+    /// The album or playlist the queue holds alone, where the backend saw
+    /// it handed over: the name Save Queue offers.
+    #[serde(deserialize_with = "or_default")]
+    pub queue_source: String,
     /// What kind of thing the track is, where the speaker says: "audiobook".
     pub track_kind: String,
     pub narrator: String,
