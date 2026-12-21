@@ -10,6 +10,7 @@ RENDERS is render-all.sh's output folder and OUT the page's img folder.
 Needs Pillow.
 """
 import os
+import shutil
 import sys
 from PIL import Image
 
@@ -38,9 +39,13 @@ def main():
         base = name[:-4]
         if base.startswith('front-'):
             webp(os.path.join(renders, name), os.path.join(out, base + '.webp'), 640)
-        elif base.startswith('style-'):
-            webp(os.path.join(renders, name), os.path.join(out, base + '.webp'), 560)
     webp(os.path.join(TOP, 'docs', 'images', 'sonora-pocket-logo.png'), os.path.join(out, 'wordmark.webp'), 1400)
+    styles = os.path.join(renders, 'styles')
+    if os.path.isdir(styles):
+        os.makedirs(os.path.join(out, 'styles'), exist_ok=True)
+        for name in os.listdir(styles):
+            if name.endswith('.webp'):
+                shutil.copyfile(os.path.join(styles, name), os.path.join(out, 'styles', name))
 
     # The link preview: the three players over the site's night colors,
     # with a low sun behind them.

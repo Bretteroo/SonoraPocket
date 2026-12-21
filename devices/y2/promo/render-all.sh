@@ -9,9 +9,10 @@
 # BLENDER is the blender program, SNAPSHOTS a folder of 480x360 PNGs made
 # with `cargo run -p sonora-sim -- --snapshot` (home.png, np.png, boot.png from `--boot-at 0.6`, of which only the logo
 # is kept, menu2.png,
-# out.png, group.png, np-snake-scales.png, and home-STYLE.png for each style
-# below), OUT where
-# the PNGs go.
+# out.png, group.png, np-snake-scales.png, home-poolside.png,
+# home-city-lights.png, and styles/ID.png, the home screen in each of the 48
+# styles, made with --style ID), OUT where the PNGs go. The styles section's
+# pictures go to OUT/styles, already WebP.
 set -eu
 blender=$1 shots=$2 out=$3
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,11 +26,14 @@ run --shot trio --screens "$shots/home-poolside.png,$shots/home-city-lights.png,
 run --shot front --screen "$shots/menu2.png" --color teal --out "$out/front-menu.png" --size 800x1200
 run --shot front --screen "$shots/out.png" --color silver --out "$out/front-output.png" --size 800x1200
 run --shot front --screen "$shots/group.png" --color teal --out "$out/front-group.png" --size 800x1200
-# One body color each, so that with the three above the README shows all
-# nine the player is sold in.
-for pair in basic-black:black city-lights:purple dune:yellow long-play:red northern-lights:blue paper-white:pink halftone:silver poolside:light-yellow; do
-    style=${pair%%:*} color=${pair#*:}
-    file=$shots/home-$style.png
-    [ "$style" = basic-black ] && file=$shots/home.png
-    run --shot front --screen "$file" --color "$color" --out "$out/style-$style.png" --size 640x960
+# The styles section: one silver player rendered with a black and a white
+# screen, and every style's screen laid onto it.
+mkdir -p "$out/styles-body"
+python3 -I -c "
+from PIL import Image
+Image.new('RGB', (480, 360), (0, 0, 0)).save('$out/styles-body/black-screen.png')
+Image.new('RGB', (480, 360), (255, 255, 255)).save('$out/styles-body/white-screen.png')"
+for screen in black white; do
+    run --shot front --screen "$out/styles-body/$screen-screen.png" --color silver --out "$out/styles-body/$screen.png" --size 640x960
 done
+python3 -I "$here/style_screens.py" "$out/styles-body" "$shots/styles" "$out/styles"
