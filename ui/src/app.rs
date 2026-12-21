@@ -256,6 +256,9 @@ pub const PREVIEW_ART: u32 = 100;
 /// Seconds a source is taken to be starting, during which the same press
 /// again is not sent again.
 const PLAY_GUARD: f32 = 3.0;
+/// How long Now Playing's menu stays up untouched before the cover takes
+/// the screen again (CR300's STAGE_AFTER_MS).
+const MENU_PUT_AWAY: f32 = 8.0;
 /// How often a service is asked whether its sign-in is done, in seconds.
 const LINK_POLL: f32 = 3.0;
 /// The most of a page's fade one frame takes, in seconds: five frames at
@@ -738,6 +741,8 @@ pub struct App {
     /// Seconds the networks' page has been looking, for its dots.
     pub(crate) looking_time: f32,
     say_on: (u64, usize),
+    /// Seconds Now Playing's menu has been up with nothing touched.
+    menu_idle: f32,
     /// The screen is dimmed, left alone: nothing moves on it (the ring's
     /// halo, the style's picture, the playing bars) until it is lit again.
     pub(crate) dimmed: bool,
@@ -1073,6 +1078,7 @@ impl App {
             flag_time: 0.0,
             looking_time: 0.0,
             dimmed: false,
+            menu_idle: 0.0,
             say_on: (0, 0),
             letter_tokens: HashMap::new(),
             next_song: None,
@@ -7468,6 +7474,7 @@ impl App {
             self.tick_motor();
         }
         self.key_click = false;
+        self.menu_idle = 0.0;
         self.input_here(input);
         if std::mem::take(&mut self.key_click) {
             self.sound(Sound::Key);
@@ -7481,6 +7488,12 @@ impl App {
         self.key_repeat = true;
         self.input(input);
         self.key_repeat = false;
+    }
+
+    /// Now Playing's menu can give way to the cover: there is something to
+    /// show, and no alarm sounds whose row must stay in reach.
+    fn menu_can_go(&self) -> bool {
+        matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu) && !self.dimmed && self.ringing().is_none() && self.now_shown()
     }
 
     /// One tick of the motor at the strength chosen, if any.
@@ -8858,6 +8871,18 @@ impl App {
         let dt = real_dt.min(0.25);
         self.fm_watch();
         let mut dirty = std::mem::take(&mut self.dirty);
+        // Left alone, Now Playing's menu goes and the cover takes the
+        // screen, as CR300's does.
+        if self.menu_can_go() {
+            self.menu_idle += real_dt;
+            if self.menu_idle >= MENU_PUT_AWAY {
+                self.menu_idle = 0.0;
+                self.act(Action::ToNow, Kind::NowMenu);
+                dirty = true;
+            }
+        } else {
+            self.menu_idle = 0.0;
+        }
         // The flag on the language page sways, and light runs across it.
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Languages) {
             self.flag_time = (self.flag_time + real_dt) % (4.6 * 2.6 * 10.0);
@@ -9295,6 +9320,9 @@ impl App {
         let mut sooner = |t: f32| wake = Some(wake.map_or(t, |w: f32| w.min(t)));
         if self.volume_shown > 0.0 {
             sooner(self.volume_shown);
+        }
+        if self.menu_can_go() {
+            sooner(MENU_PUT_AWAY - self.menu_idle);
         }
         if self.connecting_shown() && self.searching_for < SEARCH_HINT_AFTER && self.wifi.connected.is_some() {
             sooner(SEARCH_HINT_AFTER - self.searching_for);

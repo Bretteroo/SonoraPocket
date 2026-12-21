@@ -254,3 +254,38 @@ fn a_house_of_one_system_keeps_the_plain_titles() {
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).title, "Manage Music Library");
 }
+
+#[test]
+fn now_playings_menu_gives_way_to_the_cover_after_eight_seconds_untouched() {
+    let mut app = app();
+    focus(&mut app, "Study");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    assert!(matches!(app.top(), Screen::List(l) if l.kind == Kind::NowMenu));
+    assert!(app.wake_in().is_some_and(|w| w <= 8.0));
+    for _ in 0..14 {
+        app.tick(0.5);
+    }
+    keys(&mut app, &[Input::WheelClockwise]);
+    for _ in 0..14 {
+        app.tick(0.5);
+    }
+    assert!(matches!(app.top(), Screen::List(l) if l.kind == Kind::NowMenu), "a turn of the wheel starts the wait again");
+    app.tick(0.6);
+    app.tick(0.6);
+    assert!(matches!(app.top(), Screen::Now));
+}
+
+#[test]
+fn now_playings_menu_stays_where_there_is_nothing_to_show() {
+    let mut app = app();
+    focus(&mut app, "Garage");
+    keys(&mut app, &[Input::Select]);
+    if matches!(app.top(), Screen::Now) {
+        keys(&mut app, &[Input::Select]);
+    }
+    assert!(matches!(app.top(), Screen::List(l) if l.kind == Kind::NowMenu));
+    for _ in 0..40 {
+        app.tick(0.5);
+    }
+    assert!(matches!(app.top(), Screen::List(l) if l.kind == Kind::NowMenu));
+}
