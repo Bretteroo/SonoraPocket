@@ -658,6 +658,8 @@ pub struct App {
     lib_items: Vec<Item>,
     lib_naming: Option<(LibList, Item)>,
     lib_token: Option<u64>,
+    /// What to say once the change sent with `lib_token` is done.
+    lib_said: String,
     /// The songs of the queue as read, by their place in it.
     queue_items: std::collections::BTreeMap<u32, Item>,
     /// The song after the one playing, as read from the queue: the room,
@@ -1018,6 +1020,7 @@ impl App {
             lib_items: Vec::new(),
             lib_naming: None,
             lib_token: None,
+            lib_said: String::new(),
             queue_items: Default::default(),
             locked: false,
             clock_chip: 0,
@@ -3617,8 +3620,11 @@ impl App {
         }
         if self.lib_token == Some(token) {
             self.lib_token = None;
+            let said = std::mem::take(&mut self.lib_said);
             if result.is_err() {
                 self.show_toast(self.t(Key::ActionFailed).to_owned());
+            } else {
+                self.show_toast(said);
             }
             let edited = self.lib_edit.clone();
             return self.refresh(|k| Some(k) == edited.as_ref() || lib_list(k).is_some());
@@ -4140,6 +4146,13 @@ impl App {
                     (LibList::Playlist(id), LibDo::Down) if at < self.lib_items.len() => ("/api/playlists/move-track", serde_json::json!({ "zone": zone, "id": id, "index": at, "to": at + 1 })),
                     _ => return,
                 };
+                let said = match (&which, what) {
+                    (LibList::Favorites, LibDo::Remove) => Some(Key::FavoriteRemoved),
+                    (LibList::Playlists, LibDo::Remove) => Some(Key::PlaylistDeleted),
+                    (LibList::Playlist(_), LibDo::Remove) => Some(Key::PlaylistSongRemoved),
+                    _ => None,
+                };
+                self.lib_said = said.map(|k| strings::fill(self.t(k), &[("title", &item.title)])).unwrap_or_default();
                 self.pop();
                 let token = self.next_id;
                 self.next_id += 1;
@@ -4152,6 +4165,7 @@ impl App {
     /// A rename was sent: back to the list, which is read again once the
     /// speakers have it.
     fn lib_changed(&mut self) {
+        self.lib_said.clear();
         let token = self.next_id;
         self.next_id += 1;
         self.lib_token = Some(token);

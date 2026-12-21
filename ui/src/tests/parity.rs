@@ -27,3 +27,22 @@ fn display_sleep_offers_cr300s_thirteen_lengths_in_its_words() {
     assert_eq!(rows[7], "1 hour");
     assert_eq!(rows[12], "12 hours");
 }
+
+#[test]
+fn deleting_a_favorite_says_so_once_the_speakers_have_it() {
+    let mut app = app();
+    serve(&mut app);
+    open_music(&mut app);
+    focus(&mut app, "Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    let first = titles(&app)[0].to_owned();
+    focus(&mut app, "Edit");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, &first);
+    keys(&mut app, &[Input::Select, Input::WheelClockwise, Input::Select, Input::Select]);
+    let token = app.take_requests().into_iter().find_map(|r| match r { Request::PostFor { token, .. } => Some(token), _ => None }).unwrap();
+    assert!(app.toast.is_empty() || app.toast_left <= 0.0, "nothing is said before the answer");
+    app.event(Event::Reply { token, result: Ok("{}".into()) });
+    assert_eq!(app.toast, format!("\u{201c}{first}\u{201d} was removed from Sonos Favorites."));
+}
