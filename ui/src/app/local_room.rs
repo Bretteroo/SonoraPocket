@@ -322,7 +322,7 @@ pub(crate) struct Local {
     order: Vec<usize>,
     /// Draws the shuffled order.
     seed: u64,
-    /// When the sleep timer pauses the room, in the app's UTC seconds.
+    /// When the sleep timer stops the room, in the app's UTC seconds.
     sleep_at: Option<i64>,
     /// The track asked for comes after one that ended by itself.
     following: bool,
@@ -531,7 +531,7 @@ impl App {
         local.playing = playing;
         if local.sleep_at.is_some_and(|at| now >= at) {
             local.sleep_at = None;
-            return self.local_pause();
+            return self.local_stopped();
         }
         let zone = self.local_zone();
         let said = model::parse_time(&zone.transport.track_duration).unwrap_or(0.0);
@@ -2067,7 +2067,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sleep_timer_pauses_the_player() {
+    fn the_sleep_timer_stops_the_player() {
         let mut app = app();
         app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/live"}"#);
         answer(&mut app, r#"{"url":"http://example.invalid/live"}"#);
@@ -2078,7 +2078,7 @@ mod tests {
         assert!(app.take_local_out().is_empty());
         app.now_utc += 60;
         app.local_progress(11.0, 0.0, true);
-        assert_eq!(app.take_local_out(), vec![LocalOut::Pause]);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Stop]);
         assert!(!app.controlled().unwrap().transport.is_playing);
     }
 

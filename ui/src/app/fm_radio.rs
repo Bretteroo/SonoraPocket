@@ -521,6 +521,6 @@ mod tests {
         app.local_command("sleep", r#"{"duration":"0:01:00"}"#);
         app.now_utc += 61;
         app.local_progress(61.0, 0.0, true);
-        assert_eq!(app.take_local_out(), vec![LocalOut::Pause]);
+        assert_eq!(app.take_local_out(), vec![LocalOut::Stop]);
     }
 }
