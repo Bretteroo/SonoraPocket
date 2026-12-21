@@ -731,6 +731,10 @@ impl App {
         if !self.is_local() {
             return self.controlled().map(|z| z.uuid.clone()).unwrap_or_else(|| self.room.clone());
         }
+        // A system chosen in the Music menu, while its pages are open.
+        if let Some(room) = self.browse_system.as_deref().and_then(|h| self.system_room(h)) {
+            return room;
+        }
         let home = self.local.as_ref().map(|l| l.home.clone()).unwrap_or_default();
         if self.zone(&home).is_some() && home != LOCAL_UUID {
             return home;

@@ -467,6 +467,7 @@ pub struct Service {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ServiceHousehold {
+    pub household: String,
     pub generation: String,
     pub in_use: Vec<Service>,
     pub available: Vec<Service>,

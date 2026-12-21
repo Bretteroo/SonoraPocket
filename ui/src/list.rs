@@ -497,6 +497,9 @@ pub enum Action {
     ToNow,
     /// Open a service as one of its accounts.
     OpenService { sid: i64, account: String, title: String },
+    /// A row of one system's sources in a Music menu that lists every
+    /// system's: what it does, with that system's speakers to read through.
+    InSystem(String, Box<Action>),
     /// Every room of the group at its own volume, or the room's alone.
     Mixer,
     /// Mute a room, or with `group` its whole group, or unmute it.

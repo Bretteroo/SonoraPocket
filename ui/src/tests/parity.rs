@@ -485,3 +485,56 @@ fn a_favorite_says_what_it_is_and_one_whose_service_is_gone_is_marked() {
     let gone = list(&app).entries.iter().find(|e| e.title == "Gone Station").unwrap();
     assert!(gone.dim && gone.glyph.is_some());
 }
+
+#[test]
+fn this_players_music_menu_lists_every_systems_sources_each_under_its_heading() {
+    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    app.set_local_player();
+    app.event(Event::Online(true));
+    app.event(Event::Snapshot(Box::new(both_systems())));
+    app.take_requests();
+    no_scenes(&mut app);
+    let local = list(&app).entries.iter().find(|e| e.action == Action::Room(crate::app::LOCAL_UUID.into())).map(|e| e.title.clone()).unwrap();
+    focus(&mut app, &local);
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    let rows = list(&app);
+    let heads: Vec<&str> = rows.entries.iter().filter(|e| e.head).map(|e| e.title.as_str()).collect();
+    assert_eq!(heads, ["S1", "S2"], "{:?}", titles(&app));
+    let at = |title: &str| rows.entries.iter().enumerate().filter(|(_, e)| e.title == title).map(|(i, _)| i).collect::<Vec<_>>();
+    let s2 = at("S2")[0];
+    assert_eq!(at("Queue").len(), 1);
+    assert!(at("Queue")[0] < at("S1")[0], "the queue once, at the top");
+    assert_eq!(at("Search All Services").len(), 1);
+    assert!(at("Search All Services")[0] < s2, "Search All Services in the first system's rows");
+    let adds = at("Add Music Services");
+    assert_eq!(adds.len(), 2);
+    assert!(adds[0] < s2 && adds[1] == rows.entries.len() - 1, "Add Music Services ends each system's rows");
+    // A row of the second system reads through that system's speakers.
+    let favorites = at("Sonos Favorites");
+    assert_eq!(favorites.len(), 2);
+    let second = favorites[1];
+    for _ in 0..60 {
+        if list(&app).drum.focus() == second {
+            break;
+        }
+        keys(&mut app, &[Input::WheelClockwise]);
+    }
+    assert_eq!(list(&app).drum.focus(), second);
+    keys(&mut app, &[Input::Select]);
+    let s2_room = app.system_room(&both_systems().households[1].id).unwrap();
+    let path = app.take_requests().into_iter().find_map(|r| match r { Request::Get { path, .. } if path.starts_with("/api/favorites") => Some(path), _ => None }).unwrap();
+    assert!(path.contains(&s2_room), "{path}");
+}
+
+#[test]
+fn a_speakers_music_menu_still_shows_only_its_own_system() {
+    let mut app = app();
+    app.event(Event::Snapshot(Box::new(both_systems())));
+    open_music(&mut app);
+    assert!(list(&app).entries.iter().all(|e| !e.head), "{:?}", titles(&app));
+    assert_eq!(list(&app).entries.iter().filter(|e| e.title == "Add Music Services").count(), 1);
+}

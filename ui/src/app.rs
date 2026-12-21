@@ -658,6 +658,9 @@ pub struct App {
     /// What a service's page says when Sonora has no login for it, by the
     /// page's id.
     link_needed: HashMap<u64, String>,
+    /// For this player's own room: the system whose sources were chosen
+    /// in the Music menu, read through while its pages are open.
+    pub(crate) browse_system: Option<String>,
     /// While a page's rows are made: the service's display types, and the
     /// display type and kind of the item the page is of.
     browse_lines: (serde_json::Value, String, String),
@@ -1065,6 +1068,7 @@ impl App {
             info_text: None,
             said_tokens: HashMap::new(),
             link_needed: HashMap::new(),
+            browse_system: None,
             browse_lines: (serde_json::Value::Null, String::new(), String::new()),
             city_peeks: HashMap::new(),
             picked: None,
@@ -3831,8 +3835,18 @@ impl App {
                     });
                     let Some(term) = term else { return };
                     let services: model::Services = serde_json::from_value(value).unwrap_or_default();
-                    let zone = encode(&self.browse_room());
-                    for (order, service) in services.households.into_iter().flat_map(|h| h.listed()).enumerate() {
+                    // Each system's services are searched through its own
+                    // speakers.
+                    let room = self.browse_room();
+                    let mut zones = Vec::new();
+                    let mut listed = Vec::new();
+                    for h in services.households {
+                        let zone = encode(&self.system_room(&h.household).unwrap_or_else(|| room.clone()));
+                        let services = h.listed();
+                        zones.extend(std::iter::repeat_n(zone, services.len()));
+                        listed.extend(services);
+                    }
+                    for (order, (service, zone)) in listed.into_iter().zip(zones).enumerate() {
                         let token = self.next_id;
                         self.next_id += 1;
                         self.all_tokens.insert(token, Some((order, service.id, service.name.clone())));
@@ -5504,7 +5518,50 @@ impl App {
         if self.is_local() && self.fm.is_some() {
             rows.push(Entry::opens(t(Key::FmRadio), Kind::FmRadio).menu_lead("Radio"));
         }
+        // This player belongs to no system and plays from any: every
+        // system's sources, S1 first, each under its heading where there
+        // are several (CR300's Directory for This browser).
+        if self.is_local() {
+            let systems = self.systems_in_order();
+            for (at, h) in systems.iter().enumerate() {
+                if systems.len() > 1 {
+                    rows.push(Entry::head(h.generation.clone()));
+                }
+                rows.extend(self.system_rows(h, at == 0).into_iter().map(|mut row| {
+                    if !matches!(row.action, Action::None) {
+                        row.action = Action::InSystem(h.id.clone(), Box::new(row.action));
+                    }
+                    row
+                }));
+            }
+            return rows;
+        }
         let Some(h) = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)) else { return rows };
+        rows.extend(self.system_rows(h, true));
+        rows
+    }
+
+    /// The systems with a speaker of their own, S1 first (Sonora's
+    /// orderedHouseholds).
+    fn systems_in_order(&self) -> Vec<&model::Household> {
+        let mut systems: Vec<&model::Household> = self.state.households.iter().filter(|h| self.system_room(&h.id).is_some()).collect();
+        systems.sort_by(|a, b| a.generation.cmp(&b.generation).then(a.id.cmp(&b.id)));
+        systems
+    }
+
+    /// A speaker of the system to read its sources through: a group's
+    /// lead where there is one.
+    pub(crate) fn system_room(&self, household: &str) -> Option<String> {
+        let h = self.state.households.iter().find(|h| h.id == household)?;
+        let ours = |u: &String| *u != LOCAL_UUID && h.zone_uuids.contains(u);
+        self.state.groups.iter().map(|g| &g.coordinator).find(|u| ours(u)).or_else(|| h.zone_uuids.iter().find(|u| ours(u) && self.zone(u).is_some())).cloned()
+    }
+
+    /// One system's rows of the Music menu: Search All Services only in
+    /// the first system's, Add Music Services ending each.
+    fn system_rows(&self, h: &model::Household, search_all: bool) -> Vec<Entry> {
+        let t = |k| self.t(k);
+        let mut rows = Vec::new();
         // Update Now heads the system's rows while its speakers have an
         // update waiting.
         if self.speaker_updates.get(&h.id).and_then(|u| u.get("pending")).and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -5513,7 +5570,9 @@ impl App {
         rows.push(Entry::opens(t(Key::Playlists), Kind::Playlists).menu_lead("Playlist"));
         rows.push(Entry::opens(t(Key::Favorites), Kind::Favorites).menu_lead("Star"));
         // Search All Services stands under Sonos Favorites.
-        rows.push(Entry::new(t(Key::SearchAll), Action::SearchAllServices).menu_lead("Search"));
+        if search_all {
+            rows.push(Entry::new(t(Key::SearchAll), Action::SearchAllServices).menu_lead("Search"));
+        }
         // The television input, for a room in hand that has one: never for
         // this player's own room, whose music is read through a speaker.
         if let Some(zone) = self.controlled().filter(|z| z.uuid != LOCAL_UUID).filter(|z| ["arc", "beam", "ray", "playbar", "playbase", "amp"].iter().any(|m| z.model.to_lowercase().contains(m))) {
@@ -7541,8 +7600,14 @@ impl App {
             self.next_id += 1;
             self.services_token = Some(token);
             self.requests.push(Request::Get { token, path: "/api/services".to_owned() });
+            self.browse_system = None;
             let room = self.browse_room();
-            if let Some(h) = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)).map(|h| h.id.clone()) {
+            let systems: Vec<String> = if self.is_local() {
+                self.systems_in_order().into_iter().map(|h| h.id.clone()).collect()
+            } else {
+                self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)).map(|h| h.id.clone()).into_iter().collect()
+            };
+            for h in systems {
                 self.library_read(&h);
             }
             self.ask_speaker_updates(true);
@@ -7593,11 +7658,12 @@ impl App {
         if matches!(list.kind, Kind::SearchAll(_)) {
             self.all_found.clear();
             self.all_tokens.clear();
-            let zone = encode(&self.browse_room());
+            // This player's own room searches every system's services.
+            let path = if self.is_local() { "/api/services".to_owned() } else { format!("/api/services?zone={}", encode(&self.browse_room())) };
             let token = self.next_id;
             self.next_id += 1;
             self.all_tokens.insert(token, None);
-            self.requests.push(Request::Get { token, path: format!("/api/services?zone={zone}") });
+            self.requests.push(Request::Get { token, path });
             list.loading = true;
         }
         if list.kind == Kind::SaveQueueOver {
@@ -8427,6 +8493,10 @@ impl App {
                 }
                 // The question closes on the queue.
                 self.pop();
+            }
+            Action::InSystem(household, action) => {
+                self.browse_system = Some(household);
+                self.act(*action, from);
             }
             Action::SearchAllServices => {
                 let label = self.t(Key::SearchAll).to_owned();
