@@ -13,7 +13,10 @@ bottom edge is a guess.
 
   --shot NAME      hero (three-quarter view), front (straight on), trio
                    (three players fanned), pair (two, one behind the other),
-                   edge (lying back, seen from below its bottom edge)
+                   edge (lying back, seen from below its bottom edge),
+                   lineage (two older controllers and the Y2 walking in a
+                   line; --first and --second are pictures of the older
+                   two's fronts, transparent around them)
   --screen FILE    the 480x360 picture on the screen
   --screens LIST   with trio or pair: one picture per player
   --color NAME     black, silver, teal, pink, yellow, light-yellow, red, purple
@@ -26,6 +29,8 @@ bottom edge is a guess.
   --glare N        how bright the light mirrored in each glass is (default
                    0.25; 0 for none)
   --save FILE      also save the scene as a .blend, pictures packed in
+  --gltf FILE      instead of rendering, write the players and the camera as
+                   a binary glTF (.glb), for a web page to draw
 
 In the scene, each player is an empty named Y2 (Y2.001, ...) with its parts
 as children, so a player moves as one thing. The front faces -Y and the
@@ -717,8 +722,78 @@ def shot_edge(a):
     camera((0.0, -0.60, -0.02), (0.0, 0, 0.0), lens=170)
 
 
-SHOTS = {'hero': shot_hero, 'front': shot_front, 'trio': shot_trio, 'pair': shot_pair, 'edge': shot_edge}
-SIZES = {'hero': (1500, 1800), 'front': (1200, 1800), 'trio': (2400, 1500), 'pair': (2000, 1700), 'edge': (1800, 1300)}
+def face_material(name, image, side):
+    """A flat front drawn as a picture: its colors, a little gloss, and the
+    outline the picture's transparency gives it."""
+    m = principled(name, side, 0.38)
+    nt = m.node_tree
+    p = nt.nodes['Principled BSDF']
+    tex = nt.nodes.new('ShaderNodeTexImage')
+    tex.image = image
+    tex.extension = 'CLIP'
+    tex.interpolation = 'Cubic'
+    nt.links.new(tex.outputs['Color'], p.inputs['Base Color'])
+    nt.links.new(tex.outputs['Color'], p.inputs['Emission Color'])
+    p.inputs['Emission Strength'].default_value = 0.12
+    nt.links.new(tex.outputs['Alpha'], p.inputs['Alpha'])
+    return m
+
+
+def drawn(name, path, width, depth, corner, side):
+    """A controller given as a picture of its front (transparent around
+    it): a rounded case `width` millimeters across, as tall as the picture
+    says, with the picture on its face."""
+    image = load_screen(path)
+    w = width
+    h = width * image.size[1] / image.size[0]
+    root = link(bpy.data.objects.new(name, None))
+    root.empty_display_size = mm(20)
+    # Its face toward -Y at y=0, like the Y2's, and its middle at the origin.
+    body = link(slab(name + ' Body', w - 0.4, h - 0.4, max(corner - 0.2, 0.3), 0, depth, bevel=min(2.0, corner * 0.6) if corner > 1 else 0.6, segments=6, steps=16), root)
+    body.data.materials.append(principled(name + ' Case', side, 0.45))
+    bm = bmesh.new()
+    uv = bm.loops.layers.uv.new('UVMap')
+    corners = [(-w / 2, -h / 2, 0, 0), (w / 2, -h / 2, 1, 0), (w / 2, h / 2, 1, 1), (-w / 2, h / 2, 0, 1)]
+    face = bm.faces.new([bm.verts.new((mm(x), mm(-0.05), mm(z))) for x, z, _, _ in corners])
+    for loop, (_, _, u, v) in zip(face.loops, corners):
+        loop[uv].uv = (u, v)
+    if face.normal.y > 0:
+        face.normal_flip()
+    me = bpy.data.meshes.new(name + ' Face')
+    bm.to_mesh(me)
+    bm.free()
+    front = link(bpy.data.objects.new(name + ' Face', me), root)
+    front.data.materials.append(face_material(name + ' Face', image, side))
+    return root, h
+
+
+def shot_lineage(a):
+    """Three generations in a row, each nearer than the last and turned
+    toward the others: the controller given by --first far back on the
+    left, the one given by --second in the middle, and the Y2 in front on
+    the right. --first and --second are pictures of the two fronts,
+    transparent around them."""
+    first, first_h = drawn('First', a['first'], float(a.get('first-width', 160)), 26, float(a.get('first-corner', 10)), (0.86, 0.86, 0.85))
+    second, second_h = drawn('Second', a['second'], float(a.get('second-width', 101)), 17, float(a.get('second-corner', 1.5)), (0.62, 0.63, 0.64))
+    y2 = player(a.get('color', 'black'), load_screen(a['screen']))
+    # They walk in a line toward the front right, each turned the way the
+    # line goes, on one floor (z = -60 mm). The camera's eye is at the
+    # floor, so the floor is one line across the picture: the horizon all
+    # three stand on.
+    floor = -60
+    turn = math.radians(float(a.get('turn', 32)))
+    for ob, x, y, h in ((first, -470, 1100, first_h), (second, -185, 560, second_h), (y2, 0, 0, HEIGHT)):
+        ob.location = (mm(x), mm(y), mm(floor + h / 2))
+        ob.rotation_euler = (0, 0, turn)
+    camera((mm(-70), -0.33, mm(floor + 1)), (mm(-90), mm(450), mm(floor + 90)), lens=float(a.get('lens', 30)))
+    # The studio lights sit close around the Y2; the two behind it get a
+    # key of their own from the same side.
+    area('Key far', (-1.1, 0.2, 0.6), (-0.3, 1.0, -0.02), 1.0, 9.0, color=(1.0, 0.98, 0.95))
+    area('Fill far', (0.5, 0.0, 0.1), (-0.3, 1.0, -0.02), 1.0, 2.5, color=(0.92, 0.95, 1.0))
+
+
+SHOTS = {'hero': shot_hero, 'front': shot_front, 'trio': shot_trio, 'pair': shot_pair, 'edge': shot_edge, 'lineage': shot_lineage}
+SIZES = {'hero': (1500, 1800), 'front': (1200, 1800), 'trio': (2400, 1500), 'pair': (2000, 1700), 'edge': (1800, 1300), 'lineage': (2400, 1200)}
 
 
 def main():
@@ -727,6 +802,20 @@ def main():
     w, h = (int(v) for v in a['size'].split('x')) if 'size' in a else SIZES[shot]
     scene = reset(w, h, int(a.get('samples', 160)))
     SHOTS[shot](a)
+    if 'gltf' in a:
+        # The players and the camera alone, for drawing in a web page: the
+        # lights, the studio, and the glare are this renderer's own.
+        bpy.context.view_layer.update()
+        # The wheel's marks are a mask the exporter cannot carry; the page
+        # lays them on itself.
+        for m in bpy.data.materials:
+            if m.name.startswith('Y2 Wheel'):
+                for node in [n for n in m.node_tree.nodes if n.type == 'TEX_IMAGE']:
+                    m.node_tree.nodes.remove(node)
+        bpy.ops.export_scene.gltf(filepath=os.path.abspath(a['gltf']), export_format='GLB', use_visible=True,
+                                  export_apply=True, export_cameras=True, export_lights=False,
+                                  export_image_format='WEBP', export_image_quality=88)
+        return
     lights(float(a.get('glare', 0.25)))
     if 'save' in a:
         bpy.ops.file.pack_all()
