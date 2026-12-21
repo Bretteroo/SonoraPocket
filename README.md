@@ -49,11 +49,10 @@ Sonora Pocket is not affiliated with Sonos, Inc.
 
 <br clear="right">
 
-## <img src="docs/images/pocket-icon.webp" alt="" width="44" align="center"> What it does
+## <img src="docs/images/pocket-icon.webp" alt="" width="44" align="center"> What is it?
 
-Sonora Pocket does just about everything that Sonora does.
+Sonora Pocket is a self-contained hardware port of Sonora.  It uses CR300, the virtual handheld device that ships with Sonora as a theme, adapted for the smaller screen of a non-virtual handheld device:
 
-It's a hardware port of CR300, the virtual handheld device that ships with Sonora as a theme:
 <p align="center">
   <img src="docs/images/cr300-to-y2.webp" alt="Sonora's CR300 and an Innioasis Y2 running Sonora Pocket, with an arrow from one to the other; both show the same song and cover on Now Playing" width="900">
 </p>
