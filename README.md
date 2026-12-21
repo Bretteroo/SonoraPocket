@@ -57,7 +57,7 @@ It's a hardware port of CR300, the virtual handheld device that ships with Sonor
 
 ## Styles
 
-Sonora Pocket has all of CR300's 48 visual 'styles', reworked for the smaller screen.
+Sonora Pocket includes 48 visual 'styles', reworked for the smaller screen.  Some animated, some not.
 
 <p align="center">
   <img src="docs/images/y2-styles.webp" alt="Six players, in purple, yellow, red, blue, pink, and light yellow, showing the same rooms in six styles: City Lights, Dune, Long Play, Northern Lights, Paper White, and Poolside" width="900">
@@ -70,9 +70,9 @@ Each player has its own installation instructions:
 - [Innioasis Y2](devices/y2/INSTALL.md)
 - More TBA...
 
-## Updates
+### Updates
 
-Once installed via USB, updating Sonora Pocket is all handled on the device itself over Wi-Fi.
+Once installed via USB, updating Sonora Pocket is handled on the device itself over Wi-Fi.
 
 ## Future Devices
 
@@ -85,7 +85,7 @@ For a new device to be accepted into the project, it must:
 
 - **Contain Wi-Fi hardware**.
 
-  Even if the device's stock firmware may not use it, there's a good chance Sonora Pocket can.
+  Even if the device's stock firmware may not use Wi-Fi, there's a good chance Sonora Pocket can.
 
 It's hard to find many devices that tick both of those boxes.
 
