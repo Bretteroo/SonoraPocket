@@ -49,7 +49,7 @@ Sonora Pocket is not affiliated with Sonos, Inc.
 
 <br clear="right">
 
-## What it does
+## <img src="docs/images/pocket-icon.webp" alt="" width="44" align="center"> What it does
 
 Sonora Pocket does just about everything that Sonora does.
 
