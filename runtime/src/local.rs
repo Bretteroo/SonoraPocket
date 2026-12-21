@@ -23,13 +23,12 @@ use std::time::Duration;
 
 use sonora_ui::app::LocalOut;
 use sonora_ui::sound::RATE;
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, ReadOnlySource};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use crate::audio::Stream;
 use crate::fm::{News, Radio};
@@ -307,13 +306,13 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
         _ => Box::new(ReadOnlySource::new(Head { inner: response.into_reader(), seen: head.clone() })),
     };
     let stream = MediaSourceStream::new(source, Default::default());
-    let probed = symphonia::default::get_probe()
-        .format(&hint, stream, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
         .map_err(|e| format!("{mime}: {e}"))?;
-    let mut format = probed.format;
-    let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or("no audio in it")?;
+    let track = format.default_track(TrackType::Audio).ok_or("no audio in it")?;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio in it")?.clone();
     let id = track.id;
-    let stated = if let (Some(frames), Some(rate)) = (track.codec_params.n_frames, track.codec_params.sample_rate) {
+    let stated = if let (Some(frames), Some(rate)) = (track.num_frames, params.sample_rate) {
         shared.lock().unwrap().length = frames as f32 / rate as f32;
         true
     } else {
@@ -323,14 +322,16 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
     // is measured as a browser measures it: its size over the rate its
     // first seconds come at. Once, so that the length does not shift.
     let mut measure = size.filter(|_| !stated).map(|size| (size, 0u64, 0f64));
-    eprintln!("player: {} at {} Hz", if mime.is_empty() { "audio" } else { &mime }, track.codec_params.sample_rate.unwrap_or(0));
-    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
+    eprintln!("player: {} at {} Hz", if mime.is_empty() { "audio" } else { &mime }, params.sample_rate.unwrap_or(0));
+    // Gapless: the decoder drops the padding an encoder put at either end.
+    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(true)).map_err(|e| e.to_string())?;
     let mut resampler = Resampler::default();
-    let mut samples: Option<(SampleBuffer<f32>, usize)> = None;
+    let mut samples: Vec<f32> = Vec::new();
     let mut out = Out::new(0);
     while alive() {
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
+            Ok(None) => return Ok(out.finish(shared)),
             Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(out.finish(shared)),
             Err(Error::ResetRequired) => {
                 decoder.reset();
@@ -342,7 +343,7 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
             }
             Err(e) => return Err(e.to_string()),
         };
-        if packet.track_id() != id {
+        if packet.track_id != id {
             continue;
         }
         let packet_bytes = packet.data.len() as u64;
@@ -351,10 +352,10 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
             Err(Error::DecodeError(_)) => continue,
             Err(e) => return Err(e.to_string()),
         };
-        let spec = *decoded.spec();
+        let rate = decoded.spec().rate();
         if let Some((size, bytes, seconds)) = &mut measure {
             *bytes += packet_bytes;
-            *seconds += decoded.frames() as f64 / spec.rate.max(1) as f64;
+            *seconds += decoded.frames() as f64 / rate.max(1) as f64;
             if *seconds >= MEASURED_OVER {
                 let length = estimated_length(*size, &head.lock().unwrap(), *bytes, *seconds);
                 let mut shared = shared.lock().unwrap();
@@ -364,22 +365,14 @@ fn decode(url: &str, sound: &Stream, alive: &dyn Fn() -> bool, heard: &AtomicBoo
                 measure = None;
             }
         }
-        let channels = spec.channels.count().max(1);
-        let (buffer, _) = match &mut samples {
-            Some((b, frames)) if *frames >= decoded.capacity() => (b, *frames),
-            _ => {
-                let frames = decoded.capacity();
-                let made = samples.insert((SampleBuffer::new(frames as u64, spec), frames));
-                (&mut made.0, frames)
-            }
-        };
-        buffer.copy_interleaved_ref(decoded);
-        let frames: Vec<[f32; 2]> = buffer
-            .samples()
+        let channels = decoded.spec().channels().count().max(1);
+        samples.resize(decoded.samples_interleaved(), 0.0);
+        decoded.copy_to_slice_interleaved(&mut samples);
+        let frames: Vec<[f32; 2]> = samples
             .chunks_exact(channels)
             .map(|c| if channels == 1 { [c[0], c[0]] } else { [c[0], c[1]] })
             .collect();
-        let frames = resampler.feed(&frames, spec.rate);
+        let frames = resampler.feed(&frames, rate);
         {
             let mut shared = shared.lock().unwrap();
             out.hold = shared.hold();
