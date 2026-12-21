@@ -193,7 +193,7 @@ The pull request goes against `main`. Your user opens it, or approves it before 
 
 - Every rule above holds.
 - `cargo test` passes, and `scripts/build-device.sh` still builds the players already there.
-- `devices/x1/INSTALL.md` takes an owner from a stock player to Sonora Pocket, with no SSH and no building. The Y2's is the model. It is written for owners, not developers, and it says how to go back to the stock firmware. The player is added to both lists in `README.md`: the players it runs on, and under Installing.
+- `devices/x1/INSTALL.md` takes an owner from a stock player to Sonora Pocket, with no SSH and no building. The Y2's is the model. It is written for owners, not developers, and it says how to go back to the stock firmware. The player is added to the list of players in `README.md`, and gets a card in `INSTALL.md`.
 - `devices/x1/requirements.txt` pins the backend's packages with hashes, and `device.env` names where every download comes from.
 
 What your user sends stays theirs. They keep the copyright on their work and license it to the project, and to everyone who receives it, under AGPL-3.0-only, the same license as the rest. There is nothing to sign. Opening the pull request says the work is theirs to give on those terms.
