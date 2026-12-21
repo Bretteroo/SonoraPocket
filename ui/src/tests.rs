@@ -2995,3 +2995,61 @@ fn a_scenes_push_reads_the_open_scenes_page_again() {
     assert_eq!(gets(&mut app), ["/api/scenes"]);
     assert_eq!(list(&app).kind, Kind::Scenes);
 }
+
+#[test]
+fn a_quiet_scene_is_asked_about_once_and_yes_ends_it() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select]);
+    app.event(Event::SceneQuiet { key: "sc2".into(), name: "Evening".into(), over: false });
+    // As CR300's Confirm: the scene's name over the question, the action
+    // first and on the line, then No.
+    assert_eq!(list(&app).kind, Kind::SceneQuiet);
+    assert_eq!(list(&app).title, "Evening");
+    assert_eq!(titles(&app), ["Yes", "No"]);
+    assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("Yes"));
+    let prose = app.prose(list(&app));
+    assert!(prose.contains("\u{201c}Evening\u{201d} scene") && prose.contains("end Evening now?"), "{prose}");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Now), "the question goes");
+    let asked = app.take_requests();
+    let token = asked
+        .iter()
+        .find_map(|r| match r {
+            Request::PostFor { token, path, .. } if path == "/api/scenes/sc2/end" => Some(*token),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the scene is ended: {asked:?}"));
+    app.event(Event::Reply { token, result: Ok(r#"{"name":"Evening","set":[],"failed":[]}"#.into()) });
+    assert!(app.toast.contains("Evening"), "the report is told: {}", app.toast);
+    // Asked once: put away, it does not come back.
+    for _ in 0..3 {
+        app.tick(0.5);
+    }
+    assert!(matches!(app.top(), Screen::Now));
+}
+
+#[test]
+fn no_or_back_leaves_a_quiet_scene_on_and_the_backend_can_take_the_question_back() {
+    for leave in [Input::Select, Input::Back] {
+        let mut app = app();
+        app.event(Event::SceneQuiet { key: "sc2".into(), name: "Evening".into(), over: false });
+        if leave == Input::Select {
+            focus(&mut app, "No");
+        }
+        keys(&mut app, &[leave]);
+        assert_eq!(list(&app).kind, Kind::Rooms);
+        assert!(app.take_requests().iter().all(|r| !matches!(r, Request::PostFor { .. } | Request::Post { .. })), "nothing is ended");
+        keys(&mut app, &[Input::WheelClockwise]);
+        assert_eq!(list(&app).kind, Kind::Rooms, "not asked again");
+    }
+    // Music again in one of its rooms: the question is taken back, and
+    // one about another scene is left alone.
+    let mut app = app();
+    app.event(Event::SceneQuiet { key: "sc2".into(), name: "Evening".into(), over: false });
+    app.event(Event::SceneQuiet { key: "sc1".into(), name: String::new(), over: true });
+    assert_eq!(list(&app).kind, Kind::SceneQuiet);
+    app.event(Event::SceneQuiet { key: "sc2".into(), name: String::new(), over: true });
+    assert_eq!(list(&app).kind, Kind::Rooms);
+    app.tick(0.5);
+    assert_eq!(list(&app).kind, Kind::Rooms);
+}

@@ -179,6 +179,8 @@ pub enum Kind {
     Scenes,
     SceneMenu(String),
     SceneDelete(String),
+    /// Whether to end a scene whose rooms have all gone quiet.
+    SceneQuiet,
     /// Info & Options for an item, or for what plays when it has none.
     Info,
     /// The prose behind a service's text row (About this Book).
@@ -444,6 +446,8 @@ pub enum Action {
     OpenClock,
     SceneEnd(String),
     SceneRemove(String),
+    /// End the scene whose rooms have all gone quiet (true), or leave it on.
+    SceneQuietEnd(bool),
     /// Info & Options for this item, or for what plays.
     OpenInfo(Option<Box<Item>>),
     InfoDo(InfoAct),

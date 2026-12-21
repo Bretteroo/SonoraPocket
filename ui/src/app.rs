@@ -611,6 +611,10 @@ pub struct App {
     /// stream comes back).
     scenes_token: Option<u64>,
     scenes_due: bool,
+    /// A scene whose rooms have all gone quiet: its key and name, and
+    /// whether the question has been put. Asked once; gone once answered,
+    /// put away, or taken back.
+    scene_quiet: Option<(String, String, bool)>,
     /// The scene being set (false) or ended (true) just now: its row says so.
     scene_busy: Option<(String, bool)>,
     /// The scene being edited, as the backend takes it; whether it is being
@@ -986,6 +990,7 @@ impl App {
             scene_tokens: HashMap::new(),
             scenes_token: None,
             scenes_due: true,
+            scene_quiet: None,
             scene_busy: None,
             scene_form: None,
             scene_tried: false,
@@ -1537,6 +1542,7 @@ impl App {
                 return format!("{title}\n{}\n{}\n{}", builds.join(", "), names.join(", "), self.t(Key::UpdateInterrupt));
             }
             Kind::SceneDelete(id) => return strings::fill(self.t(Key::SceneDeleteBody), &[("name", &self.scene_name(id))]),
+            Kind::SceneQuiet => return strings::fill(self.t(Key::SceneQuietBody), &[("name", self.scene_quiet.as_ref().map_or("", |q| q.1.as_str()))]),
             Kind::InfoText { .. } => return self.info_text.clone().unwrap_or_else(|| self.t(Key::Loading).to_owned()),
             Kind::AlarmUseMusic => return self.t(Key::UseMusic).to_owned(),
             Kind::AlarmDelete => return self.t(Key::AlarmDeleteAsk).to_owned(),
@@ -2981,6 +2987,7 @@ impl App {
             | Kind::SceneDelay(_)
             | Kind::SceneSleep(_) => self.scene_edit_rows(&list.kind),
             Kind::SceneDelete(id) => vec![Entry::new(t(Key::SceneDelete), Action::SceneRemove(id.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
+            Kind::SceneQuiet => vec![Entry::new(t(Key::Yes), Action::SceneQuietEnd(true)), Entry::new(t(Key::No), Action::SceneQuietEnd(false))],
             Kind::Doom | Kind::DoomLeave => self.doom_rows(&list.kind),
             Kind::LocalRefused(_) => vec![Entry::new(t(Key::Ok), Action::Cancel)],
             Kind::InfoText { .. } => Vec::new(),
@@ -3783,7 +3790,7 @@ impl App {
             let text = self.scene_report(&name, report.as_ref(), ended);
             self.show_toast(text);
             self.scene_busy = None;
-            return self.refresh(|k| *k == Kind::Scenes);
+            return self.read_scenes();
         }
         if let Some((_, key)) = self.lyrics_token.as_ref().filter(|(t, _)| *t == token).cloned() {
             self.lyrics_token = None;
@@ -4264,6 +4271,21 @@ impl App {
                     _ => {}
                 }
             }
+            Event::SceneQuiet { key, name, over } => {
+                if over {
+                    // Taken back: only the question about this scene goes.
+                    if self.scene_quiet.as_ref().is_some_and(|q| q.0 == key) {
+                        self.scene_quiet = None;
+                        self.close_scene_quiet();
+                    }
+                } else {
+                    // A question about another scene takes the place of
+                    // the one shown.
+                    self.close_scene_quiet();
+                    self.scene_quiet = Some((key, name, false));
+                    self.ask_scene_quiet();
+                }
+            }
             Event::PlaybackError(error) => {
                 let words = self.cannot_play(&error);
                 self.show_notice(self.t(Key::CannotPlayTitle).to_owned(), words);
@@ -4680,6 +4702,30 @@ impl App {
         self.next_id += 1;
         self.scenes_token = Some(token);
         self.requests.push(Request::Get { token, path: "/api/scenes".to_owned() });
+    }
+
+    /// Put the question about a quiet scene over whatever shows, once,
+    /// unless a game has the screen; it waits for the game to go.
+    fn ask_scene_quiet(&mut self) {
+        let Some((_, name, asked)) = self.scene_quiet.clone() else { return };
+        if asked || matches!(self.top(), Screen::Game) || self.connecting_shown() {
+            return;
+        }
+        if let Some(q) = self.scene_quiet.as_mut() {
+            q.2 = true;
+        }
+        self.push(Kind::SceneQuiet, name, None);
+        self.dirty = true;
+    }
+
+    /// Take the question about a quiet scene off the screen, wherever it is.
+    fn close_scene_quiet(&mut self) {
+        if let Some(at) = self.stack.iter().position(|s| matches!(s, Screen::List(l) if l.kind == Kind::SceneQuiet)) {
+            if at > 0 {
+                self.stack.remove(at);
+            }
+            self.dirty = true;
+        }
     }
 
     fn scene_name(&self, id: &str) -> String {
@@ -7644,6 +7690,16 @@ impl App {
                 self.pop();
                 self.redo_scene_list();
             }
+            Action::SceneQuietEnd(end) => {
+                let asked = self.scene_quiet.take();
+                self.close_scene_quiet();
+                if let Some((key, name, _)) = asked.filter(|_| end) {
+                    let token = self.next_id;
+                    self.next_id += 1;
+                    self.scene_tokens.insert(token, (name, true));
+                    self.requests.push(Request::PostFor { token, path: format!("/api/scenes/{}/end", encode(&key)), body: String::new() });
+                }
+            }
             Action::SceneRemove(id) => {
                 self.requests.push(Request::Delete { path: format!("/api/scenes/{}", encode(&id)) });
                 self.pop();
@@ -8256,6 +8312,13 @@ impl App {
             }
         }
         self.want_next_song();
+        // A quiet scene's question waits for a game to go; once put, it is
+        // done with when its page is.
+        match &self.scene_quiet {
+            Some((_, _, false)) => self.ask_scene_quiet(),
+            Some((_, _, true)) if !self.stack.iter().any(|s| matches!(s, Screen::List(l) if l.kind == Kind::SceneQuiet)) => self.scene_quiet = None,
+            _ => {}
+        }
         // Home has a row and a mark for the scenes once there are any.
         if self.scenes_due && self.have_state && self.online {
             self.scenes_due = false;

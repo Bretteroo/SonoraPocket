@@ -413,6 +413,11 @@ pub fn parse_message(text: &str) -> Option<Event> {
                 service_text: text_of(&value, "service_text"),
             }))
         }
+        "sceneQuiet" => Some(Event::SceneQuiet {
+            key: text_of(&value, "key"),
+            name: text_of(&value, "name"),
+            over: value.get("over").and_then(|v| v.as_bool()).unwrap_or(false),
+        }),
         "queue" | "favorites" | "playlists" | "radio" | "alarms" | "sleep" | "scenes" => Some(Event::Notice { kind, zone: text_of(&value, "zone") }),
         _ => None,
     }
@@ -486,6 +491,10 @@ mod tests {
         assert!(matches!(error, Some(Event::PlaybackError(e)) if e.room == "Den" && e.title == "Song" && e.status == "ERROR_X"));
         let scenes = parse_message(r#"{"type":"scenes"}"#);
         assert!(matches!(scenes, Some(Event::Notice { kind, zone }) if kind == "scenes" && zone.is_empty()));
+        let quiet = parse_message(r#"{"type":"sceneQuiet","key":"sc2","name":"Evening"}"#);
+        assert!(matches!(quiet, Some(Event::SceneQuiet { key, name, over: false }) if key == "sc2" && name == "Evening"));
+        let over = parse_message(r#"{"type":"sceneQuiet","key":"sc2","over":true}"#);
+        assert!(matches!(over, Some(Event::SceneQuiet { key, over: true, .. }) if key == "sc2"));
         assert!(parse_message(r#"{"type":"nothing we know"}"#).is_none());
         assert!(parse_message("not json").is_none());
     }

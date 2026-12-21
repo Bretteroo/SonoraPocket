@@ -128,6 +128,7 @@ LyricsNotice = lyrics.notice
 LyricsAgree = lyrics.agree
 Yes = scenes.quiet.yes
 No = scenes.quiet.no
+SceneQuietBody = scenes.quiet.body
 PartyMode = c3.partyMode
 ClearQueueAsk = desk.queue.clearBody
 ClearAction = win.queue.clearAction

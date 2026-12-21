@@ -35,6 +35,9 @@
 //!                     p n r (play/pause, next, previous) + - (volume)
 //!                     O (power, held)
 //!                     =Title (turn to the first row of that title)
+//!   --push JSON       with --snapshot and no backend: a message from the
+//!                     backend's stream, given once the household is in,
+//!                     before the keys ({"type":"sceneQuiet",...})
 //!   --at SECONDS     with --snapshot: the frame this long after the last
 //!                    key, drawn a frame at a time at sixty a second
 //!   --settle SECONDS  with --snapshot: how long to wait for the backend
@@ -343,6 +346,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         wait(&mut host, settle * 2.0);
+        if let Some(message) = value("--push").filter(|_| backend.is_none()) {
+            let event = sonora_client::parse_message(message).ok_or_else(|| format!("not a message the app takes: {message}"))?;
+            host.app.event(event);
+            wait(&mut host, settle);
+        }
         let at: Option<f32> = value("--at").map(|v| v.parse()).transpose()?;
         let letters = value("--keys").map(|k| k.split(',').collect::<Vec<_>>()).unwrap_or_default();
         let count = letters.len();

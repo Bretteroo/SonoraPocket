@@ -576,6 +576,10 @@ pub enum Event {
     Notice { kind: String, zone: String },
     /// A speaker could not play something.
     PlaybackError(PlaybackError),
+    /// Every room of a scene that is on has stopped or paused: whether to
+    /// end it is asked once (the scene's key and name). `over` takes the
+    /// question back.
+    SceneQuiet { key: String, name: String, over: bool },
     Reply { token: u64, result: Result<String, String> },
     CommandFailed(String),
     Art { id: ImageId, image: Option<Image> },
