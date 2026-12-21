@@ -205,3 +205,52 @@ fn a_line_in_is_titled_by_its_own_name_with_the_room_under_it() {
     let row = list(&app).entries.iter().find(|e| e.title == "Turntable").expect("the input's own name");
     assert_eq!(row.detail, "Studio");
 }
+
+/// The sample with the Porch and the Garage on an S1 system of their own.
+fn both_systems() -> crate::model::State {
+    let mut state = sample::state();
+    let s1 = ["RINCON_SAMPLE04", "RINCON_SAMPLE07"];
+    state.households[0].zone_uuids.retain(|u| !s1.contains(&u.as_str()));
+    state.households.insert(0, crate::model::Household { id: "Sonos_OLDER".into(), generation: "S1".into(), zone_uuids: s1.iter().map(|s| s.to_string()).collect(), players: Vec::new() });
+    state
+}
+
+#[test]
+fn a_house_with_both_systems_names_the_system_in_its_source_pages_titles() {
+    let mut app = app();
+    app.event(Event::Snapshot(Box::new(both_systems())));
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Manage Music Sources");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "S2");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "Manage S2 Music Sources");
+    focus(&mut app, "Manage Music Services");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "Manage S2 Music Services");
+    focus(&mut app, "My Services");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "My S2 Services");
+    keys(&mut app, &[Input::Back]);
+    focus(&mut app, "Available Services");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "Available S2 Services");
+    keys(&mut app, &[Input::Back, Input::Back]);
+    focus(&mut app, "Manage Music Library");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "Manage S2 Music Library");
+}
+
+#[test]
+fn a_house_of_one_system_keeps_the_plain_titles() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Manage Music Sources");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "Manage Music Sources");
+    focus(&mut app, "Manage Music Library");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).title, "Manage Music Library");
+}

@@ -6434,6 +6434,29 @@ impl App {
         }
     }
 
+    /// A system's page, titled with its generation in a house with both S1
+    /// and S2, as CR300 titles it.
+    fn system_title(&self, kind: &Kind) -> Option<String> {
+        let (household, plain, named) = match kind {
+            Kind::Sources(h) => (h, Key::ManageSources, Key::ManageSourcesGen),
+            Kind::Library(h) => (h, Key::ManageLibrary, Key::ManageLibraryGen),
+            Kind::ServicesMenu(h) => (h, Key::ManageServices, Key::ManageServicesGen),
+            Kind::MyServices(h) => (h, Key::MyServices, Key::MyServicesGen),
+            Kind::AvailableServices(h) => (h, Key::AvailableServices, Key::AvailableServicesGen),
+            Kind::Shares(h) => (h, Key::LibrarySetup, Key::LibrarySetupGen),
+            _ => return None,
+        };
+        let several = self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::HashSet<_>>().len() > 1;
+        let generation = self.state.households.iter().find(|h| h.id == *household).map(|h| h.generation.as_str()).unwrap_or("");
+        if several && !generation.is_empty() {
+            Some(strings::fill(self.t(named), &[("gen", generation)]))
+        } else if matches!(kind, Kind::Sources(_)) {
+            Some(self.t(plain).to_owned())
+        } else {
+            None
+        }
+    }
+
     /// Open Info & Options for a browsed item, or for what plays, and ask
     /// the backend and the service what they know of it.
     fn open_info(&mut self, item: Option<Item>) {
@@ -7254,6 +7277,7 @@ impl App {
     // ---- input ----
 
     fn push(&mut self, kind: Kind, title: String, subject: Option<Box<Item>>) {
+        let title = self.system_title(&kind).unwrap_or(title);
         // The cover goes from beside the menu to its place by the words.
         if kind == Kind::Lyrics && self.settings.lyrics_agreed && matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu) {
             self.cover_fly = Some((true, 0.0));
