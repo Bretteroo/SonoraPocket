@@ -34,6 +34,6 @@ from PIL import Image
 Image.new('RGB', (480, 360), (0, 0, 0)).save('$out/styles-body/black-screen.png')
 Image.new('RGB', (480, 360), (255, 255, 255)).save('$out/styles-body/white-screen.png')"
 for screen in black white; do
-    run --shot front --screen "$out/styles-body/$screen-screen.png" --color silver --out "$out/styles-body/$screen.png" --size 640x960
+    run --shot front --screen "$out/styles-body/$screen-screen.png" --color silver --out "$out/styles-body/$screen.png" --size 1024x1536
 done
-python3 -I "$here/style_screens.py" "$out/styles-body" "$shots/styles" "$out/styles"
+python3 -I "$here/style_screens.py" "$out/styles-body" "$shots/styles" "$out/styles" --width 840
