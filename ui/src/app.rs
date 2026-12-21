@@ -618,6 +618,19 @@ pub struct App {
     /// it with its number: the numbers there were before, and the answer.
     new_alarm_clock: Option<(Vec<String>, bool)>,
     alarm_draft: Option<(bool, Vec<u8>)>,
+    /// Every system's alarms read at once: the list's own token, and each
+    /// system's read with its answer once it is in.
+    alarm_reads: Option<(u64, Vec<(u64, Option<Result<String, String>>)>)>,
+    /// An alarm being saved: the answer awaited, and the alarm it came
+    /// from when it moves to the other system and that one is to go.
+    alarm_saving: Option<(u64, Option<String>)>,
+    /// The backend's account of failed requests whose answers are wanted,
+    /// kept until each answer comes.
+    failures: HashMap<u64, model::Failure>,
+    /// A key that clicks once it is known to do something, and whether the
+    /// key is one held down repeating, which clicked when it went down.
+    key_click: bool,
+    key_repeat: bool,
     /// Info & Options being shown, the reads it waits on, and the prose of
     /// a service's text page.
     info: Option<Info>,
@@ -1012,6 +1025,11 @@ impl App {
             doom_out: Vec::new(),
             new_alarm_clock: None,
             alarm_draft: None,
+            alarm_reads: None,
+            alarm_saving: None,
+            failures: HashMap::new(),
+            key_click: false,
+            key_repeat: false,
             info: None,
             info_tokens: HashMap::new(),
             info_text: None,
@@ -1526,7 +1544,7 @@ impl App {
             Kind::PowerAsk(true) => return self.t(Key::RestartText).to_owned(),
             Kind::PowerAsk(false) => return self.t(Key::TurnOffWords).to_owned(),
             Kind::Doom | Kind::DoomLeave => return self.doom_prose(&list.kind),
-            Kind::LocalRefused(detail) => return detail.clone(),
+            Kind::LocalRefused(detail) | Kind::Said(detail) => return detail.clone(),
             Kind::About => return self.about_prose(),
             Kind::Licenses => return crate::notices::words().to_owned(),
             Kind::Library(household) => {
@@ -3029,7 +3047,7 @@ impl App {
             Kind::SceneDelete(id) => vec![Entry::new(t(Key::SceneDelete), Action::SceneRemove(id.clone())), Entry::new(t(Key::Cancel), Action::Cancel)],
             Kind::SceneQuiet => vec![Entry::new(t(Key::Yes), Action::SceneQuietEnd(true)), Entry::new(t(Key::No), Action::SceneQuietEnd(false))],
             Kind::Doom | Kind::DoomLeave => self.doom_rows(&list.kind),
-            Kind::LocalRefused(_) => vec![Entry::new(t(Key::Ok), Action::Cancel)],
+            Kind::LocalRefused(_) | Kind::Said(_) => vec![Entry::new(t(Key::Ok), Action::Cancel)],
             Kind::InfoText { .. } => Vec::new(),
             Kind::AlarmEdit
             | Kind::AlarmAdvanced
@@ -3446,6 +3464,99 @@ impl App {
         }
     }
 
+    /// Whether the alarms are every system's, each read through one of its
+    /// rooms: in a house of two systems (S1 and S2), and with this player's
+    /// own room in hand, which is of no system (Sonora's useAlarms).
+    fn alarms_every(&self) -> bool {
+        self.state.households.len() > 1 || self.is_local()
+    }
+
+    /// The room each system's alarms are read through: its first that is
+    /// online, else its first.
+    fn alarm_readers(&self) -> Vec<String> {
+        self.state
+            .households
+            .iter()
+            .filter_map(|h| {
+                let known = h.zone_uuids.iter().filter(|u| *u != LOCAL_UUID).filter_map(|u| self.zone(u));
+                known.clone().find(|z| z.online).or_else(|| known.clone().next()).map(|z| z.uuid.clone())
+            })
+            .collect()
+    }
+
+    /// The system a room is of.
+    fn system_of(&self, uuid: &str) -> Option<&str> {
+        self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| u == uuid)).map(|h| h.id.as_str())
+    }
+
+    /// The rooms an alarm may be for, by name: every system's in a house
+    /// of two, else those of the room in hand's system (the first system
+    /// with this player's own room in hand).
+    fn alarm_rooms(&self) -> Vec<&Zone> {
+        let several = self.state.households.len() > 1;
+        let mine = self.controlled().and_then(|z| self.state.households.iter().find(|h| h.zone_uuids.contains(&z.uuid))).or(self.state.households.first());
+        let mut rooms: Vec<&Zone> = self
+            .state
+            .zones
+            .iter()
+            .filter(|z| z.uuid != LOCAL_UUID)
+            .filter(|z| if several { self.system_of(&z.uuid).is_some() } else { mine.is_some_and(|h| h.zone_uuids.contains(&z.uuid)) })
+            .collect();
+        rooms.sort_by(|a, b| a.name.cmp(&b.name));
+        rooms
+    }
+
+    /// The room a change to an alarm goes through, and the speakers' own
+    /// id for it. Every system's list keeps a room's alarm as
+    /// "room|number"; a scene's alarm is Sonora's and keeps its own id.
+    fn alarm_target(&self, id: &str) -> (String, String) {
+        if !self.alarms_every() {
+            return (self.browse_room(), id.to_owned());
+        }
+        match id.rsplit_once('|') {
+            Some((room, own)) => (room.to_owned(), own.to_owned()),
+            None => (self.alarm_readers().into_iter().next().unwrap_or_default(), id.to_owned()),
+        }
+    }
+
+    /// One system's alarms have come in. Once every system's have, they
+    /// are the list's answer together: a room's alarm by "room|number",
+    /// and a scene's, which every system lists, once.
+    fn alarm_part(&mut self, token: u64, result: Result<String, String>) {
+        let Some((_, parts)) = &mut self.alarm_reads else { return };
+        if let Some(part) = parts.iter_mut().find(|(t, _)| *t == token) {
+            part.1 = Some(result);
+        }
+        if parts.iter().any(|(_, r)| r.is_none()) {
+            return;
+        }
+        let Some((list_token, parts)) = self.alarm_reads.take() else { return };
+        let mut rooms = Vec::new();
+        let mut scenes: Vec<serde_json::Value> = Vec::new();
+        for (_, answer) in parts {
+            let body = match answer {
+                Some(Ok(body)) => body,
+                Some(Err(error)) => return self.reply(list_token, Err(error)),
+                None => continue,
+            };
+            let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            for mut alarm in value.get("alarms").and_then(|a| a.as_array()).cloned().unwrap_or_default() {
+                let id = alarm.get("ID").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+                if alarm.get("scene").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()) {
+                    if !scenes.iter().any(|a| a.get("ID") == alarm.get("ID")) {
+                        scenes.push(alarm);
+                    }
+                    continue;
+                }
+                let room = alarm.get("RoomUUID").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                alarm["ID"] = serde_json::Value::String(format!("{room}|{id}"));
+                rooms.push(alarm);
+            }
+        }
+        rooms.extend(scenes);
+        self.reply(list_token, Ok(serde_json::json!({ "alarms": rooms }).to_string()));
+    }
+
     /// Ask for a page of a fetched list.
     fn fetch(&mut self, list: &mut ListScreen, start: usize) {
         if list.kind == Kind::Queue && self.is_local() {
@@ -3464,6 +3575,25 @@ impl App {
                 self.held_replies.push((token, serde_json::json!({ "items": rows, "total": rows.len() }).to_string()));
                 return;
             }
+        }
+        if list.kind == Kind::Alarms && self.alarms_every() {
+            let token = self.next_id;
+            self.next_id += 1;
+            self.pending.insert(token, (list.id, Fetch::Alarms));
+            list.fetching = true;
+            let mut parts = Vec::new();
+            for reader in self.alarm_readers() {
+                let part = self.next_id;
+                self.next_id += 1;
+                parts.push((part, None));
+                self.requests.push(Request::Get { token: part, path: format!("/api/alarms?zone={}", encode(&reader)) });
+            }
+            if parts.is_empty() {
+                self.held_replies.push((token, "{\"alarms\":[]}".to_owned()));
+            } else {
+                self.alarm_reads = Some((token, parts));
+            }
+            return;
         }
         let zone = encode(&self.browse_room());
         let (path, fetch) = match &list.kind {
@@ -3524,6 +3654,13 @@ impl App {
     }
 
     fn reply(&mut self, token: u64, result: Result<String, String>) {
+        let failure = self.failures.remove(&token);
+        if self.alarm_reads.as_ref().is_some_and(|(_, parts)| parts.iter().any(|(t, _)| *t == token)) {
+            return self.alarm_part(token, result);
+        }
+        if self.alarm_saving.as_ref().is_some_and(|(t, _)| *t == token) {
+            return self.alarm_saved(result, failure);
+        }
         if self.local_reply(token, &result) {
             return;
         }
@@ -4414,6 +4551,12 @@ impl App {
                 self.show_notice(self.t(Key::CannotPlayTitle).to_owned(), words);
             }
             Event::CommandFailed(message) => self.show_notice(self.t(Key::NoticeError).to_owned(), message),
+            Event::Failed(failure) => match failure.token {
+                Some(token) => {
+                    self.failures.insert(token, failure);
+                }
+                None => self.command_failed(failure),
+            },
             Event::Reply { token, result } => self.reply(token, result),
             Event::Art { id, image } => {
                 let state = match image {
@@ -4480,6 +4623,89 @@ impl App {
         self.toast_timed = false;
     }
 
+    /// A room as a notice names it: its group's name while it is grouped
+    /// (Sonora's roomLabel).
+    fn room_label(&self, uuid: &str) -> String {
+        let zone = self.zone(uuid).map(|z| z.name.clone()).unwrap_or_default();
+        match self.state.groups.iter().find(|g| g.members.iter().any(|m| m == uuid)) {
+            Some(g) if g.members.len() > 1 => Some(g.name.clone()).filter(|n| !n.is_empty()).or_else(|| self.zone(&g.coordinator).map(|z| z.name.clone())).unwrap_or(zone),
+            _ => zone,
+        }
+    }
+
+    /// A speaker's refusal in plain words for `room`, by its UPnP error
+    /// (Sonora's refusalKey); None when it is not a refusal.
+    fn refusal_key(failure: &model::Failure) -> Option<Key> {
+        let conflict = failure.error == "conflict";
+        if failure.code.is_empty() || !(conflict || failure.error == "speaker_refused") {
+            return None;
+        }
+        Some(match failure.code.as_str() {
+            "701" => Key::RefusedState,
+            "702" => Key::RefusedEmptyQueue,
+            "711" => Key::RefusedSeek,
+            "712" => Key::RefusedMode,
+            "714" => Key::RefusedOpen,
+            "718" => Key::RefusedPlace,
+            "800" => Key::RefusedUnsupported,
+            _ if conflict => Key::RefusedBusy,
+            _ => Key::RefusedFailed,
+        })
+    }
+
+    /// What the backend said of a failure, in the reader's words where
+    /// Sonora has them (its ApiError's message).
+    fn failure_words(&self, failure: &model::Failure) -> String {
+        match failure.error.as_str() {
+            "alarm_taken" => return strings::fill(self.t(Key::AlarmTaken), &[("room", &failure.room)]),
+            "other_account" => return strings::fill(self.t(Key::OtherAccount), &[("service", &failure.service), ("account", &failure.account)]),
+            _ => {}
+        }
+        match Self::refusal_key(failure) {
+            Some(key) if !failure.room.is_empty() => strings::fill(self.t(key), &[("room", &failure.room)]),
+            _ => failure.message.clone(),
+        }
+    }
+
+    /// A command the backend refused or never got, said as Sonora's store
+    /// says it: a speaker's refusal in plain words for the room it was
+    /// asked of, a speaker gone quiet as such, and Next and Previous only
+    /// at a station's skip limit.
+    fn command_failed(&mut self, failure: model::Failure) {
+        let uuid = if failure.zone.is_empty() {
+            ["/api/zones/", "/api/queue/"].iter().find_map(|head| failure.path.strip_prefix(head)).map(|rest| rest.split(['/', '?']).next().unwrap_or("").to_owned()).unwrap_or_default()
+        } else {
+            failure.zone.clone()
+        };
+        let room = if uuid.is_empty() { String::new() } else { self.room_label(&uuid) };
+        let words = self.failure_words(&failure);
+        let detail = if room.is_empty() { words } else { format!("{room}: {words}") };
+        if failure.status == 0 {
+            return self.show_notice(self.t(Key::NoticeNetwork).to_owned(), failure.message);
+        }
+        let skip = failure.path.ends_with("/transport/next") || failure.path.ends_with("/transport/previous");
+        if skip {
+            if failure.code == "800" {
+                self.show_notice(self.t(Key::SkipLimitTitle).to_owned(), self.t(Key::SkipLimitBody).to_owned());
+            }
+            return;
+        }
+        // An action for a room is described as the speaker refusing it.
+        let describe = if uuid.is_empty() { None } else { Some(Key::NoticeConflict) };
+        let named = if room.is_empty() { failure.room.clone() } else { room.clone() };
+        let plain = Self::refusal_key(&failure).filter(|_| !named.is_empty()).map(|key| strings::fill(self.t(key), &[("room", &named)]));
+        let (title, text) = if failure.error == "conflict" {
+            (describe.unwrap_or(Key::NoticeConflict), plain.unwrap_or(detail))
+        } else if let Some(plain) = plain {
+            (describe.unwrap_or(Key::NoticeError), plain)
+        } else if failure.error == "speaker_silent" {
+            (Key::SilentTitle, strings::fill(self.t(Key::SilentBody), &[("room", &room)]))
+        } else {
+            (describe.unwrap_or(Key::NoticeError), detail)
+        };
+        self.show_notice(self.t(title).to_owned(), text);
+    }
+
     /// A speaker's playback failure in words, as Sonora puts it.
     fn cannot_play(&self, e: &model::PlaybackError) -> String {
         if !e.service_text.is_empty() {
@@ -4528,7 +4754,10 @@ impl App {
     }
 
     fn change_volume(&mut self, by: i32) {
-        let Some(zone) = self.controlled() else { return };
+        let Some(zone) = self.controlled() else {
+            self.key_click = false;
+            return;
+        };
         let grouped = zone.group_members.len() > 1;
         if zone.fixed_output && !grouped {
             return;
@@ -4619,18 +4848,28 @@ impl App {
     }
 
     fn transport(&mut self, input: Input) {
-        let Some(zone) = self.controlled() else { return };
+        // A key that does nothing here is silent.
+        let Some(zone) = self.controlled() else {
+            self.key_click = false;
+            return;
+        };
         let t = &zone.transport;
         // Sonora's rules (lib/transport.js): a fixed input is stopped, never
         // paused; nothing is sent where the speaker would refuse it.
         let action = match input {
             Input::PlayPause => match t.next_press() {
                 Some(action) => action,
-                None => return,
+                None => {
+                    self.key_click = false;
+                    return;
+                }
             },
             Input::Next if t.can_go_next() => "next",
             Input::Previous if t.can_go_previous() => "previous",
-            _ => return,
+            _ => {
+                self.key_click = false;
+                return;
+            }
         };
         self.zone_post(&format!("transport/{action}"), String::new());
     }
@@ -6681,9 +6920,8 @@ impl App {
                 Entry::new(t(Key::AlarmShuffle), Action::AlarmSet(AlarmChange::Shuffle)).value(self.on_off(form.shuffle)).lit(form.shuffle),
             ],
             Kind::AlarmRoom => {
-                let mut zones = self.household_zones();
-                zones.sort_by(|a, b| a.name.cmp(&b.name));
-                zones.into_iter().map(|z| Entry::new(z.name.clone(), Action::AlarmSet(AlarmChange::Room(z.uuid.clone()))).check(z.uuid == form.room)).collect()
+                self.alarm_rooms()
+                    .into_iter().map(|z| Entry::new(z.name.clone(), Action::AlarmSet(AlarmChange::Room(z.uuid.clone()))).check(z.uuid == form.room)).collect()
             }
             Kind::AlarmFrequency => {
                 let (once, days) = self.alarm_draft.clone().unwrap_or((form.once, form.days.clone()));
@@ -6760,6 +6998,15 @@ impl App {
             AlarmChange::Shuffle => form.shuffle = !form.shuffle,
             AlarmChange::ShowClock => form.show_clock = !form.show_clock,
             AlarmChange::Room(uuid) => {
+                // A room of the other system has that system's music, not
+                // this one's: music chosen here goes back to the chime, to
+                // be chosen again there. A scene is Sonora's and stays.
+                let system = |room: &str| self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| u == room)).map(|h| h.id.clone());
+                if form.scene.is_empty() && form.program_uri != alarm::CHIME && system(&uuid) != system(&form.room) {
+                    form.program_uri = alarm::CHIME.to_owned();
+                    form.program_metadata.clear();
+                    form.music_title.clear();
+                }
                 form.room = uuid;
                 back = 1;
             }
@@ -6815,6 +7062,37 @@ impl App {
         self.alarm_changed = false;
         self.alarm_draft = None;
         self.refresh(|k| *k == Kind::Alarms);
+    }
+
+    /// The speakers' answer to an alarm saved. Refused, the editor stays,
+    /// with their reason over it; taken, an alarm moved to the other system
+    /// goes from the one it was on, and the editor closes.
+    fn alarm_saved(&mut self, result: Result<String, String>, failure: Option<model::Failure>) {
+        let Some((_, moved_from)) = self.alarm_saving.take() else { return };
+        if let Err(words) = result {
+            let words = failure.map(|f| self.failure_words(&f)).unwrap_or(words);
+            if self.alarm_form.is_some() {
+                let title = self.stack.iter().rev().find_map(|s| match s {
+                    Screen::List(l) if l.kind == Kind::AlarmEdit => Some(l.title.clone()),
+                    _ => None,
+                });
+                self.push(Kind::Said(words), title.unwrap_or_default(), None);
+            } else {
+                self.show_notice(self.t(Key::NoticeError).to_owned(), words);
+            }
+            return;
+        }
+        let Some(form) = self.alarm_form.clone() else { return };
+        if let Some(old) = &moved_from {
+            let (zone, own) = self.alarm_target(old);
+            self.requests.push(Request::Delete { path: format!("/api/alarms/{}?zone={}", encode(&own), encode(&zone)) });
+        }
+        match form.id.as_ref().filter(|_| moved_from.is_none()) {
+            Some(id) => self.set_shows_clock(id, form.show_clock),
+            // A new alarm has no number until the speakers list it.
+            None => self.new_alarm_clock = Some((self.alarms.iter().map(|a| a.id.clone()).collect(), form.show_clock)),
+        }
+        self.close_alarm();
     }
 
     fn picking_alarm_music(&self) -> bool {
@@ -7162,8 +7440,20 @@ impl App {
         if button && !matches!(self.top(), Screen::Game) {
             self.tick_motor();
         }
+        self.key_click = false;
         self.input_here(input);
+        if std::mem::take(&mut self.key_click) {
+            self.sound(Sound::Key);
+        }
         self.note_top();
+    }
+
+    /// A volume key held down, repeating: heard as a press, but it does
+    /// not click again.
+    pub fn input_repeated(&mut self, input: Input) {
+        self.key_repeat = true;
+        self.input(input);
+        self.key_repeat = false;
     }
 
     /// One tick of the motor at the strength chosen, if any.
@@ -7244,8 +7534,13 @@ impl App {
             other => other,
         };
         // Every detent ticks, whether or not anything moves for it; every
-        // key but the volume's and the power key clicks.
+        // key but the power key clicks, as CR300's case keys do: once as it
+        // goes down, not as it repeats held, and not at all where it does
+        // nothing (Next with no next song, the volume with no room).
+        // Whether the play and volume keys do anything is known once they
+        // have been heard, so their click waits until then.
         match input {
+            Input::VolumeUp | Input::VolumeDown | Input::PlayPause | Input::Next | Input::Previous => self.key_click = !self.key_repeat,
             Input::WheelClockwise | Input::WheelCounterclockwise => {
                 self.sound(Sound::Detent { soft: self.wheel_run.2 < 0.045 });
                 if let Some(engine) = &mut self.motion {
@@ -7254,7 +7549,7 @@ impl App {
                 self.lyrics_hand = 0.0;
             }
             Input::Select if matches!(self.top(), Screen::Entry(_)) => self.sound(Sound::Typed),
-            Input::VolumeUp | Input::VolumeDown | Input::Power => {}
+            Input::Power => {}
             _ => self.sound(Sound::Key),
         }
         if self.connecting_shown() {
@@ -8008,7 +8303,9 @@ impl App {
                 self.stack.push(Screen::Entry(entry));
             }
             Action::EditAlarm(id) => {
-                let room = self.browse_room();
+                // A new alarm is for the room in hand; with this player's own
+                // in hand, which no alarm plays in, for the first room.
+                let room = if self.is_local() { self.alarm_rooms().first().map(|z| z.uuid.clone()).unwrap_or_default() } else { self.browse_room() };
                 let form = match &id {
                     Some(id) => match self.alarms.iter().find(|a| a.id == *id) {
                         Some(alarm) => Form { show_clock: self.shows_clock(&alarm.id), ..Form::from_alarm(alarm) },
@@ -8038,27 +8335,47 @@ impl App {
             }
             Action::AlarmSave => {
                 let Some(form) = self.alarm_form.clone() else { return };
-                if form.room.is_empty() {
+                // One save at a time: the editor waits for the speakers' answer.
+                if form.room.is_empty() || self.alarm_saving.is_some() {
                     return;
                 }
-                let zone = self.controlled().map(|z| z.uuid.clone()).unwrap_or_else(|| form.room.clone());
-                let body = form.definition(&zone);
-                match &form.id {
+                if matches!(self.top(), Screen::List(l) if l.kind == Kind::AlarmLeave) {
+                    self.pop();
+                }
+                let every = self.alarms_every();
+                let first = self.alarm_readers().into_iter().next().unwrap_or_default();
+                // Given to a room of the other system, an alarm is made anew
+                // there and taken from the list it was on: neither system
+                // holds an alarm for the other's rooms.
+                let was = form.id.as_ref().and_then(|id| self.alarms.iter().find(|a| a.id == *id));
+                let moved = was.is_some_and(|a| {
+                    self.state.households.len() > 1 && form.scene.is_empty() && a.scene.is_empty() && !a.room_uuid.is_empty() && self.system_of(&form.room) != self.system_of(&a.room_uuid)
+                });
+                let token = self.next_id;
+                self.next_id += 1;
+                match form.id.as_ref().filter(|_| !moved) {
                     Some(id) => {
-                        self.set_shows_clock(id, form.show_clock);
-                        self.requests.push(Request::Put { path: format!("/api/alarms/{}", encode(id)), body })
+                        let (zone, own) = self.alarm_target(id);
+                        // A scene's alarm made a room's again goes to that
+                        // room's system.
+                        let via = if every && form.scene.is_empty() && !id.contains('|') { form.room.clone() } else if every { zone } else { self.controlled().map(|z| z.uuid.clone()).unwrap_or(zone) };
+                        self.requests.push(Request::PutFor { token, path: format!("/api/alarms/{}", encode(&own)), body: form.definition(&via) });
                     }
                     None => {
-                        self.new_alarm_clock = Some((self.alarms.iter().map(|a| a.id.clone()).collect(), form.show_clock));
-                        self.post("/api/alarms".to_owned(), body)
+                        let zone = if every {
+                            Some(form.room.clone()).filter(|r| !r.is_empty()).unwrap_or(first)
+                        } else {
+                            self.controlled().map(|z| z.uuid.clone()).unwrap_or_else(|| form.room.clone())
+                        };
+                        self.requests.push(Request::PostFor { token, path: "/api/alarms".to_owned(), body: form.definition(&zone) });
                     }
                 }
-                self.close_alarm();
+                self.alarm_saving = Some((token, form.id.clone().filter(|_| moved)));
             }
             Action::AlarmDelete => {
                 let Some(id) = self.alarm_form.as_ref().and_then(|f| f.id.clone()) else { return };
-                let zone = self.browse_room();
-                self.requests.push(Request::Delete { path: format!("/api/alarms/{}?zone={}", encode(&id), encode(&zone)) });
+                let (zone, own) = self.alarm_target(&id);
+                self.requests.push(Request::Delete { path: format!("/api/alarms/{}?zone={}", encode(&own), encode(&zone)) });
                 self.close_alarm();
             }
             Action::AlarmDiscard => self.close_alarm(),
@@ -8169,6 +8486,12 @@ impl App {
                 let Some(t) = self.controlled().map(|z| &z.transport) else { return };
                 let (shuffle, repeat) = if action == Action::Shuffle { (!t.shuffle(), t.repeat()) } else { (t.shuffle(), (t.repeat() + 1) % 3) };
                 let held_mode = !t.on_queue();
+                // Repeat goes round: off, everything, the one song. Where the
+                // speaker said it will not take Repeat One for what it plays,
+                // a mode with it is not asked for (Sonora's setPlayMode).
+                if repeat == 2 && t.can_repeat_one == Some(false) {
+                    return;
+                }
                 self.zone_post("playmode", format!("{{\"mode\":\"{}\",\"held\":{held_mode}}}", model::play_mode(shuffle, repeat)));
             }
             Action::Crossfade => {
@@ -8462,8 +8785,8 @@ impl App {
                 self.changed_settings();
             }
             Action::Alarm(id, enable) => {
-                let zone = self.browse_room();
-                self.post(format!("/api/alarms/{}", encode(&id)), format!("{{\"zone\":{},\"enabled\":{enable}}}", json_string(&zone)));
+                let (zone, id) = self.alarm_target(&id);
+                self.post(format!("/api/alarms/{}", encode(&id)),format!("{{\"zone\":{},\"enabled\":{enable}}}", json_string(&zone)));
             }
             Action::LineIn(uuid) => {
                 self.zone_post("source", format!("{{\"uri\":{},\"metadata\":\"\"}}", json_string(&format!("x-rincon-stream:{uuid}"))));

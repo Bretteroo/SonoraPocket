@@ -117,6 +117,9 @@ pub enum Kind {
     DoomLeave,
     /// The player itself cannot do what was asked: why.
     LocalRefused(String),
+    /// What the speakers said when they refused something, over the page
+    /// it was asked from, with an OK that puts it away.
+    Said(String),
     /// The player's FM tuner: its stations, or the words asking for the
     /// headphones that are its antenna.
     FmRadio,

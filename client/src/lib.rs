@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sonora_ui::image::Image;
-use sonora_ui::model::{Event, PlaybackError, Request, State, Zone};
+use sonora_ui::model::{Event, Failure, PlaybackError, Request, State, Zone};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::Message;
 
@@ -130,7 +130,7 @@ impl Client {
     pub fn send(&self, request: Request) {
         let _ = match request {
             Request::Post { .. } | Request::Delete { .. } | Request::Put { .. } => self.commands.send(request),
-            Request::Get { .. } | Request::PostFor { .. } | Request::DeleteFor { .. } => self.fetches.send(request),
+            Request::Get { .. } | Request::PostFor { .. } | Request::PutFor { .. } | Request::DeleteFor { .. } => self.fetches.send(request),
             Request::Art { .. } => self.arts.send(request),
             Request::Lyrics { token, song } => {
                 let _ = self.lyrics.send((token, song));
@@ -151,20 +151,33 @@ fn agent(timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(4)).timeout(timeout).build()
 }
 
+/// What the backend said of a failed request to `path`.
+fn failure(path: &str, error: ureq::Error) -> Failure {
+    match error {
+        ureq::Error::Status(code, response) => Failure::answer(path, code, &response.into_string().unwrap_or_default()),
+        ureq::Error::Transport(transport) => Failure::unreached(path, &transport.to_string()),
+    }
+}
+
 /// A short reason for a failed request, from the backend's own words
 /// where it gave any.
 fn reason(error: ureq::Error) -> String {
-    match error {
-        ureq::Error::Status(code, response) => {
-            let body = response.into_string().unwrap_or_default();
-            let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-            ["message", "detail"]
-                .iter()
-                .find_map(|key| value.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned))
-                .unwrap_or_else(|| format!("HTTP {code}"))
+    failure("", error).message
+}
+
+/// The answer to a request whose answer is wanted, as `Event::Reply`. A
+/// failure is told whole first, as `Event::Failed`, and then its words.
+fn answer(out: &Out, token: u64, path: &str, body: &str, sent: Result<ureq::Response, ureq::Error>) {
+    let result = match sent {
+        Ok(response) => response.into_string().map_err(|e| e.to_string()),
+        Err(error) => {
+            let failed = Failure { token: Some(token), ..failure(path, error).with_body(body) };
+            let words = failed.message.clone();
+            out.send(Event::Failed(failed));
+            Err(words)
         }
-        ureq::Error::Transport(transport) => transport.to_string(),
-    }
+    };
+    out.send(Event::Reply { token, result });
 }
 
 fn run_commands(base: &str, queue: Receiver<Request>, out: Out) {
@@ -193,21 +206,24 @@ fn run_commands(base: &str, queue: Receiver<Request>, out: Out) {
                 i += 1;
             }
         }
-        let result = match waiting.remove(0) {
+        let (path, body, result) = match waiting.remove(0) {
             Request::Post { path, body } => {
                 let request = agent.post(&format!("{base}{path}"));
-                if body.is_empty() {
-                    request.call()
-                } else {
-                    request.set("Content-Type", "application/json").send_string(&body)
-                }
+                let result = if body.is_empty() { request.call() } else { request.set("Content-Type", "application/json").send_string(&body) };
+                (path, body, result)
             }
-            Request::Delete { path } => agent.delete(&format!("{base}{path}")).call(),
-            Request::Put { path, body } => agent.put(&format!("{base}{path}")).set("Content-Type", "application/json").send_string(&body),
+            Request::Delete { path } => {
+                let result = agent.delete(&format!("{base}{path}")).call();
+                (path, String::new(), result)
+            }
+            Request::Put { path, body } => {
+                let result = agent.put(&format!("{base}{path}")).set("Content-Type", "application/json").send_string(&body);
+                (path, body, result)
+            }
             _ => continue,
         };
         if let Err(error) = result {
-            out.send(Event::CommandFailed(reason(error)));
+            out.send(Event::Failed(failure(&path, error).with_body(&body)));
         }
     }
 }
@@ -223,19 +239,17 @@ fn run_fetch(base: &str, request: Request, out: &Out) {
             out.send(Event::Reply { token, result });
         }
         Request::DeleteFor { token, path, body } => {
-            let result = agent(COMMAND_TIMEOUT)
-                .delete(&format!("{base}{path}"))
-                .set("Content-Type", "application/json")
-                .send_string(&body)
-                .map_err(reason)
-                .and_then(|response| response.into_string().map_err(|e| e.to_string()));
-            out.send(Event::Reply { token, result });
+            let sent = agent(COMMAND_TIMEOUT).delete(&format!("{base}{path}")).set("Content-Type", "application/json").send_string(&body);
+            answer(out, token, &path, &body, sent);
         }
         Request::PostFor { token, path, body } => {
             let request = agent(COMMAND_TIMEOUT).post(&format!("{base}{path}"));
             let sent = if body.is_empty() { request.call() } else { request.set("Content-Type", "application/json").send_string(&body) };
-            let result = sent.map_err(reason).and_then(|response| response.into_string().map_err(|e| e.to_string()));
-            out.send(Event::Reply { token, result });
+            answer(out, token, &path, &body, sent);
+        }
+        Request::PutFor { token, path, body } => {
+            let sent = agent(COMMAND_TIMEOUT).put(&format!("{base}{path}")).set("Content-Type", "application/json").send_string(&body);
+            answer(out, token, &path, &body, sent);
         }
         _ => {}
     }

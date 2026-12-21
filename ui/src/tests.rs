@@ -523,13 +523,17 @@ fn alarms_open_to_be_changed_and_a_new_one_is_saved_whole() {
     focus(&mut app, "Save Alarm");
     keys(&mut app, &[Input::Select]);
     let sent = app.take_requests();
-    match &sent[0] {
-        Request::Put { path, body } => {
+    let token = match &sent[0] {
+        Request::PutFor { token, path, body } => {
             assert_eq!(path, "/api/alarms/3");
             assert!(body.contains("\"start_time\":\"07:00:00\"") && body.contains("\"recurrence\":\"WEEKDAYS\"") && body.contains("\"enabled\":false"), "{body}");
+            *token
         }
         other => panic!("not a put: {other:?}"),
-    }
+    };
+    // The editor waits for the speakers' answer.
+    assert_eq!(list(&app).kind, Kind::AlarmEdit);
+    app.event(Event::Reply { token, result: Ok(sample::post_reply("/api/alarms/3").unwrap()) });
     assert_eq!(list(&app).kind, Kind::Alarms);
     serve(&mut app);
 
@@ -560,9 +564,266 @@ fn alarms_open_to_be_changed_and_a_new_one_is_saved_whole() {
     assert_eq!(list(&app).kind, Kind::AlarmLeave);
     focus(&mut app, "Save Alarm");
     keys(&mut app, &[Input::Select]);
-    let sent = posts(&mut app);
-    assert_eq!(sent[0].0, "/api/alarms");
-    assert!(sent[0].1.contains("\"start_time\":\"06:30:00\"") && sent[0].1.contains("\"recurrence\":\"WEEKDAYS\"") && sent[0].1.contains("\"room_uuid\":\"RINCON_SAMPLE05\""), "{}", sent[0].1);
+    let sent = app.take_requests();
+    let Some(Request::PostFor { path, body, .. }) = sent.first() else { panic!("not a post: {sent:?}") };
+    assert_eq!(path, "/api/alarms");
+    assert!(body.contains("\"start_time\":\"06:30:00\"") && body.contains("\"recurrence\":\"WEEKDAYS\"") && body.contains("\"room_uuid\":\"RINCON_SAMPLE05\""), "{body}");
+}
+
+/// The made-up household with a second system: an S1 system of one room,
+/// the Attic.
+fn two_systems() -> crate::model::State {
+    let mut state: serde_json::Value = serde_json::from_str(sample::STATE).unwrap();
+    state["households"].as_array_mut().unwrap().push(serde_json::json!({"id": "Sonos_OLDER", "generation": "S1", "zone_uuids": ["RINCON_OLDER01"], "players": []}));
+    state["groups"].as_array_mut().unwrap().push(serde_json::json!({"id": "g9", "household": "Sonos_OLDER", "coordinator": "RINCON_OLDER01", "members": ["RINCON_OLDER01"], "name": "Attic"}));
+    state["zones"].as_array_mut().unwrap().push(serde_json::json!({"uuid": "RINCON_OLDER01", "name": "Attic", "online": true, "volume": 10, "is_coordinator": true,
+        "group_members": ["RINCON_OLDER01"], "group_volume": 10, "transport": {"state": "STOPPED", "source": "idle"}}));
+    serde_json::from_value(state).unwrap()
+}
+
+const OLDER_ALARMS: &str = r#"{"alarms": [
+  {"ID": "3", "StartTime": "06:15:00", "Recurrence": "DAILY", "Enabled": "1", "RoomUUID": "RINCON_OLDER01", "room": "Attic"},
+  {"ID": "scene-1", "StartTime": "08:00:00", "Recurrence": "DAILY", "Enabled": "1", "RoomUUID": "", "scene": "sc1", "scene_name": "Morning"}
+]}"#;
+
+/// From Home to the alarms of a house of two systems, each system's read
+/// answered.
+fn open_both_alarms(app: &mut App) {
+    focus(app, "Settings");
+    keys(app, &[Input::Select]);
+    focus(app, "Alarms & Timers");
+    keys(app, &[Input::Select]);
+    serve(app);
+    focus(app, "Alarms");
+    keys(app, &[Input::Select]);
+    let requests = app.take_requests();
+    answer_both_alarms(app, requests);
+}
+
+/// Answer the alarms' reads, each system's with its own.
+fn answer_both_alarms(app: &mut App, requests: Vec<Request>) {
+    let mut asked = Vec::new();
+    for request in requests {
+        if let Request::Get { token, path } = request {
+            if path.starts_with("/api/alarms") {
+                let body = if path.ends_with("RINCON_OLDER01") {
+                    OLDER_ALARMS.to_owned()
+                } else {
+                    // The scene's alarm is listed by every system.
+                    sample::reply(&path).unwrap().replace("\n]}", ",\n  {\"ID\": \"scene-1\", \"StartTime\": \"08:00:00\", \"Recurrence\": \"DAILY\", \"Enabled\": \"1\", \"RoomUUID\": \"\", \"scene\": \"sc1\", \"scene_name\": \"Morning\"}\n]}")
+                };
+                asked.push(path.clone());
+                app.event(Event::Reply { token, result: Ok(body) });
+            } else {
+                app.event(Event::Reply { token, result: sample::reply(&path) });
+            }
+        }
+    }
+    asked.sort();
+    assert_eq!(asked, ["/api/alarms?zone=RINCON_OLDER01", "/api/alarms?zone=RINCON_SAMPLE01"], "each system's, through one of its rooms");
+}
+
+#[test]
+fn two_systems_alarms_are_listed_together_and_one_moves_between_them() {
+    let mut app = app();
+    app.event(Event::Snapshot(Box::new(two_systems())));
+    app.take_requests();
+    open_both_alarms(&mut app);
+    let rows: Vec<(String, String)> = list(&app).entries.iter().map(|e| (e.title.clone(), e.detail.clone())).collect();
+    assert_eq!(rows.len(), 5, "two systems' alarms, the scene's once, and New Alarm: {rows:?}");
+    assert!(rows.iter().any(|(_, d)| d == "Attic - Daily") && rows.iter().any(|(_, d)| d == "Study - Weekdays"), "{rows:?}");
+    assert_eq!(rows.iter().filter(|(_, d)| d.starts_with("Morning")).count(), 1, "{rows:?}");
+
+    // The Study's alarm, given to the Attic: made anew on the S1 system,
+    // then taken from the S2 system's list once that is done.
+    focus(&mut app, "7:00 AM (On)");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Room");
+    keys(&mut app, &[Input::Select]);
+    assert!(titles(&app).contains(&"Attic") && titles(&app).contains(&"Study"), "either system's rooms: {:?}", titles(&app));
+    focus(&mut app, "Attic");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Save Alarm");
+    keys(&mut app, &[Input::Select]);
+    let sent = app.take_requests();
+    let Some(Request::PostFor { token, path, body }) = sent.first() else { panic!("made anew: {sent:?}") };
+    assert_eq!(path, "/api/alarms");
+    assert!(body.contains("\"zone\":\"RINCON_OLDER01\"") && body.contains("\"room_uuid\":\"RINCON_OLDER01\""), "{body}");
+    app.event(Event::Reply { token: *token, result: Ok(OLDER_ALARMS.into()) });
+    let sent = app.take_requests();
+    assert!(sent.iter().any(|r| matches!(r, Request::Delete { path } if path == "/api/alarms/3?zone=RINCON_SAMPLE05")), "{sent:?}");
+    assert_eq!(list(&app).kind, Kind::Alarms);
+
+    // A change to the S1 system's own alarm goes through its room, by the
+    // speakers' own number.
+    answer_both_alarms(&mut app, sent);
+    focus(&mut app, "6:15 AM (On)");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Delete Alarm");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Delete");
+    keys(&mut app, &[Input::Select]);
+    let sent = app.take_requests();
+    assert!(sent.iter().any(|r| matches!(r, Request::Delete { path } if path == "/api/alarms/3?zone=RINCON_OLDER01")), "{sent:?}");
+}
+
+#[test]
+fn an_alarm_given_to_the_other_system_goes_back_to_the_chime() {
+    let mut app = app();
+    app.event(Event::Snapshot(Box::new(two_systems())));
+    app.take_requests();
+    open_both_alarms(&mut app);
+    focus(&mut app, "7:00 AM (On)");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Music (Sonos Chime)");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Music Library");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Albums");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    focus(&mut app, "Field Notes");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Yes");
+    keys(&mut app, &[Input::Select]);
+    assert!(titles(&app).contains(&"Music (Field Notes)"));
+    // Another room of the same system keeps the music.
+    focus(&mut app, "Room");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Den");
+    keys(&mut app, &[Input::Select]);
+    assert!(titles(&app).contains(&"Music (Field Notes)"), "{:?}", titles(&app));
+    focus(&mut app, "Room");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Attic");
+    keys(&mut app, &[Input::Select]);
+    assert!(titles(&app).contains(&"Music (Sonos Chime)"), "{:?}", titles(&app));
+}
+
+#[test]
+fn a_refused_alarm_keeps_the_editor_and_says_why() {
+    let mut app = app();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Alarms & Timers");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    focus(&mut app, "Alarms");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Save Alarm");
+    keys(&mut app, &[Input::Select]);
+    let sent = app.take_requests();
+    let Some(Request::PutFor { token, path, .. }) = sent.first() else { panic!("{sent:?}") };
+    let token = *token;
+    // The backend's 409 for a room that already has an alarm at the time.
+    let mut failure = crate::model::Failure::answer(path, 409, r#"{"detail": {"error": "alarm_taken", "room": "Study", "message": "That room already has an alarm at this time."}}"#);
+    failure.token = Some(token);
+    app.event(Event::Failed(failure));
+    app.event(Event::Reply { token, result: Err("That room already has an alarm at this time.".into()) });
+    assert!(matches!(&list(&app).kind, Kind::Said(words) if words.starts_with("Study already has an alarm")), "{:?}", list(&app).kind);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::AlarmEdit, "OK goes back to the alarm, unsaved");
+    // Asked again, it is saved again.
+    focus(&mut app, "Save Alarm");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.take_requests().iter().any(|r| matches!(r, Request::PutFor { .. })));
+}
+
+#[test]
+fn refusals_are_said_in_plain_words() {
+    let mut app = app();
+    let fail = |app: &mut App, path: &str, status: u16, body: &str| {
+        app.event(Event::Failed(crate::model::Failure::answer(path, status, body)));
+        (app.toast_title.clone(), app.toast.clone())
+    };
+    let refused = r#"{"error": "conflict", "message": "UPnP 701 from Play", "code": "701", "service": "AVTransport", "action": "Play", "room": "Study"}"#;
+    assert_eq!(fail(&mut app, "/api/zones/RINCON_SAMPLE05/transport/play", 409, refused), ("The speaker refused that".into(), "Study can't do that with what it has loaded right now. Choose something to play, then try again.".into()));
+    // Grouped, the room is named by its group.
+    let refused = r#"{"error": "speaker_refused", "message": "UPnP 999", "code": "999", "room": "Gym"}"#;
+    assert_eq!(fail(&mut app, "/api/zones/RINCON_SAMPLE03/volume", 502, refused).1, "Gym + 1 could not finish that. Try again in a moment.");
+    let silent = r#"{"error": "speaker_silent", "message": "timed out"}"#;
+    assert_eq!(fail(&mut app, "/api/zones/RINCON_SAMPLE05/transport/play", 504, silent), ("The speaker did not answer".into(), "Study stopped answering for a moment. It usually comes back on its own; try again in a few seconds.".into()));
+    app.event(Event::Failed(crate::model::Failure::unreached("/api/zones/RINCON_SAMPLE05/volume", "connection refused")));
+    assert_eq!((app.toast_title.as_str(), app.toast.as_str()), ("Network error", "connection refused"));
+    let other = r#"{"detail": {"error": "other_account", "service": "Harbor Music", "account": "Sam", "message": "That sign-in is Sam's"}}"#;
+    assert!(fail(&mut app, "/api/services/9/link", 409, other).1.starts_with("That sign-in is Sam's, which is already on this system. Sign out of Harbor Music"));
+    // Anything else is the backend's own words, for the room it was for.
+    assert_eq!(fail(&mut app, "/api/zones/RINCON_SAMPLE05/source", 500, r#"{"message": "Broken"}"#), ("The speaker refused that".into(), "Study: Broken".into()));
+    assert_eq!(fail(&mut app, "/api/refresh", 500, r#"{"message": "Broken"}"#), ("Something went wrong".into(), "Broken".into()));
+
+    // Next and Previous: a skip limit is said, any other refusal is not.
+    let skip = r#"{"error": "speaker_refused", "message": "UPnP 800", "code": "800", "room": "Study"}"#;
+    assert_eq!(fail(&mut app, "/api/zones/RINCON_SAMPLE05/transport/next", 502, skip), ("Skip limit reached".into(), "You've reached the skip limit for this station. Try again later.".into()));
+    keys(&mut app, &[Input::Back]);
+    assert!(app.toast_left <= 0.0);
+    let other = r#"{"error": "conflict", "message": "UPnP 701", "code": "701", "room": "Study"}"#;
+    fail(&mut app, "/api/zones/RINCON_SAMPLE05/transport/previous", 409, other);
+    assert!(app.toast_left <= 0.0, "nothing new is said");
+}
+
+#[test]
+fn a_case_key_clicks_only_where_it_does_something() {
+    let mut app = app();
+    let clicks = |app: &mut App| app.take_sounds().iter().filter(|s| matches!(s, crate::sound::Sound::Key)).count();
+    app.take_sounds();
+    // The Study plays with songs either side: Next, Previous, and the
+    // volume keys each click once.
+    keys(&mut app, &[Input::Next]);
+    assert_eq!(clicks(&mut app), 1);
+    keys(&mut app, &[Input::VolumeUp]);
+    assert_eq!(clicks(&mut app), 1, "the volume keys click");
+    // Held, a volume key repeats without clicking again.
+    app.input_repeated(Input::VolumeUp);
+    assert_eq!(clicks(&mut app), 0);
+    // The Garage has nothing loaded: Play/Pause, Next, and Previous do nothing there, silently.
+    let mut garage = App::new(Settings { room_name: "Garage".into(), haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    garage.skip_boot();
+    garage.event(Event::Online(true));
+    garage.event(Event::Snapshot(Box::new(sample::state())));
+    no_scenes(&mut garage);
+    garage.take_sounds();
+    keys(&mut garage, &[Input::Next, Input::Previous, Input::PlayPause]);
+    assert_eq!(clicks(&mut garage), 0, "nothing to do, nothing heard");
+    assert!(posts(&mut garage).is_empty());
+    keys(&mut garage, &[Input::Back]);
+    assert_eq!(clicks(&mut garage), 1, "Back still clicks");
+}
+
+#[test]
+fn repeat_one_is_not_asked_of_a_speaker_that_will_not_take_it() {
+    let mut app = app();
+    let mut state = sample::state();
+    let study = state.zones.iter_mut().find(|z| z.name == "Study").unwrap();
+    study.transport.play_mode = "REPEAT_ALL".into();
+    study.transport.can_repeat_one = Some(false);
+    app.event(Event::Snapshot(Box::new(state)));
+    keys(&mut app, &[Input::Select, Input::Select]);
+    app.take_requests();
+    focus(&mut app, "Repeat");
+    keys(&mut app, &[Input::Select]);
+    assert!(posts(&mut app).iter().all(|(path, _)| !path.ends_with("/playmode")), "Repeat One is not asked for");
+    // Where it has not said, it is asked.
+    let mut state = sample::state();
+    state.zones.iter_mut().find(|z| z.name == "Study").unwrap().transport.play_mode = "REPEAT_ALL".into();
+    app.event(Event::Snapshot(Box::new(state)));
+    keys(&mut app, &[Input::Select]);
+    assert!(posts(&mut app).iter().any(|(path, body)| path.ends_with("/playmode") && body.contains("REPEAT_ONE")));
+}
+
+#[test]
+fn the_status_line_asks_for_a_room_when_none_is_in_hand() {
+    let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    app.event(Event::Online(true));
+    assert_eq!(app.status_room(), "", "nothing is known yet");
+    app.event(Event::Snapshot(Box::new(crate::model::State::default())));
+    assert_eq!(app.status_room(), "Select a room to browse music for it.");
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    assert_eq!(app.status_room(), "Gym + Loft", "the first room, once there are rooms");
 }
 
 #[test]

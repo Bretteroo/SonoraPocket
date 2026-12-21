@@ -106,6 +106,9 @@ pub fn reply(path: &str) -> Result<String, String> {
         QUEUE
     } else if path.starts_with("/api/favorites") {
         FAVORITES
+    } else if path.starts_with("/api/alarms") && path.ends_with("=RINCON_OLDER01") {
+        // A second system's, for a house of two: an S1 system's Attic.
+        r#"{"alarms": [{"ID": "3", "StartTime": "06:15:00", "Recurrence": "DAILY", "Enabled": "1", "RoomUUID": "RINCON_OLDER01", "room": "Attic"}]}"#
     } else if path.starts_with("/api/alarms") {
         ALARMS
     } else if path == "/api/cloud/status" {
@@ -153,8 +156,13 @@ pub fn reply(path: &str) -> Result<String, String> {
 }
 
 /// What the made-up household answers a post that wants an answer: a
-/// service's sign-in waits at a made-up address.
+/// service's sign-in waits at a made-up address, and an alarm saved
+/// answers with the alarms.
 pub fn post_reply(path: &str) -> Option<String> {
+    // An alarm saved: the speakers' list as it was.
+    if path.starts_with("/api/alarms") {
+        return Some(ALARMS.to_owned());
+    }
     (path.starts_with("/api/services/") && path.ends_with("/link")).then(|| {
         r#"{"method": "web", "link_code": "HARBOR", "show_link_code": false, "device_id": "sample-device",
             "reg_url": "https://link.example.invalid/sonos/register?household=Sonos_SAMPLE&device=sample-device&code=HARBOR&return=https%3A%2F%2Fexample.invalid%2Fdone"}"#.to_owned()

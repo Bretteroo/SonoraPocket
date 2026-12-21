@@ -168,6 +168,9 @@ pub struct Transport {
     pub can_previous: bool,
     pub can_shuffle: bool,
     pub can_repeat: bool,
+    /// Whether the speaker takes Repeat One for what it plays; absent
+    /// means it has not said, and it is asked.
+    pub can_repeat_one: Option<bool>,
     pub can_crossfade: bool,
     pub service_name: String,
     pub container_title: String,
@@ -545,6 +548,9 @@ pub enum Request {
     /// A command whose answer is wanted, as `Event::Reply` with `token`
     /// (a scene's report).
     PostFor { token: u64, path: String, body: String },
+    /// A whole definition put in place of the old, whose answer is wanted
+    /// likewise (an alarm saved from its editor).
+    PutFor { token: u64, path: String, body: String },
     /// A removal with a body, whose answer is wanted likewise.
     DeleteFor { token: u64, path: String, body: String },
     /// A read whose JSON answer comes back as `Event::Reply` with `token`.
@@ -555,6 +561,72 @@ pub enum Request {
     /// The words of a song, from LRCLIB; the answer comes back as
     /// `Event::Reply` with `token`, its body `lyrics::encode`d.
     Lyrics { token: u64, song: crate::lyrics::Song },
+}
+
+/// What the backend said of a request it refused or could not carry
+/// out, as Sonora's ApiError reads it (lib/api.js).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Failure {
+    /// The request's path.
+    pub path: String,
+    /// The room the request was for, by the `zone` in its body.
+    pub zone: String,
+    /// The reply this is for, when the request's answer was wanted.
+    pub token: Option<u64>,
+    /// The HTTP status, or 0 when the backend was not reached.
+    pub status: u16,
+    /// The backend's name for it: "conflict", "speaker_refused",
+    /// "speaker_silent", "alarm_taken", "other_account", and so on.
+    pub error: String,
+    /// The speaker's UPnP error, where it refused.
+    pub code: String,
+    /// The room the backend names: the one that refused.
+    pub room: String,
+    pub service: String,
+    pub account: String,
+    /// The backend's own words, or why it could not be reached.
+    pub message: String,
+}
+
+impl Failure {
+    /// An answer of `status` with `body`. A refusal the backend words
+    /// itself arrives as an object under `detail`.
+    pub fn answer(path: &str, status: u16, body: &str) -> Failure {
+        let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        let payload = match value.get("detail") {
+            Some(detail @ serde_json::Value::Object(_)) => detail,
+            _ => &value,
+        };
+        let text = |key: &str| match payload.get(key) {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
+        let message = Some(text("message")).filter(|m| !m.is_empty()).or_else(|| Some(text("detail")).filter(|d| !d.is_empty())).unwrap_or_else(|| format!("HTTP {status}"));
+        Failure {
+            path: path.to_owned(),
+            status,
+            error: Some(text("error")).filter(|e| !e.is_empty()).unwrap_or_else(|| text("kind")),
+            code: text("code"),
+            room: text("room"),
+            service: text("service"),
+            account: text("account"),
+            message,
+            ..Default::default()
+        }
+    }
+
+    /// The backend was not reached at all.
+    pub fn unreached(path: &str, why: &str) -> Failure {
+        Failure { path: path.to_owned(), message: why.to_owned(), ..Default::default() }
+    }
+
+    /// The room of a request's JSON body, if it names one.
+    pub fn with_body(mut self, body: &str) -> Failure {
+        let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        self.zone = value.get("zone").and_then(|z| z.as_str()).unwrap_or("").to_owned();
+        self
+    }
 }
 
 /// A speaker's own account of a source it could not open.
@@ -585,6 +657,9 @@ pub enum Event {
     SceneQuiet { key: String, name: String, over: bool },
     Reply { token: u64, result: Result<String, String> },
     CommandFailed(String),
+    /// The backend's account of a request that failed. For a request whose
+    /// answer is wanted it comes just before that request's `Reply`.
+    Failed(Failure),
     Art { id: ImageId, image: Option<Image> },
 }
 

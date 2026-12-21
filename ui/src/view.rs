@@ -275,6 +275,19 @@ impl App {
         }
     }
 
+    /// What the status line names: the room in hand, or with none in hand
+    /// (a system with no rooms, or every room gone) a word to choose one.
+    pub(crate) fn status_room(&self) -> String {
+        if !self.online && self.have_state {
+            return self.t(Key::NotConnected).to_owned();
+        }
+        match self.controlled() {
+            Some(zone) => self.group_name(zone),
+            None if self.have_state => self.t(Key::SelectRoom).to_owned(),
+            None => String::new(),
+        }
+    }
+
     fn draw_status(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
         let ink = style.ink.alpha(style.dim);
         let text = TextStyle { size: STATUS_TEXT, weight: 400, color: ink };
@@ -293,11 +306,7 @@ impl App {
                 list.fill(Rect::new(x + 5.0, y + 3.0, 2.0, 2.0), 1.0, style.accent);
             }
         }
-        let name = if !self.online && self.have_state {
-            self.t(Key::NotConnected).to_owned()
-        } else {
-            self.controlled().map(|z| self.group_name(z)).unwrap_or_default()
-        };
+        let name = self.status_room();
         let name = fonts.fit(&name, text, screen_w() / 2.0);
         fonts.draw(list, &name, x + 19.0, STATUS_BASELINE, text);
         // With Debug on, the frames drawn in the last second, in the middle.

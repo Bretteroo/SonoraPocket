@@ -185,11 +185,11 @@ fn send(app: &mut App, client: &Option<Client>, read_only: bool, only: Option<&s
         }
         // Held to one room: a command whose path names another is dropped.
         let elsewhere = match (&request, only) {
-            (Request::Post { path, .. } | Request::Delete { path } | Request::Put { path, .. } | Request::PostFor { path, .. } | Request::DeleteFor { path, .. }, Some(uuid)) => !path.contains(uuid),
+            (Request::Post { path, .. } | Request::Delete { path } | Request::Put { path, .. } | Request::PostFor { path, .. } | Request::PutFor { path, .. } | Request::DeleteFor { path, .. }, Some(uuid)) => !path.contains(uuid),
             _ => false,
         };
         if elsewhere {
-            if let Request::Post { path, .. } | Request::Delete { path } | Request::Put { path, .. } | Request::PostFor { path, .. } | Request::DeleteFor { path, .. } = &request {
+            if let Request::Post { path, .. } | Request::Delete { path } | Request::Put { path, .. } | Request::PostFor { path, .. } | Request::PutFor { path, .. } | Request::DeleteFor { path, .. } = &request {
                 eprintln!("not sent, another room: {path}");
             }
             continue;
@@ -199,6 +199,7 @@ fn send(app: &mut App, client: &Option<Client>, read_only: bool, only: Option<&s
             (Some(_), Request::Delete { path }) if read_only => eprintln!("not sent: DELETE {path}"),
             (Some(_), Request::Put { path, body }) if read_only => eprintln!("not sent: PUT {path} {body}"),
             (Some(_), Request::PostFor { path, body, .. }) if read_only => eprintln!("not sent: POST {path} {body}"),
+            (Some(_), Request::PutFor { path, body, .. }) if read_only => eprintln!("not sent: PUT {path} {body}"),
             (Some(_), Request::DeleteFor { path, body, .. }) if read_only => eprintln!("not sent: DELETE {path} {body}"),
             (Some(client), request) => client.send(request),
             (None, Request::Get { token, path }) => app.event(Event::Reply { token, result: sample::reply(&path) }),
@@ -573,8 +574,11 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         }
         keys.game = app.wants_pad();
         keys.read(&mut inputs);
+        // What the timers add are long presses and keys held repeating.
+        let pressed = inputs.len();
         let key_timer = keys.timers(&mut inputs);
-        for input in inputs.drain(..) {
+        for (n, input) in inputs.drain(..).enumerate() {
+            let repeat = n >= pressed && matches!(input, Input::VolumeUp | Input::VolumeDown);
             if screen.prepared.is_some() {
                 // Asleep as far as the platform knows: the wake itself
                 // brings the screen back.
@@ -598,6 +602,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 // Dimmed, a key brings the screen back up and does nothing
                 // else, as it would waking a dark one.
                 _ if screen.dimmed => screen.last_input = now,
+                input if repeat => {
+                    screen.last_input = now;
+                    app.input_repeated(input);
+                }
                 input => {
                     screen.last_input = now;
                     app.input(input);

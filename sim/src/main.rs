@@ -116,6 +116,7 @@ impl Host {
                 (Some(_), Request::Delete { path }) if self.read_only => eprintln!("not sent: DELETE {path}"),
                 (Some(_), Request::Put { path, body }) if self.read_only => eprintln!("not sent: PUT {path} {body}"),
                 (Some(_), Request::PostFor { path, body, .. }) if self.read_only => eprintln!("not sent: POST {path} {body}"),
+                (Some(_), Request::PutFor { path, body, .. }) if self.read_only => eprintln!("not sent: PUT {path} {body}"),
                 (Some(_), Request::DeleteFor { path, body, .. }) if self.read_only => eprintln!("not sent: DELETE {path} {body}"),
                 (Some(client), request) => client.send(request),
                 // The made-up household answers reads and ignores the rest.
@@ -128,7 +129,7 @@ impl Host {
                     self.app.event(Event::Art { id, image: cover::picture(&path, size) });
                     any = true;
                 }
-                (None, Request::PostFor { token, path, .. }) if sample::post_reply(&path).is_some() => {
+                (None, Request::PostFor { token, path, .. } | Request::PutFor { token, path, .. }) if sample::post_reply(&path).is_some() => {
                     self.app.event(Event::Reply { token, result: Ok(sample::post_reply(&path).unwrap_or_default()) });
                     any = true;
                 }
