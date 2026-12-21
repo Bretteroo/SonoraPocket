@@ -62,7 +62,12 @@ It's a hardware port of CR300, the virtual handheld device that ships with Sonor
 Sonora Pocket includes 48 visual 'styles', reworked for the smaller screen.  Some animated, some not.
 
 <p align="center">
-  <img src="docs/images/y2-styles.webp" alt="Six players, in purple, yellow, red, blue, pink, and light yellow, showing the same rooms in six styles: City Lights, Dune, Long Play, Northern Lights, Paper White, and Poolside" width="900">
+  <img src="docs/images/y2-style-poolside.webp" alt="A blue player in Poolside, turning through the rooms on the home screen" width="135">
+  <img src="docs/images/y2-style-city-lights.webp" alt="A black player in City Lights, on Now Playing" width="135">
+  <img src="docs/images/y2-style-shoreline.webp" alt="A yellow player in Shoreline, on Now Playing with its menu open" width="135">
+  <img src="docs/images/y2-style-midnight-silk.webp" alt="A pink player in Midnight Silk, on Now Playing" width="135">
+  <img src="docs/images/y2-style-lava-lamp.webp" alt="A red player in Lava Lamp, scrolling through Music" width="135">
+  <img src="docs/images/y2-style-dragon-skin.webp" alt="A pale teal player in Dragon Skin, showing lyrics" width="135">
 </p>
 
 ## Installing

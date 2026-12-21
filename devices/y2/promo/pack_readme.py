@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Turns render-all.sh's PNGs into the pictures the README shows, in
-docs/images/.
+docs/images/. The moving pictures of styles are made by readme-styles.sh.
 
     python3 pack_readme.py RENDERS
 
@@ -13,7 +13,6 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), 'docs', 'images')
-STRIP = ['city-lights', 'dune', 'long-play', 'northern-lights', 'paper-white', 'poolside']
 
 
 def cut(path):
@@ -33,13 +32,6 @@ def save(im, name, width):
 def main():
     renders = sys.argv[1]
     save(cut(os.path.join(renders, 'hero-logo.png')), 'y2-logo.webp', 640)
-    # Six styles side by side.
-    each = [cut(os.path.join(renders, f'style-{name}.png')) for name in STRIP]
-    w, h = each[0].size
-    strip = Image.new('RGBA', (w * len(each), h), (0, 0, 0, 0))
-    for i, im in enumerate(each):
-        strip.paste(im, (i * w, 0))
-    save(strip, 'y2-styles.webp', 1800)
 
 
 if __name__ == '__main__':
