@@ -2031,7 +2031,7 @@ name = "sonora-runtime"
 version = "0.0.2"
 dependencies = [
  "libc",
- "png 0.17.16",
+ "png 0.18.1",
  "serde_json",
  "sonora-client",
  "sonora-ui",
@@ -2044,7 +2044,7 @@ dependencies = [
 name = "sonora-sim"
 version = "0.0.2"
 dependencies = [
- "png 0.17.16",
+ "png 0.18.1",
  "serde_json",
  "softbuffer",
  "sonora-client",
