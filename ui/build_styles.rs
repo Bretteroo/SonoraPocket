@@ -14,7 +14,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::RgbImage;
 use resvg::tiny_skia::{Color, Pixmap, Transform};
-use resvg::usvg::{Options, Tree};
+use resvg::usvg::{Options, Resolvers, Tree};
 use serde_json::Value;
 
 const W: u32 = 480;
@@ -45,22 +45,7 @@ fn tint(value: &Value) -> String {
 
 fn render(pixmap: &mut Pixmap, file: &Path, transform: Transform) {
     let data = fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    // resvg moves things under a displacement map several times as far as
-    // browsers do, which tears a soft edge into islands. Ask it for a
-    // quarter, which comes out as Sonora shows it.
-    let mut parts = data.split("<feDisplacementMap ");
-    let mut data = parts.next().unwrap_or("").to_owned();
-    for part in parts {
-        data.push_str("<feDisplacementMap ");
-        match part.split_once("scale=\"").and_then(|(before, rest)| rest.split_once('"').map(|(value, after)| (before, value, after))) {
-            Some((before, value, after)) => {
-                let scale: f32 = value.parse().unwrap_or_else(|_| panic!("{}: scale {value}", file.display()));
-                data.push_str(&format!("{before}scale=\"{}\"{after}", scale / 4.0));
-            }
-            None => data.push_str(part),
-        }
-    }
-    let tree = Tree::from_data(data.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let tree = Tree::from_data(data.as_bytes(), &Options::default(), &Resolvers::default()).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 }
 
@@ -233,7 +218,7 @@ pub fn glyphs(source: &Path, out: &Path) {
             let svg = format!(
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"##
             );
-            let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("glyph {name}: {e}\n{svg}"));
+            let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default()).unwrap_or_else(|e| panic!("glyph {name}: {e}\n{svg}"));
             let mut pixmap = Pixmap::new(size, size).unwrap();
             resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
             let alpha: Vec<u8> = pixmap.pixels().iter().map(|p| p.alpha()).collect();
@@ -366,7 +351,7 @@ pub fn row_glyphs(source: &Path, out: &Path) {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="{} {} {grid} {grid}" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"##,
                 -pad, -pad
             );
-            let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("glyph {name}: {e}\n{svg}"));
+            let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default()).unwrap_or_else(|e| panic!("glyph {name}: {e}\n{svg}"));
             let mut pixmap = Pixmap::new(side, side).unwrap();
             resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
             let alpha: Vec<u8> = pixmap.pixels().iter().map(|p| p.alpha()).collect();
@@ -430,7 +415,7 @@ pub fn room_icons(source: &Path, out: &Path) {
         let shapes = jsx_shapes(shapes.trim().trim_start_matches("<>").trim_end_matches("</>"));
         for size in [18u32, 22, 26, 30, 36] {
             let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 32 32" fill="#fff">{shapes}</svg>"##);
-            let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("room picture {name}: {e}\n{svg}"));
+            let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default()).unwrap_or_else(|e| panic!("room picture {name}: {e}\n{svg}"));
             let mut pixmap = Pixmap::new(size, size).unwrap();
             resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
             let alpha: Vec<u8> = pixmap.pixels().iter().map(|p| p.alpha()).collect();
@@ -465,7 +450,7 @@ pub fn flags(manifest: &Path, out: &Path) {
     for path in entries {
         let tag = path.file_stem().unwrap().to_string_lossy().into_owned();
         let svg = fs::read_to_string(&path).unwrap();
-        let tree = Tree::from_data(svg.as_bytes(), &Options::default()).unwrap_or_else(|e| panic!("flag {tag}: {e}"));
+        let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default()).unwrap_or_else(|e| panic!("flag {tag}: {e}"));
         let size = tree.size();
         let mut pixmap = Pixmap::new(w, h).unwrap();
         resvg::render(&tree, Transform::from_scale(w as f32 / size.width(), h as f32 / size.height()), &mut pixmap.as_mut());

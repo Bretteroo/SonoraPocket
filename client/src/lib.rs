@@ -361,7 +361,7 @@ fn is_svg(bytes: &[u8]) -> bool {
 /// An SVG drawn to fit `size` pixels a side, its shape kept, with its
 /// transparency (a logo sits on the ground).
 fn draw_svg(bytes: &[u8], size: u32) -> Option<Image> {
-    let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
+    let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default(), &resvg::usvg::Resolvers::default()).ok()?;
     let (w, h) = (tree.size().width(), tree.size().height());
     let scale = size as f32 / w.max(h);
     let (pw, ph) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
