@@ -25,6 +25,8 @@ const WHEEL_BOUNCE: Duration = Duration::from_millis(8);
 const LONG_PRESS: Duration = Duration::from_millis(650);
 /// How long the power key is held to ask about turning off.
 const POWER_HOLD: Duration = Duration::from_millis(1200);
+/// How long Play/Pause is held to mute every room (CR300's Mute held).
+const MUTE_HOLD: Duration = Duration::from_millis(3000);
 const REPEAT_DELAY: Duration = Duration::from_millis(400);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
 
@@ -209,6 +211,7 @@ impl Keys {
                     }
                     Key::Select | Key::Return => Some(now + LONG_PRESS),
                     Key::Power => Some(now + POWER_HOLD),
+                    Key::PlayPause => Some(now + MUTE_HOLD),
                     _ => None,
                 };
                 self.held.insert(key, Held { since: now, due, spent: false });
@@ -251,6 +254,7 @@ impl Keys {
                         out.push(match key {
                             Key::Select => Input::Menu,
                             Key::Power => Input::PowerHeld,
+                            Key::PlayPause => Input::PlayPauseHeld,
                             _ => Input::Home,
                         });
                         held.spent = true;

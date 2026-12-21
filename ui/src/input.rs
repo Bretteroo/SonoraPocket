@@ -13,6 +13,8 @@ pub enum Input {
     /// Back held down.
     Home,
     PlayPause,
+    /// Play/Pause held down: CR300's Mute key held, which mutes every room.
+    PlayPauseHeld,
     Next,
     Previous,
     VolumeUp,

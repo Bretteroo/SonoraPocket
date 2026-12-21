@@ -33,7 +33,7 @@
 //!   --keys LIST       with --snapshot: press these first, comma separated:
 //!                     d u (wheel) s m (select, held) b h (back, held)
 //!                     p n r (play/pause, next, previous) + - (volume)
-//!                     O (power, held)
+//!                     P (play/pause, held) O (power, held)
 //!                     =Title (turn to the first row of that title)
 //!   --push JSON       with --snapshot and no backend: a message from the
 //!                     backend's stream, given once the household is in,
@@ -244,6 +244,7 @@ fn key_for(letter: &str) -> Option<Input> {
         "b" => Input::Back,
         "h" => Input::Home,
         "p" => Input::PlayPause,
+        "P" => Input::PlayPauseHeld,
         "n" => Input::Next,
         "r" => Input::Previous,
         "+" => Input::VolumeUp,
@@ -668,6 +669,7 @@ impl ApplicationHandler for Sim {
                     Key::Named(NamedKey::Enter) => Input::Select,
                     Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) if held => Input::Home,
                     Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Backspace) => Input::Back,
+                    Key::Named(NamedKey::Space) if held => Input::PlayPauseHeld,
                     Key::Named(NamedKey::Space) => Input::PlayPause,
                     Key::Named(NamedKey::ArrowRight) => Input::Next,
                     Key::Named(NamedKey::ArrowLeft) => Input::Previous,

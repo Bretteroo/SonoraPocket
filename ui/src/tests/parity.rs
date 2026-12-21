@@ -336,3 +336,19 @@ fn a_song_chosen_in_the_queue_shows_at_once_until_the_room_is_on_it_or_four_seco
     app.event(Event::Zone(Box::new(zone)));
     assert_eq!(app.controlled().unwrap().transport.title, "Salt and Static (Live)");
 }
+
+#[test]
+fn play_pause_held_mutes_every_room_or_unmutes_them_all_once_all_are_muted() {
+    let mut app = app();
+    keys(&mut app, &[Input::PlayPauseHeld]);
+    let sent = posts(&mut app);
+    assert_eq!(sent.len(), sample::state().groups.len(), "one for each group");
+    for (path, body) in &sent {
+        assert!(path.starts_with("/api/zones/") && path.ends_with("/mute"));
+        assert_eq!(body, "{\"muted\":true,\"group\":true}");
+    }
+    assert!(app.state.zones.iter().all(|z| z.muted), "shown muted at once");
+    // All muted: held again, all are unmuted.
+    keys(&mut app, &[Input::PlayPauseHeld]);
+    assert!(posts(&mut app).iter().all(|(_, body)| body == "{\"muted\":false,\"group\":true}"));
+}

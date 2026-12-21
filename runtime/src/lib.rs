@@ -146,6 +146,7 @@ fn key_for(letter: &str) -> Option<Input> {
         "b" => Input::Back,
         "h" => Input::Home,
         "p" => Input::PlayPause,
+        "P" => Input::PlayPauseHeld,
         "n" => Input::Next,
         "r" => Input::Previous,
         "+" => Input::VolumeUp,

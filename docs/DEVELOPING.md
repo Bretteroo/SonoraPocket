@@ -71,7 +71,7 @@ The simulator is the whole interface in a desktop window. Most of a port can be 
 cargo run -p sonora-sim
 ```
 
-That shows a made-up household and sends nothing anywhere. Up and Down turn the wheel, Enter selects (with Shift: held), Escape goes back (with Shift: held), Space is play/pause, Left and Right are previous and next, + and - are the volume keys, O holds the power key, and Q quits.
+That shows a made-up household and sends nothing anywhere. Up and Down turn the wheel, Enter selects (with Shift: held), Escape goes back (with Shift: held), Space is play/pause (with Shift: held), Left and Right are previous and next, + and - are the volume keys, O holds the power key, and Q quits.
 
 You can't look at a window, so write frames to files instead. This presses keys and saves the frame after them, without opening a window or sending anything:
 

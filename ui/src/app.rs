@@ -4892,6 +4892,25 @@ impl App {
         true
     }
 
+    /// Every room muted, or every room unmuted where all are muted: CR300's
+    /// Mute key held for three seconds, Play/Pause held on the player.
+    fn mute_all(&mut self) {
+        let leads: Vec<String> = self.state.groups.iter().map(|g| g.coordinator.clone()).filter(|c| self.zone(c).is_some()).collect();
+        if leads.is_empty() {
+            return;
+        }
+        let muted = !leads.iter().all(|c| self.zone(c).is_some_and(|z| z.group_muted));
+        for lead in &leads {
+            let members = self.zone(lead).map(|z| z.group_members.clone()).unwrap_or_default();
+            for zone in self.state.zones.iter_mut().filter(|z| z.uuid == *lead || members.contains(&z.uuid)) {
+                zone.muted = muted;
+                zone.group_muted = muted;
+            }
+            self.post(format!("/api/zones/{}/mute", encode(lead)), format!("{{\"muted\":{muted},\"group\":true}}"));
+        }
+        self.refresh(|_| false);
+    }
+
     /// One row of the volume page louder or softer, shown at once.
     fn mixer_nudge(&mut self, uuid: &str, group: bool, by: i32) {
         let Some(zone) = self.zone(uuid) else { return };
@@ -7649,6 +7668,9 @@ impl App {
         }
         if self.connecting_shown() {
             return self.connecting_input(input);
+        }
+        if input == Input::PlayPauseHeld {
+            return self.mute_all();
         }
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Mixer) && self.mixer_input(input) {
             return;
