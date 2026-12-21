@@ -13,6 +13,18 @@ pub(super) const SELECT_REST: f32 = 0.16;
 /// The mark of the player's own settings on the ring.
 pub(super) const SETTINGS_MARK: &str = "settings";
 
+/// The mark of the scenes on the ring, once there are any.
+pub(super) const SCENES_MARK: &str = "scenes";
+
+/// The glyph of a mark that is a thing of the house, not a room.
+fn house_glyph(mark: &str) -> Option<&'static str> {
+    match mark {
+        SETTINGS_MARK => Some("Gear"),
+        SCENES_MARK => Some("Sparkle"),
+        _ => None,
+    }
+}
+
 impl App {
     /// The rooms have another order: the list of them is made again, with
     /// the wheel on the room in hand.
@@ -77,6 +89,7 @@ impl App {
         match list.focused().map(|e| &e.action) {
             Some(Action::Room(uuid)) => uuid.clone(),
             Some(Action::Open(Kind::Settings, _)) => SETTINGS_MARK.to_owned(),
+            Some(Action::Open(Kind::Scenes, _)) => SCENES_MARK.to_owned(),
             _ => String::new(),
         }
     }
@@ -85,7 +98,7 @@ impl App {
     /// is on, else the room in hand.
     fn ring_zone(&self) -> Option<&Zone> {
         let focus = self.ring_focus();
-        self.zone(&focus).or_else(|| (focus != SETTINGS_MARK).then(|| self.controlled()).flatten())
+        self.zone(&focus).or_else(|| house_glyph(&focus).is_none().then(|| self.controlled()).flatten())
     }
 
     /// What the ring shows now.
@@ -100,22 +113,30 @@ impl App {
                 glyph: None,
             }
         };
-        let settings = ring::Mark { key: SETTINGS_MARK.to_owned(), rooms: 0, playing: false, glyph: Some("Gear") };
+        // The things of the house after the rooms, as on the list: the
+        // scenes once there are any, then the settings.
+        let scenes = self.scenes.get("scenes").and_then(|v| v.as_array()).is_some_and(|s| !s.is_empty());
+        let house: Vec<ring::Mark> = scenes
+            .then_some(SCENES_MARK)
+            .into_iter()
+            .chain([SETTINGS_MARK])
+            .map(|key| ring::Mark { key: key.to_owned(), rooms: 0, playing: false, glyph: house_glyph(key) })
+            .collect();
         let rings = if split {
             let s2 = |g: &&&model::Group| self.generation_of(&g.coordinator) == "S2";
             let mut inner: Vec<ring::Mark> = groups.iter().filter(|g| !s2(g)).map(|g| mark(g)).collect();
-            inner.push(settings);
+            inner.extend(house);
             let outer = groups.iter().filter(|g| s2(g)).map(|g| mark(g)).collect();
             vec![RingOf { id: "S1", radius: ring::RING_IN, marks: inner }, RingOf { id: "S2", radius: ring::RING_OUT, marks: outer }]
         } else {
             let mut marks: Vec<ring::Mark> = groups.iter().map(|g| mark(g)).collect();
-            marks.push(settings);
+            marks.extend(house);
             vec![RingOf { id: "all", radius: ring::RING, marks }]
         };
         let shown = self.ring_focus();
         let zone = self.ring_zone();
-        let middle = if shown == SETTINGS_MARK {
-            Middle::Glyph("Gear")
+        let middle = if let Some(glyph) = house_glyph(&shown) {
+            Middle::Glyph(glyph)
         } else {
             match zone {
                 Some(z) if z.transport.source == "tv" => Middle::Tv,
@@ -131,7 +152,7 @@ impl App {
                 None => Middle::Note,
             }
         };
-        let level = (shown != SETTINGS_MARK).then_some(zone).flatten().filter(|z| z.uuid != LOCAL_UUID).map(|z| {
+        let level = house_glyph(&shown).is_none().then_some(zone).flatten().filter(|z| z.uuid != LOCAL_UUID).map(|z| {
             if z.group_members.len() > 1 {
                 (z.group_volume, z.group_muted)
             } else {
@@ -167,7 +188,7 @@ impl App {
 
     /// The cover the ring wants: the room in view's.
     pub(super) fn ring_art(&self) -> Option<String> {
-        if !self.ring_shown() || self.ring_focus() == SETTINGS_MARK {
+        if !self.ring_shown() || house_glyph(&self.ring_focus()).is_some() {
             return None;
         }
         let zone = self.ring_zone()?;

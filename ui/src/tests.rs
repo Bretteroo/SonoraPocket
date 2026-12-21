@@ -22,7 +22,21 @@ fn app() -> App {
     app.event(Event::Online(true));
     app.event(Event::Snapshot(Box::new(sample::state())));
     app.take_requests();
+    no_scenes(&mut app);
     app
+}
+
+/// Answer Home's first read of the scenes with none, so that the rooms
+/// are the list's rows as they were before scenes.
+fn no_scenes(app: &mut App) {
+    app.tick(0.0);
+    for request in app.take_requests() {
+        if let Request::Get { token, path } = request {
+            if path == "/api/scenes" {
+                app.event(Event::Reply { token, result: Ok(r#"{"households": [], "active": {}, "scenes": []}"#.into()) });
+            }
+        }
+    }
 }
 
 /// Answer every read the app has asked for from the sample household.
@@ -1896,6 +1910,7 @@ fn ring_app(split: bool) -> App {
     app.event(Event::Online(true));
     app.event(Event::Snapshot(Box::new(state)));
     app.take_requests();
+    no_scenes(&mut app);
     app
 }
 
@@ -2905,4 +2920,57 @@ fn the_search_lasts_until_home_has_a_speakers_row() {
     app.tick(0.1);
     assert!(!app.connecting());
     assert!(list(&app).entries.iter().filter(|e| matches!(&e.action, Action::Room(u) if u != crate::app::LOCAL_UUID)).count() > 0);
+}
+
+/// The reads asked for, by path.
+fn gets(app: &mut App) -> Vec<String> {
+    app.take_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Get { path, .. } => Some(path),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn home_reads_the_scenes_at_the_start_and_again_when_they_change() {
+    let mut app = App::new(Settings { room_name: "Study".into(), haptics: "off".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    app.event(Event::Online(true));
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    assert!(!titles(&app).contains(&"Scenes"), "no row before the scenes are read");
+    app.tick(0.1);
+    let asked = serve(&mut app);
+    assert!(asked.iter().any(|r| matches!(r, Request::Get { path, .. } if path == "/api/scenes")));
+    // The scenes have a row on Home and a mark on the ring, before the
+    // settings, as CR300's extras.
+    assert_eq!(&titles(&app)[titles(&app).len() - 2..], ["Scenes", "Settings"]);
+    let marks: Vec<String> = app.ring_view().rings[0].marks.iter().map(|m| m.key.clone()).collect();
+    assert_eq!(&marks[marks.len() - 2..], ["scenes", "settings"]);
+    focus(&mut app, "Scenes");
+    assert_eq!(app.ring_view().shown, "scenes");
+    assert!(matches!(app.ring_view().middle, crate::ring::Middle::Glyph("Sparkle")));
+    assert_eq!(app.ring_view().level, None, "the scenes have no volume");
+    // Every scene deleted elsewhere: the push reads them again, and the
+    // row and the mark go.
+    app.event(Event::Notice { kind: "scenes".into(), zone: String::new() });
+    let asked = app.take_requests();
+    assert_eq!(asked.len(), 1);
+    let Request::Get { token, path } = &asked[0] else { panic!("{asked:?}") };
+    assert_eq!(path, "/api/scenes");
+    app.event(Event::Notice { kind: "scenes".into(), zone: String::new() });
+    assert!(app.take_requests().is_empty(), "asked once at a time");
+    app.event(Event::Reply { token: *token, result: Ok(r#"{"households": [], "active": {}, "scenes": []}"#.into()) });
+    assert!(!titles(&app).contains(&"Scenes"));
+    assert!(!app.ring_view().rings[0].marks.iter().any(|m| m.key == "scenes"));
+}
+
+#[test]
+fn a_scenes_push_reads_the_open_scenes_page_again() {
+    let mut app = app();
+    open_scenes(&mut app);
+    app.event(Event::Notice { kind: "scenes".into(), zone: String::new() });
+    assert_eq!(gets(&mut app), ["/api/scenes"]);
+    assert_eq!(list(&app).kind, Kind::Scenes);
 }

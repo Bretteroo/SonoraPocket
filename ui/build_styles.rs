@@ -204,19 +204,22 @@ pub fn build(dir: &Path, out: &Path) {
 }
 
 /// CR300's glyphs that the home ring draws (`glyphs.jsx`: a 24-unit grid of
-/// plain shapes, stroked 1.8 with round ends unless marked solid), each at
-/// the sizes it is drawn at on the layout's screen: `glyphs.rs` lists
-/// them, with files of their coverage, one byte a pixel.
+/// plain shapes, stroked 1.8 with round ends unless marked solid, and 2.8
+/// on a mark of the ring, as `Home.jsx` draws them there), each at the
+/// sizes it is drawn at on the layout's screen: `glyphs.rs` lists them,
+/// with files of their coverage, one byte a pixel.
 pub fn glyphs(source: &Path, out: &Path) {
     let file = source.join("app/themes/cr300/glyphs.jsx");
     let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    let wanted: &[(&str, &[u32])] = &[("Gear", &[6, 7, 8, 10, 11, 45]), ("Note", &[45]), ("Tv", &[34, 51, 67])];
+    let wanted: &[(&str, &[u32])] = &[("Gear", &[6, 7, 8, 10, 11, 45]), ("Sparkle", &[6, 7, 8, 10, 11, 45]), ("Note", &[45]), ("Tv", &[34, 51, 67])];
     let mut code = String::from("// Made by build_styles.rs from CR300's glyphs.jsx.\n\npub const GLYPHS: &[Glyph] = &[\n");
     for (name, sizes) in wanted {
         let shapes = glyph_shapes(&text, name).unwrap_or_else(|| panic!("{}: no glyph {name}", file.display()));
         for &size in *sizes {
+            // The ring's marks are 12 pixels or less; the middle is larger.
+            let stroke = if size <= 12 { 2.8 } else { 1.8 };
             let svg = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"##
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"##
             );
             let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default()).unwrap_or_else(|e| panic!("glyph {name}: {e}\n{svg}"));
             let mut pixmap = Pixmap::new(size, size).unwrap();

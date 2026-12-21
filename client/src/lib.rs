@@ -413,7 +413,7 @@ pub fn parse_message(text: &str) -> Option<Event> {
                 service_text: text_of(&value, "service_text"),
             }))
         }
-        "queue" | "favorites" | "playlists" | "radio" | "alarms" | "sleep" => Some(Event::Notice { kind, zone: text_of(&value, "zone") }),
+        "queue" | "favorites" | "playlists" | "radio" | "alarms" | "sleep" | "scenes" => Some(Event::Notice { kind, zone: text_of(&value, "zone") }),
         _ => None,
     }
 }
@@ -484,7 +484,9 @@ mod tests {
         assert!(matches!(notice, Some(Event::Notice { kind, zone }) if kind == "queue" && zone == "RINCON_X"));
         let error = parse_message(r#"{"type":"playbackError","room":"Den","title":"Song","status":"ERROR_X"}"#);
         assert!(matches!(error, Some(Event::PlaybackError(e)) if e.room == "Den" && e.title == "Song" && e.status == "ERROR_X"));
-        assert!(parse_message(r#"{"type":"scenes"}"#).is_none());
+        let scenes = parse_message(r#"{"type":"scenes"}"#);
+        assert!(matches!(scenes, Some(Event::Notice { kind, zone }) if kind == "scenes" && zone.is_empty()));
+        assert!(parse_message(r#"{"type":"nothing we know"}"#).is_none());
         assert!(parse_message("not json").is_none());
     }
 

@@ -606,6 +606,11 @@ pub struct App {
     /// reports awaited: the scene's name, and whether it was an End.
     scenes: serde_json::Value,
     scene_tokens: HashMap<u64, (String, bool)>,
+    /// The scenes' own read, made for Home while their page is not open,
+    /// and whether it is still to be made (at the start, and after the
+    /// stream comes back).
+    scenes_token: Option<u64>,
+    scenes_due: bool,
     /// The scene being set (false) or ended (true) just now: its row says so.
     scene_busy: Option<(String, bool)>,
     /// The scene being edited, as the backend takes it; whether it is being
@@ -979,6 +984,8 @@ impl App {
             info_text: None,
             scenes: serde_json::Value::Null,
             scene_tokens: HashMap::new(),
+            scenes_token: None,
+            scenes_due: true,
             scene_busy: None,
             scene_form: None,
             scene_tried: false,
@@ -3762,6 +3769,15 @@ impl App {
             self.scene_music_token = None;
             return self.scene_music_reply(result);
         }
+        if self.scenes_token == Some(token) {
+            self.scenes_token = None;
+            if let Some(value) = result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).filter(|v| v.is_object()) {
+                self.scenes = value;
+                self.redo_scene_list();
+                self.refresh(|_| false);
+            }
+            return;
+        }
         if let Some((name, ended)) = self.scene_tokens.remove(&token) {
             let report = result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok());
             let text = self.scene_report(&name, report.as_ref(), ended);
@@ -4049,6 +4065,11 @@ impl App {
         if lib_list(&kind).is_some() {
             self.lib_tail(&kind);
         }
+        // Home's row and mark for the scenes, and the menus made from
+        // them, follow the scenes just read.
+        if kind == Kind::Scenes {
+            return self.refresh(|_| false);
+        }
         self.mark_queue();
         self.dirty = true;
     }
@@ -4204,6 +4225,7 @@ impl App {
                 self.online = online;
                 if online && !was && self.have_state {
                     self.refresh(|_| true);
+                    self.scenes_due = true;
                 }
                 self.dirty = true;
             }
@@ -4238,7 +4260,7 @@ impl App {
                     "playlists" => self.refresh(|k| *k == Kind::Playlists),
                     "radio" => self.refresh(|k| *k == Kind::SavedRadio),
                     "alarms" => self.refresh(|k| *k == Kind::Alarms),
-                    "scenes" => self.refresh(|k| *k == Kind::Scenes),
+                    "scenes" => self.read_scenes(),
                     _ => {}
                 }
             }
@@ -4642,6 +4664,22 @@ impl App {
     pub(crate) fn ringing(&self) -> Option<&Zone> {
         let mine = self.controlled().filter(|z| z.transport.alarm_running || z.transport.snooze_running);
         mine.or_else(|| self.household_zones().into_iter().find(|z| z.is_coordinator && z.transport.alarm_running))
+    }
+
+    /// Read the scenes again, as CR300 does whenever they change: the
+    /// Scenes page if it is open, else for Home's row and mark and the
+    /// pages made from them.
+    fn read_scenes(&mut self) {
+        if self.stack.iter().any(|s| matches!(s, Screen::List(l) if l.kind == Kind::Scenes)) {
+            return self.refresh(|k| *k == Kind::Scenes);
+        }
+        if self.scenes_token.is_some() {
+            return;
+        }
+        let token = self.next_id;
+        self.next_id += 1;
+        self.scenes_token = Some(token);
+        self.requests.push(Request::Get { token, path: "/api/scenes".to_owned() });
     }
 
     fn scene_name(&self, id: &str) -> String {
@@ -8214,6 +8252,11 @@ impl App {
             }
         }
         self.want_next_song();
+        // Home has a row and a mark for the scenes once there are any.
+        if self.scenes_due && self.have_state && self.online {
+            self.scenes_due = false;
+            self.read_scenes();
+        }
         dirty |= self.local_tick(real_dt);
         // The letters go to the one rested on; the rows brighten again.
         if let Some((letter, age, rest)) = self.spin.as_mut() {
