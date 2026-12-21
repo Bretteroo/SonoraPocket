@@ -100,7 +100,7 @@ It's hard to find many devices that tick both of those boxes.
 
 - A big thanks goes to the [Y2linux project](https://github.com/SchulzCode/Y2Linux).  The work that its developer has done to not only dissect the Innioasis Y2, but also to provide an open platform for others to use has been incredibly helpful.  Sonora Pocket could not exist in its current form without it.
 
-- The [rockslop](https://rockslop.jayd.ml/) project brings vibecoded ports of Rockbox to cheap hardware.  I've never even used Rockbox before, but rockslop just seemed like such a cool idea that it gave _me_ the idea to bring Sonora to handheld devices.
+- The [rockslop](https://rockslop.jayd.ml/) project brings vibecoded ports of Rockbox to cheap hardware.  I've never even used Rockbox before, but rockslop just seemed like such a cool idea that it gave _me_ the idea to port Sonora to handheld devices.
 
 ## License
 
