@@ -24,35 +24,41 @@ body:
     validations:
       required: true
   - type: input
-    id: system
+    id: system-version
     attributes:
       label: System version
       description: The system under Sonora Pocket, shown in Settings, About Sonora Pocket (for a Y2, the Y2Linux release).
       placeholder: e.g. Y2Linux 1.0.0 Beta 9.3.71
   - type: dropdown
-    id: sonos
+    id: system
     attributes:
-      label: Sonos system
+      label: System
+      description: Which kind of Sonos system the problem happened on.
       options:
-        - S2
         - S1
-        - Both
+        - S2
+        - Both S1 and S2
         - Not sure
+    validations:
+      required: true
   - type: input
-    id: where
+    id: service
     attributes:
-      label: Where it happened
-      description: The page, the style, and whether it was a Sonos room or This device.
-      placeholder: e.g. Now Playing, Poolside style, a Sonos room
+      label: Music service
+      description: The music service involved, if any.
+      placeholder: e.g. Spotify, TuneIn, Sonos Radio
+    validations:
+      required: false
   - type: textarea
-    id: what
+    id: expected
     attributes:
-      label: What happened
-      description: What you did, what you expected, and what happened instead. A photo of the screen helps.
+      label: What you expected to happen
     validations:
       required: true
   - type: textarea
-    id: again
+    id: actual
     attributes:
-      label: Does it happen again?
-      description: If it does, the steps that make it happen.
+      label: What actually happened
+      description: Please include a photo of the screen if you think it would help.
+    validations:
+      required: true
