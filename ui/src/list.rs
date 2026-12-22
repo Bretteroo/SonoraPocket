@@ -984,7 +984,8 @@ impl ListScreen {
             // choices keeps the right for their arc.
             let alone = self.entries.is_empty() && !self.loading;
             let column = if alone { w } else if left > 0.0 { left } else { (w * 0.6).round() };
-            let text = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.86) };
+            // (Beside a list it is as large as the column's other words.)
+            let text = TextStyle { size: if alone || left <= 0.0 { 13.0 } else { 14.0 }, weight: 400, color: style.ink.alpha(0.86) };
             // Each line with the space above it; alone, the page scrolls
             // a line at a time from `scroll`.
             let key = {

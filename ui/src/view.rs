@@ -39,6 +39,9 @@ const RING_LIST_AT: f32 = 244.0;
 /// Where the list begins on a page with a column at its left: a
 /// setting's words, or what a room is made of.
 const SIDE_LIST_AT: f32 = 184.0;
+/// The words in the column at a list's left, against CR300's sizes (which
+/// everything else has at 0.8): larger, to be read on a small screen.
+const SIDE_TEXT: f32 = 0.96;
 mod now;
 
 impl App {
@@ -100,9 +103,9 @@ impl App {
                     screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
                     if let Some(say) = screen.focused().map(|e| e.say.as_str()).filter(|s| !s.is_empty()) {
                         let k = crate::ease::ease((self.say_age / crate::app::SAY_IN).min(1.0));
-                        let text = TextStyle { size: 14.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim * k) };
+                        let text = TextStyle { size: 14.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim * k) };
                         let mut y = 122.0 * 0.8 + text.size;
-                        for line in fonts.wrap(say, text, SIDE_LIST_AT - 21.0 - 10.0, 9) {
+                        for line in fonts.wrap(say, text, SIDE_LIST_AT - 21.0 - 10.0, 12) {
                             fonts.draw(list, &line, 21.0, y, text);
                             y += text.size * 1.36;
                         }
@@ -110,7 +113,7 @@ impl App {
                         // leave them, under its words.
                         if screen.focused().is_some_and(|e| e.action == crate::list::Action::SplitRings) {
                             let from = list.cmds.len();
-                            rings_picture(list, fonts, style, 21.0, y + 4.0, (SIDE_LIST_AT - 21.0 - 14.0).min(150.0), self.settings.split_rings);
+                            rings_picture(list, fonts, style, 21.0, y + 4.0, (SIDE_LIST_AT - 21.0 - 14.0).min(150.0).min(screen_h() - y - 10.0), self.settings.split_rings);
                             list.shift_fade(from, list.cmds.len(), 0.0, k);
                         }
                     }
@@ -620,9 +623,9 @@ impl App {
     /// they end.
     fn draw_lyrics_rows(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, left: f32, top: f32, width: f32) -> f32 {
         use crate::app::{marquee_at, MARQUEE_GAP, MARQUEE_PREPARE, MARQUEE_SPEED};
-        let name = TextStyle { size: 12.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
-        let value = TextStyle { size: 12.5 * 0.8, weight: 400, color: style.ink };
-        let row = (16.0 * 0.8_f32).round() + 3.0;
+        let name = TextStyle { size: 12.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim) };
+        let value = TextStyle { size: 12.5 * SIDE_TEXT, weight: 400, color: style.ink };
+        let row = (16.0 * SIDE_TEXT).round() + 3.0;
         let (song, artist) = self.lyrics_named();
         let logo = self.controlled().and_then(|z| self.service_logo(z)).map(|p| App::art_id(&p)).filter(|id| self.images.contains(*id));
         // Each row: what stands before the value, and the value.
@@ -697,7 +700,7 @@ impl App {
         if words.is_empty() {
             return;
         }
-        let look = TextStyle { size: 12.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        let look = TextStyle { size: 12.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim) };
         let side = (20.0 * 0.8_f32).round();
         let mid = screen_h() - 4.0 * 0.8 - 6.0 - side / 2.0;
         let (mut x, right) = (21.0, SIDE_LIST_AT - 12.0);
@@ -715,7 +718,7 @@ impl App {
     /// full (CR300's preview). A row with no picture leaves it clear.
     fn draw_side(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, screen: &crate::list::ListScreen) {
         let (left, width) = (21.0, SIDE_LIST_AT - 21.0 - 12.0);
-        let dim = TextStyle { size: 14.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        let dim = TextStyle { size: 14.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim) };
         match &screen.kind {
             // The flag of the language on the line, hung from its pole
             // (CR300's, its cloth turned a little from the screen).
@@ -789,10 +792,10 @@ impl App {
                 }
                 if s.accent_from_cover {
                     let mut y = y + d + 16.0 * 0.8 + 10.0;
-                    let note = TextStyle { size: 12.5 * 0.8, ..dim };
+                    let note = TextStyle { size: 12.5 * SIDE_TEXT, ..dim };
                     for line in fonts.wrap(self.t(Key::StyleCover), note, width, 4) {
                         fonts.draw(list, &line, left, y, note);
-                        y += 12.5 * 0.8 * 1.32;
+                        y += 12.5 * SIDE_TEXT * 1.32;
                     }
                 }
                 return;
@@ -812,7 +815,7 @@ impl App {
                 let mut y = y + 22.0;
                 for line in fonts.wrap(self.t(Key::LookingWords), dim, width, 4) {
                     fonts.draw(list, &line, left, y, dim);
-                    y += 14.5 * 0.8 * 1.36;
+                    y += 14.5 * SIDE_TEXT * 1.36;
                 }
                 return;
             }
@@ -821,14 +824,14 @@ impl App {
                 let mut y = 122.0 * 0.8;
                 for line in fonts.wrap(self.t(Key::ChooseRooms), dim, width, 2) {
                     fonts.draw(list, &line, left, y, dim);
-                    y += 14.5 * 0.8 * 1.36;
+                    y += 14.5 * SIDE_TEXT * 1.36;
                 }
                 y += 6.0;
                 let playing = self.controlled().map(|z| crate::now_lines::group_line(&crate::now_lines::without_addresses(&z.transport), &self.say())).unwrap_or_else(|| self.t(Key::NoMusic).to_owned());
                 let track = TextStyle { color: style.accent, ..dim };
                 for line in fonts.wrap(&playing, track, width, 3) {
                     fonts.draw(list, &line, left, y, track);
-                    y += 14.5 * 0.8 * 1.36;
+                    y += 14.5 * SIDE_TEXT * 1.36;
                 }
                 return;
             }
@@ -838,7 +841,7 @@ impl App {
                 let lines = self.updates_lines();
                 let all_ok = lines.iter().all(|(_, ok)| *ok);
                 let mut y = 122.0 * 0.8;
-                let line = TextStyle { size: 16.0 * 0.8, weight: 400, color: style.ink };
+                let line = TextStyle { size: 16.0 * SIDE_TEXT, weight: 400, color: style.ink };
                 for (label, ok) in lines.iter().map(|(l, ok)| (l.as_str(), *ok)) {
                     let box_ = 18.0 * 0.8;
                     let mid = y - line.size * 0.35;
@@ -869,13 +872,21 @@ impl App {
                 let sum = TextStyle { color: style.ink, ..dim };
                 for line in fonts.wrap(self.t(if all_ok { Key::SystemUpToDate } else { Key::UpdatesDue }), sum, width, 3) {
                     fonts.draw(list, &line, left, y, sum);
-                    y += 14.5 * 0.8 * 1.36;
+                    y += 14.5 * SIDE_TEXT * 1.36;
                 }
                 // What there is to say, its first line in the accent, as far
                 // as the screen goes.
                 let news = self.updates_news().join("\n\n");
                 if !news.is_empty() {
                     y += 14.0 * 0.8;
+                    // As large as the rest if all of it then fits, else at
+                    // the size everything else has.
+                    let tall = |fonts: &mut Fonts, size: f32| -> f32 {
+                        let text = TextStyle { size, ..dim };
+                        news.split('\n').map(|p| if p.is_empty() { 6.0 } else { fonts.wrap(p, text, width, 8).len() as f32 * size * 1.36 }).sum()
+                    };
+                    let size = if y + tall(fonts, dim.size) <= screen_h() - 6.0 + dim.size { dim.size } else { 14.5 * 0.8 };
+                    let dim = TextStyle { size, ..dim };
                     let mut first = true;
                     for para in news.split('\n') {
                         if para.is_empty() {
@@ -884,12 +895,12 @@ impl App {
                         }
                         let text = if first { TextStyle { color: style.accent, ..dim } } else { dim };
                         first = false;
-                        for line in fonts.wrap(para, text, width, 4) {
+                        for line in fonts.wrap(para, text, width, 8) {
                             if y > screen_h() - 6.0 {
                                 return;
                             }
                             fonts.draw(list, &line, left, y, text);
-                            y += 14.5 * 0.8 * 1.36;
+                            y += size * 1.36;
                         }
                     }
                 }
@@ -916,9 +927,9 @@ impl App {
                 if screen.kind == Kind::Lyrics {
                     self.cover_cmds.set(Some((from, list.cmds.len())));
                 }
-                let mut y = top + side + 10.0 + 13.5 * 0.8;
+                let mut y = top + side + 10.0 + 13.5 * SIDE_TEXT;
                 if screen.kind == Kind::Lyrics {
-                    y = self.draw_lyrics_rows(list, fonts, style, left, top + side + 8.0, width) + 2.0 + 12.5 * 0.8;
+                    y = self.draw_lyrics_rows(list, fonts, style, left, top + side + 8.0, width) + 2.0 + 12.5 * SIDE_TEXT;
                 }
                 let lines: Vec<(String, String)> = if screen.kind == Kind::Info {
                     self.info_leaders()
@@ -927,23 +938,25 @@ impl App {
                     // (`draw_lyrics_rows`).
                     Vec::new()
                 };
-                let dt = TextStyle { size: 11.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim * 0.7) };
-                let dd = TextStyle { size: 13.5 * 0.8, weight: 400, color: style.ink };
+                let dt = TextStyle { size: 11.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim * 0.7) };
+                let dd = TextStyle { size: 13.5 * SIDE_TEXT, weight: 400, color: style.ink };
+                // No wider a column for the names than they need.
+                let names_w = lines.iter().filter(|(_, v)| !v.is_empty()).map(|(n, _)| fonts.width(n, dt)).fold(0.0f32, f32::max).min(62.0 * SIDE_TEXT);
                 for (name, value) in lines.iter().filter(|(_, v)| !v.is_empty()) {
                     if y > screen_h() - 8.0 {
                         break;
                     }
-                    let name = fonts.fit(name, dt, 62.0 * 0.8).into_owned();
+                    let name = fonts.fit(name, dt, names_w + 0.5).into_owned();
                     fonts.draw(list, &name, left, y, dt);
-                    let value = fonts.fit(value, dd, width - 62.0 * 0.8 - 8.0).into_owned();
-                    fonts.draw(list, &value, left + 62.0 * 0.8 + 8.0, y, dd);
-                    y += 13.5 * 0.8 * 1.25 + 4.0;
+                    let value = fonts.fit(value, dd, width - names_w - 8.0).into_owned();
+                    fonts.draw(list, &value, left + names_w + 8.0, y, dd);
+                    y += 13.5 * SIDE_TEXT * 1.25 + 4.0;
                 }
                 if screen.kind == Kind::Lyrics {
                     // CR300's two lines under the cover: dim, and the
                     // credit fainter.
                     let (untimed, credit) = self.lyrics_notes();
-                    let size = 12.5 * 0.8;
+                    let size = 12.5 * SIDE_TEXT;
                     y += 4.0;
                     for (words, alpha) in [(untimed, style.dim), (credit, style.dim * 0.7)] {
                         let Some(words) = words else { continue };
@@ -1007,19 +1020,19 @@ impl App {
         // The picture's 8 below it and the column's gap of 4, then the
         // name's first line.
         let mut y = top + reach + (8.0 + 4.0) * 0.8 + 16.0 * 0.8;
-        let title = TextStyle { size: 16.0 * 0.8, weight: 520, color: style.ink };
+        let title = TextStyle { size: 16.0 * SIDE_TEXT, weight: 520, color: style.ink };
         for line in fonts.wrap(&entry.title, title, width, 2) {
             fonts.draw(list, &line, left, y, title);
-            y += 16.0 * 0.8 * 1.22;
+            y += 16.0 * SIDE_TEXT * 1.22;
         }
-        let sub = TextStyle { size: 13.0 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        let sub = TextStyle { size: 13.0 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim) };
         y += 2.0;
         // A scene of several groups says them a group a line.
         if !entry.parts.is_empty() {
             for part in &entry.parts {
                 for line in fonts.wrap(part, sub, width, 2) {
                     fonts.draw(list, &line, left, y, sub);
-                    y += 13.0 * 0.8 * 1.25;
+                    y += 13.0 * SIDE_TEXT * 1.25;
                 }
                 y += 3.0;
             }
@@ -1027,7 +1040,7 @@ impl App {
         }
         for line in fonts.wrap(&entry.detail, sub, width, 2) {
             fonts.draw(list, &line, left, y, sub);
-            y += 13.0 * 0.8 * 1.25;
+            y += 13.0 * SIDE_TEXT * 1.25;
         }
     }
 
@@ -1056,13 +1069,13 @@ impl App {
         let fact = |id: &str, k: &str| self.player_details.get(id).and_then(|f| f.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_owned();
         let mut y = top + art_h + 14.0;
         // Its model, and its color but for a pair's, whose halves may differ.
-        let name = TextStyle { size: 13.5 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        let name = TextStyle { size: 13.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim) };
         let (first, _) = &sides[0];
         let color = if pair { String::new() } else { fact(first, "color") };
         let line = [self.player_model(first), color].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
         let line = fonts.fit(&line, name, width).into_owned();
         fonts.draw(list, &line, left, y, name);
-        y += 18.0;
+        y += 20.0;
         // The facts, a name and its value a line, each side told by its L or R.
         let tag = |name: &str, role: &str| if role.is_empty() { name.to_owned() } else { format!("{name} ({role})") };
         let mut facts: Vec<(String, String)> = Vec::new();
@@ -1080,18 +1093,26 @@ impl App {
                 }
             }
         }
-        let dt = TextStyle { size: 12.0 * 0.8, weight: 400, color: style.ink.alpha(style.dim * 0.7) };
-        let dd = TextStyle { size: 12.0 * 0.8, weight: 400, color: style.ink.alpha(style.dim) };
+        let dt = TextStyle { size: 12.0 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim * 0.7) };
+        let dd = TextStyle { size: 12.0 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim) };
         let names_w = facts.iter().map(|(n, _)| fonts.width(n, dt)).fold(0.0f32, f32::max).min(width * 0.5);
         for (n, value) in &facts {
             if y > screen_h() - 6.0 {
                 break;
             }
-            let n = fonts.fit(n, dt, names_w).into_owned();
+            let step = 12.0 * SIDE_TEXT * 1.3;
+            // A value too long to stand beside its name (a serial number)
+            // goes under it.
+            let beside = fonts.width(value, dd) <= width - names_w - 10.0;
+            let n = fonts.fit(n, dt, if beside { names_w } else { width }).into_owned();
             fonts.draw(list, &n, left, y, dt);
-            let value = fonts.fit(value, dd, width - names_w - 10.0).into_owned();
-            fonts.draw(list, &value, left + names_w + 10.0, y, dd);
-            y += 12.0 * 0.8 * 1.3 + 2.0;
+            let x = if beside { left + names_w + 10.0 } else { left };
+            if !beside {
+                y += step - 1.0;
+            }
+            let value = fonts.fit(value, dd, left + width - x).into_owned();
+            fonts.draw(list, &value, x, y, dd);
+            y += step + if beside { 2.0 } else { 3.0 };
         }
     }
 
