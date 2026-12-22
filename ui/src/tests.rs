@@ -2990,11 +2990,12 @@ fn haptics_are_light_until_chosen_otherwise() {
 }
 
 #[test]
-fn the_screen_stays_on_while_the_speakers_are_looked_for() {
+fn the_screen_stays_on_for_a_while_when_the_speakers_are_looked_for() {
     let mut app = App::new(Settings { haptics: "off".into(), ..Default::default() }, crate::device::TEST);
     app.skip_boot();
     assert!(app.connecting_shown());
-    assert_eq!(app.shade(3600.0), Shade::Lit);
+    assert_eq!(app.shade(299.0), Shade::Lit);
+    assert_eq!(app.shade(301.0), Shade::Dark, "they may be out of reach");
     app.event(Event::Online(true));
     app.event(Event::Snapshot(Box::new(sample::state())));
     assert_eq!(app.shade(3600.0), Shade::Dark, "the sleep timer again once they are found");

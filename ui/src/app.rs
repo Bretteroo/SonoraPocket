@@ -1289,17 +1289,17 @@ impl App {
     // ---- what the host reads and sets ----
 
     /// What the screen should be after `idle` seconds with no key pressed.
-    /// Lyrics, and the screen that looks for the speakers, keep it lit at
-    /// its brightness. Now Playing, if the owner has
+    /// Lyrics keep it lit at its brightness, and the screen that looks for
+    /// the speakers does for a while. Now Playing, if the owner has
     /// asked, dims it and keeps it on, then lets it sleep later or never.
     /// Anywhere else, and on Now Playing otherwise, the display sleep timer
     /// decides.
     pub fn shade(&self, idle: f32) -> Shade {
         let timer = |seconds: u32| if seconds > 0 && idle >= seconds as f32 { Shade::Dark } else { Shade::Lit };
         // Still looking for the speakers: the screen stays on to say how
-        // that goes.
+        // that goes, but not for good, as they may be out of reach.
         if self.connecting_shown() {
-            return Shade::Lit;
+            return timer(SEARCH_LIT);
         }
         match self.top() {
             Screen::List(l) if l.kind == Kind::Lyrics => Shade::Lit,
@@ -10047,6 +10047,8 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// How long the screen may stay lit, in seconds: CR300's lengths.
 const DISPLAY_SLEEP: [u32; 13] = [10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 18000, 28800, 43200];
+/// How long it stays lit looking for the speakers, in seconds.
+const SEARCH_LIT: u32 = 300;
 /// Now Playing's dimming: after how long, or not at all (0); and how long
 /// dimmed before it sleeps, or never (0).
 const NOW_DIM: [u32; 7] = [0, 15, 30, 60, 120, 300, 600];
