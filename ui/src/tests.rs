@@ -3535,13 +3535,27 @@ fn a_rating_icon_is_a_stencil_in_the_styles_colors() {
     for (x, y, a) in [(2usize, 1usize, 255u8), (3, 1, 128), (2, 2, 255), (3, 2, 255), (2, 3, 255)] {
         rgba[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].copy_from_slice(&[255, 255, 255, a]);
     }
-    let cut = crate::app::stencil(&Image { w: 8, h: 6, rgba }, Color::rgb(0x102030)).unwrap();
+    let cut = crate::app::stencil(&Image { w: 8, h: 6, rgba }, Color::rgb(0x102030), 0).unwrap();
     assert_eq!((cut.w, cut.h), (3, 3));
     assert!(cut.rgba.chunks_exact(4).all(|p| p[..3] == [0x10, 0x20, 0x30]));
     assert_eq!(cut.rgba.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>(), [255, 128, 0, 255, 255, 0, 255, 0, 0]);
     // One with nothing clear: what is not its ground.
     let mut rgba = [0u8, 0, 0, 255].repeat(16);
     rgba[5 * 4..5 * 4 + 3].copy_from_slice(&[255, 255, 255]);
-    let cut = crate::app::stencil(&Image { w: 4, h: 4, rgba }, Color::WHITE).unwrap();
-    assert_eq!((cut.w, cut.h, cut.rgba[3]), (1, 1, 255));
+    let cut = crate::app::stencil(&Image { w: 4, h: 4, rgba }, Color::WHITE, 3).unwrap();
+    // No smaller than its other state, and in the middle.
+    assert_eq!((cut.w, cut.h, cut.rgba[4 * 4 + 3], cut.rgba[3]), (3, 3, 255, 0));
+}
+
+#[test]
+fn a_reaction_is_cr300s_own_drawing_filled_once_it_is_given() {
+    use crate::row_glyph::{find, reaction, LIST};
+    let at = |name: &str| find(name, LIST).unwrap();
+    assert_eq!(reaction("https://example.com/THUMBSUP_UNSELECTED_dark.png"), Some((at("ThumbUp"), false)));
+    assert_eq!(reaction("https://example.com/thumbsdown_selected.svg?x=1"), Some((at("ThumbDownGiven"), true)));
+    assert_eq!(reaction("https://example.com/HEART_SELECTED.png"), Some((at("HeartGiven"), true)));
+    // A line drawing that filling would hide keeps its shape.
+    assert_eq!(reaction("https://example.com/PROHIBITED_SELECTED.png"), Some((at("Prohibit"), true)));
+    assert_eq!(reaction("https://example.com/love.png"), None, "the service's own picture then");
+    assert_eq!(reaction("https://example.com/STARLIGHT.png"), None);
 }

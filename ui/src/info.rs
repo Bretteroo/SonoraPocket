@@ -27,6 +27,8 @@ pub struct Info {
     pub track_uri: String,
     pub sid: i64,
     pub provider_id: String,
+    /// The account of the service it came from, or empty.
+    pub account: String,
     /// A station rather than songs: its lines and rows are a station's.
     pub station: bool,
     /// A song on a station: its own lines.
@@ -251,7 +253,9 @@ impl Info {
                 if !for_kind.is_empty() && for_kind.to_lowercase() != item_kind && !(for_kind == "Show" && self.episode()) {
                     continue;
                 }
-                if self.meta.get("can_add_to_favorites") == Some(&Value::Bool(false)) {
+                // Read with another account's login, there is no telling, or
+                // changing, what this one keeps.
+                if self.meta.get("can_add_to_favorites") == Some(&Value::Bool(false)) || self.meta.get("borrowed") == Some(&Value::Bool(true)) {
                     continue;
                 }
             } else if item == "RelatedPlay" && (self.extended.get("related_play").is_none_or(Value::is_null) || matches!(kind.as_str(), "album" | "artist" | "playlist")) {

@@ -67,32 +67,40 @@ fn stencil_path(icon: &str) -> String {
     art_path(icon, RATING_ART) + STENCIL
 }
 
-/// A service's rating picture as Sonora has it: a stencil, its shape cut
-/// down to what is drawn, square, and filled with one color. The shape is
-/// what is not clear (a service may tell chosen from not by that alone); in
-/// a picture with nothing clear, what differs from its corner. None for one
-/// with nothing drawn.
-pub(crate) fn stencil(image: &crate::image::Image, color: crate::color::Color) -> Option<crate::image::Image> {
-    let (w, h) = (image.w as usize, image.h as usize);
-    if w == 0 || h == 0 {
-        return None;
-    }
+/// The shape in a service's rating picture, a byte a pixel, and where in it
+/// anything is drawn (left, top, across, down). The shape is what is not
+/// clear (a service may tell chosen from not by that alone); in a picture
+/// with nothing clear, what differs from its corner. None for one with
+/// nothing drawn.
+#[allow(clippy::type_complexity)]
+fn stencil_shape(image: &crate::image::Image) -> Option<(Vec<u8>, (usize, usize, usize, usize))> {
+    let w = image.w as usize;
     let solid = image.rgba.chunks_exact(4).all(|p| p[3] > 250);
     let shape: Vec<u8> = image
         .rgba
         .chunks_exact(4)
         .map(|p| if solid { (0..3).map(|i| p[i].abs_diff(image.rgba[i])).max().unwrap_or(0) } else { p[3] })
         .collect();
-    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
     for (at, _) in shape.iter().enumerate().filter(|(_, a)| **a > 8) {
         let (x, y) = (at % w, at / w);
         (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
     }
-    if x1 < x0 || y1 < y0 {
-        return None;
-    }
-    let (iw, ih) = (x1 - x0 + 1, y1 - y0 + 1);
-    let side = iw.max(ih);
+    (x0 <= x1 && y0 <= y1).then(|| (shape, (x0, y0, x1 - x0 + 1, y1 - y0 + 1)))
+}
+
+/// The longer side of what is drawn in a rating picture.
+fn stencil_size(image: &crate::image::Image) -> Option<usize> {
+    stencil_shape(image).map(|(_, (_, _, iw, ih))| iw.max(ih))
+}
+
+/// A service's rating picture as Sonora has it: a stencil, its shape cut
+/// down to what is drawn, in a square at least `least` pixels a side, and
+/// filled with one color.
+pub(crate) fn stencil(image: &crate::image::Image, color: crate::color::Color, least: usize) -> Option<crate::image::Image> {
+    let w = image.w as usize;
+    let (shape, (x0, y0, iw, ih)) = stencil_shape(image)?;
+    let side = iw.max(ih).max(least);
     let (left, top) = ((side - iw) / 2, (side - ih) / 2);
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut rgba = [byte(color.r), byte(color.g), byte(color.b), 0].repeat(side * side);
@@ -1028,8 +1036,8 @@ pub struct App {
     /// The rooms' pictures, in the colors they were last made in.
     room_icons: crate::room_icon::Tinted,
     row_glyphs: crate::row_glyph::Tinted,
-    /// The color each rating icon was last cut in.
-    rating_colors: HashMap<ImageId, (u32, u8)>,
+    /// The color each rating icon was last cut in, and the least size.
+    rating_colors: HashMap<ImageId, (u32, u8, usize)>,
     /// The newest version offered, and whether its offer is yet to show.
     offered: String,
     offer_waiting: bool,
@@ -1953,11 +1961,17 @@ impl App {
         matches!(self.top(), Screen::Now) || matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu)
     }
 
-    /// A rating button's icon to draw on the song's page, in the screen's
-    /// ink, once its picture has come.
-    pub(crate) fn rating_icon(&self, button: &Rating) -> Option<ImageId> {
+    /// A rating button's icon to draw on the song's page, and how much larger
+    /// its picture is than the icon in it: CR300's own drawing where it has
+    /// one, in the screen's ink, or filled and in the accent once the rating
+    /// is given; else the service's picture, once it has come.
+    pub(crate) fn rating_icon(&self, button: &Rating) -> Option<(ImageId, f32)> {
+        if let Some((index, given)) = crate::row_glyph::reaction(&button.icon) {
+            let id = if given { crate::row_glyph::id(index, true) } else { crate::row_glyph::in_ink(index) };
+            return Some((id, 40.0 / 22.0));
+        }
         let id = Self::art_id(&stencil_path(&button.icon)) ^ GLYPH_OF;
-        self.images.contains(id).then_some(id)
+        self.images.contains(id).then_some((id, 1.0))
     }
 
     /// The same for a row of the menu: at rest, and on the line.
@@ -1969,20 +1983,37 @@ impl App {
     /// Cut the rating buttons' pictures that came, in the style's colors: a
     /// row's are those of the glyphs drawn here.
     fn cut_rating_icons(&mut self, ink: crate::color::Color, rest: crate::color::Color, near: crate::color::Color) {
-        let ids: Vec<ImageId> = self.rating_buttons().iter().flat_map(|b| [b.icon.as_str(), b.toggled.as_str()]).filter(|i| !i.is_empty()).map(|i| Self::art_id(&stencil_path(i))).collect();
-        for id in ids {
+        let ids: Vec<(ImageId, ImageId)> = self
+            .rating_buttons()
+            .iter()
+            .filter(|b| crate::row_glyph::reaction(&b.icon).is_none())
+            .flat_map(|b| [(b.icon.as_str(), b.toggled.as_str()), (b.toggled.as_str(), b.icon.as_str())])
+            .filter(|(i, _)| !i.is_empty())
+            .map(|(i, other)| (Self::art_id(&stencil_path(i)), Self::art_id(&stencil_path(other))))
+            .collect();
+        for (id, other) in ids {
+            // A given rating may be a disc with the icon cut out of it: both
+            // are cut to the larger, so neither changes size when pressed.
+            let least = self.images.get(other).and_then(stencil_size).unwrap_or(0);
             for (of, color) in [(GLYPH_OF, ink), (GLYPH_REST, rest), (GLYPH_NEAR, near)] {
-                let key = (color.hex(), (color.a * 255.0) as u8);
+                let key = (color.hex(), (color.a * 255.0) as u8, least);
                 if self.images.contains(id ^ of) && self.rating_colors.get(&(id ^ of)) == Some(&key) {
                     continue;
                 }
-                if let Some(cut) = self.images.get(id).and_then(|image| stencil(image, color)) {
+                if let Some(cut) = self.images.get(id).and_then(|image| stencil(image, color, least)) {
                     self.images.insert(id ^ of, cut);
                     self.rating_colors.insert(id ^ of, key);
                     self.dirty = true;
                 }
             }
         }
+    }
+
+    /// The rating pictures to fetch: those CR300 has no drawing of, both
+    /// ways each button can stand.
+    fn rating_pictures(&self) -> Vec<(String, u32)> {
+        let drawn = |b: &&Rating| crate::row_glyph::reaction(&b.icon).is_none();
+        self.rating_buttons().iter().filter(drawn).flat_map(|b| [&b.icon, &b.toggled]).filter(|i| !i.is_empty()).map(|i| (stencil_path(i), RATING_ART)).collect()
     }
 
     /// The key the rating buttons of what a room plays are kept under.
@@ -2893,7 +2924,12 @@ impl App {
                 }
                 // The service's own rating buttons, pressed from here.
                 for (n, button) in self.rating_buttons().iter().enumerate() {
-                    rows.push(Entry { dim: button.inert, stencil: Some(Self::rating_marks(button)), ..Entry::new(button.label.clone(), Action::Rate(n)) });
+                    let mut row = Entry { dim: button.inert, ..Entry::new(button.label.clone(), Action::Rate(n)) };
+                    match crate::row_glyph::reaction(&button.icon) {
+                        Some((index, given)) => (row.glyph, row.glyph_lit) = (Some(index), given),
+                        None => row.stencil = Some(Self::rating_marks(button)),
+                    }
+                    rows.push(row);
                 }
                 if lyrics::song_of(tr).is_some() {
                     rows.push(Entry::opens(t(Key::Lyrics), Kind::Lyrics).lead("Lyrics"));
@@ -3823,7 +3859,10 @@ impl App {
             Kind::Services => (format!("/api/services?zone={zone}"), Fetch::Services),
             Kind::Alarms => (format!("/api/alarms?zone={zone}"), Fetch::Alarms),
             Kind::PlaylistPick => (format!("/api/playlists?zone={zone}"), Fetch::Whole),
-            Kind::ServicePlaylists(sid) => (format!("/api/services/{sid}/user-playlists?zone={zone}"), Fetch::Whole),
+            Kind::ServicePlaylists(sid) => {
+                let of = self.info.as_ref().map(|i| i.account.as_str()).filter(|a| !a.is_empty()).map(|a| format!("&account={}", encode(a))).unwrap_or_default();
+                (format!("/api/services/{sid}/user-playlists?zone={zone}{of}"), Fetch::Whole)
+            }
             Kind::PickCity(item) => (format!("/api/services/254/browse?zone={zone}&item={}&index={start}&count={PAGE}", encode(item)), Fetch::Page),
             Kind::Scenes => ("/api/scenes".to_owned(), Fetch::Scenes),
             Kind::MyServices(_) | Kind::AvailableServices(_) => ("/api/services".to_owned(), Fetch::ServiceAdmin),
@@ -6913,16 +6952,19 @@ impl App {
                 None => return,
             },
         };
+        let mut info = info;
+        info.account = self.info_account(&info);
+        let of = if info.account.is_empty() { String::new() } else { format!("&account={}", encode(&info.account)) };
         let z = encode(&zone);
         let mut asks: Vec<(InfoPart, String)> = vec![(InfoPart::Favorites, format!("/api/favorites?zone={z}"))];
         if info.sid == 254 {
             asks.push((InfoPart::Radio, format!("/api/radio?zone={z}")));
         }
         if !info.provider_id.is_empty() && info.sid != 0 {
-            asks.push((InfoPart::Extended, format!("/api/services/{}/extended?item={}&zone={z}", info.sid, encode(&info.provider_id))));
-            asks.push((InfoPart::Meta, format!("/api/services/{}/item?item={}&zone={z}", info.sid, encode(&info.provider_id))));
+            asks.push((InfoPart::Extended, format!("/api/services/{}/extended?item={}&zone={z}{of}", info.sid, encode(&info.provider_id))));
+            asks.push((InfoPart::Meta, format!("/api/services/{}/item?item={}&zone={z}{of}", info.sid, encode(&info.provider_id))));
         }
-        let probe = (!info.station && info.sid != 0 && !info.provider_id.is_empty()).then(|| format!("/api/services/{}/user-playlists?zone={z}&probe=true", info.sid));
+        let probe = (!info.station && info.sid != 0 && !info.provider_id.is_empty()).then(|| format!("/api/services/{}/user-playlists?zone={z}{of}&probe=true", info.sid));
         if item.is_none() {
             if self.is_local() {
                 if let Some(path) = self.local_rating_path() {
@@ -7001,12 +7043,13 @@ impl App {
                 let id = value.get("item_id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 merge(&mut info.extended, value);
                 if !id.is_empty() && info.provider_id.is_empty() && info.sid != 0 {
+                    let of = if info.account.is_empty() { String::new() } else { format!("&account={}", encode(&info.account)) };
                     info.provider_id = id.clone();
-                    late.push((InfoPart::Extended, format!("/api/services/{}/extended?item={}&zone={zone}", info.sid, encode(&id))));
-                    late.push((InfoPart::Meta, format!("/api/services/{}/item?item={}&zone={zone}", info.sid, encode(&id))));
+                    late.push((InfoPart::Extended, format!("/api/services/{}/extended?item={}&zone={zone}{of}", info.sid, encode(&id))));
+                    late.push((InfoPart::Meta, format!("/api/services/{}/item?item={}&zone={zone}{of}", info.sid, encode(&id))));
                     info.waiting += 2;
                     if !info.station {
-                        probe = Some(format!("/api/services/{}/user-playlists?zone={zone}&probe=true", info.sid));
+                        probe = Some(format!("/api/services/{}/user-playlists?zone={zone}{of}&probe=true", info.sid));
                     }
                 }
             }
@@ -7225,8 +7268,15 @@ impl App {
                 self.info_get(InfoPart::StartRadio, format!("/api/services/{}/item?item={}&zone={}", info.sid, encode(&id), encode(&zone)));
             }
             InfoAct::ServiceFavorite(on, label) => {
-                let target = info.item.as_ref().map(|i| i.id.clone()).unwrap_or(info.provider_id.clone());
-                self.post_said(format!("/api/services/{}/favorite", info.sid), format!("{{\"item\":{},\"favorite\":{on},\"zone\":{}}}", json_string(&target), json_string(&zone)), said(&label, None, ""));
+                // The service's own id for it, never the row's: a queue row's
+                // is its place in the queue.
+                let own = info.extended.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+                let target = if info.provider_id.is_empty() { own.to_owned() } else { info.provider_id.clone() };
+                if target.is_empty() {
+                    return;
+                }
+                let body = serde_json::json!({ "item": target, "favorite": on, "zone": zone, "account": info.account }).to_string();
+                self.post_said(format!("/api/services/{}/favorite", info.sid), body, said(&label, None, ""));
             }
             InfoAct::Link { url, success, failure } => {
                 let done = if success.is_empty() { self.t(Key::ActionDone).to_owned() } else { success };
@@ -7260,7 +7310,7 @@ impl App {
     fn add_to_service_playlist(&mut self, target: serde_json::Value, playlist: &str) {
         let Some(info) = &self.info else { return };
         let song = info.item.as_ref().map(|i| i.title.clone()).unwrap_or(info.title.clone());
-        let mut body = serde_json::json!({ "zone": self.browse_room(), "item": info.provider_id });
+        let mut body = serde_json::json!({ "zone": self.browse_room(), "item": info.provider_id, "account": info.account });
         merge(&mut body, target);
         let path = format!("/api/services/{}/user-playlists/add", info.sid);
         let done = strings::fill(self.t(Key::AddedToPlaylist), &[("playlist", playlist)]);
@@ -7360,6 +7410,39 @@ impl App {
             name = self.controlled().filter(|z| z.transport.service_id == Some(sid)).map(|z| z.transport.service_name.clone()).unwrap_or_default();
         }
         name
+    }
+
+    /// The account of its service that the Info item came from, as a piece of
+    /// a query (Sonora's itemAccount.js): the number in its URI, unless that
+    /// is none of the system's accounts (a Spotify Connect session's), and
+    /// then the one chosen here, the first Sonora holds a login for, or the
+    /// first. Empty where nothing names one.
+    fn info_account(&self, info: &Info) -> String {
+        let uri = match &info.item {
+            Some(item) => &item.uri,
+            None if !info.track_uri.is_empty() => &info.track_uri,
+            None => &info.uri,
+        };
+        let raw = uri.split_once('?').and_then(|(_, q)| q.split('&').find_map(|p| p.strip_prefix("sn="))).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).unwrap_or("").to_owned();
+        let system = self.system_of(&self.browse_room()).unwrap_or("").to_owned();
+        let same: Vec<&serde_json::Value> = self
+            .services
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|h| h.get("household").and_then(|v| v.as_str()) == Some(system.as_str()))
+            .flat_map(|h| h.get("in_use").and_then(|v| v.as_array()).into_iter().flatten())
+            .filter(|s| s.get("id").and_then(|v| v.as_i64()) == Some(info.sid))
+            .collect();
+        let id = |s: &serde_json::Value| s.get("account_id").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })).unwrap_or_default();
+        if raw.is_empty() || same.is_empty() || same.iter().any(|s| id(s) == raw) {
+            return raw;
+        }
+        if let Some(chosen) = self.service_account.get(&info.sid).filter(|c| same.iter().any(|s| id(s) == **c)) {
+            return chosen.clone();
+        }
+        let held = |s: &&&serde_json::Value| ["sonora_token", "sonora_linked"].iter().any(|k| s.get(k).and_then(|v| v.as_bool()).unwrap_or(false));
+        same.iter().find(held).or(same.first()).map(|s| id(s)).unwrap_or_default()
     }
 
     /// The rows of the alarm editor's pages.
@@ -9428,7 +9511,7 @@ impl App {
         // A row's glyph is dim at rest and in the accent on the line.
         let dim = ink.alpha(self.style().dim);
         let over = if crate::style::contrast(crate::color::Color::BLACK, accent) >= crate::style::contrast(crate::color::Color::WHITE, accent) { crate::color::Color::BLACK } else { crate::color::Color::WHITE };
-        self.row_glyphs.tint(&mut self.images, dim, accent, over);
+        self.row_glyphs.tint(&mut self.images, dim, accent, over, ink);
         self.cut_rating_icons(ink, dim, accent);
         crate::flag::load(&mut self.images);
         if self.connecting_shown() && self.wifi_known && self.wifi.connected.is_some() {
@@ -10004,7 +10087,7 @@ impl App {
                     wanted.extend(first.map(|p| (p, COVER_SIZE)));
                     wanted.extend(self.service_logo(zone).map(|p| (p, LOGO_ART)));
                 }
-                wanted.extend(self.rating_buttons().iter().map(|b| (stencil_path(&b.icon), RATING_ART)));
+                wanted.extend(self.rating_pictures());
             }
             // A service's sign-in pages show its logo, large.
             Screen::List(list) if matches!(list.kind, Kind::ServiceLink(..)) => {
@@ -10030,7 +10113,7 @@ impl App {
                     wanted.push((logo, LOGO_ART));
                 }
                 if list.kind == Kind::NowMenu {
-                    wanted.extend(self.rating_buttons().iter().map(|b| (stencil_path(&b.icon), RATING_ART)));
+                    wanted.extend(self.rating_pictures());
                 }
                 let own = (list.kind == Kind::Info).then(|| self.info_own_art()).flatten();
                 match own {

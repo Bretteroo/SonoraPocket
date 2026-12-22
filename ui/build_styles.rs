@@ -320,10 +320,13 @@ fn constant_shapes(text: &str, constant: &str) -> Option<String> {
     let start = format!("const {constant} = ");
     let at = text.find(&start)? + start.len();
     let rest = &text[at..];
-    if let Some(body) = rest.strip_prefix("<>") {
+    let line = rest[..rest.find('\n')?].trim();
+    if let Some(body) = line.strip_prefix("<>").and_then(|l| l.strip_suffix("</>")) {
+        Some(body.trim().to_owned())
+    } else if let Some(body) = rest.strip_prefix("<>") {
         Some(body[..body.find("\n</>")?].trim().to_owned())
     } else {
-        Some(rest[..rest.find('\n')?].trim().to_owned())
+        Some(line.to_owned())
     }
 }
 
@@ -341,17 +344,22 @@ pub fn row_glyphs(source: &Path, out: &Path) {
     const SIDES: [(u32, u32); 3] = [(22, 32), (24, 32), (40, 61)];
     let names = [
         "Alarm", "NowPlaying", "Note", "Seek", "Lyrics", "Rooms", "Volume", "VolumeLow", "Muted", "Moon", "Speech", "Shuffle", "Repeat", "Crossfade", "Info", "Settings", "Queue",
-        "Playlist", "Star", "Heart", "Search", "Tv", "Folder", "LineIn", "Radio", "Plus", "Update", "Sparkle", "Link", "Edit", "Check", "Close", "Warning", "Prohibit", "Gear", "Lock",
+        "Playlist", "Star", "Heart", "Search", "Tv", "Folder", "LineIn", "Radio", "Plus", "Update", "Sparkle", "Link", "Edit", "Check", "Close", "Warning", "Prohibit", "Gear", "Lock", "ThumbUp",
+        "ThumbDown",
     ];
+    // A reaction that has been given is the same shape filled (Player.jsx,
+    // RatingGlyph).
+    let given = ["ThumbUp", "ThumbDown", "Heart", "Star"];
+    let drawings = names.iter().map(|n| (n.to_string(), *n, "none")).chain(given.iter().map(|n| (format!("{n}Given"), *n, "#fff")));
     let mut code = String::from("// Made by build_styles.rs from CR300's glyphs.jsx.\n\npub const ROW_GLYPHS: &[RowGlyph] = &[\n");
-    for name in names {
-        let shapes = glyph_shapes(&text, name).unwrap_or_else(|| panic!("{}: no glyph {name}", file.display()));
+    for (name, of, fill) in drawings {
+        let shapes = glyph_shapes(&text, of).unwrap_or_else(|| panic!("{}: no glyph {of}", file.display()));
         for (drawn, side) in SIDES {
             // The 24-unit grid as `drawn` of CR300's 40 pixels, centered.
             let grid = 24.0 * 40.0 / drawn as f32;
             let pad = (grid - 24.0) / 2.0;
             let svg = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="{} {} {grid} {grid}" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"##,
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="{} {} {grid} {grid}" fill="{fill}" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"##,
                 -pad, -pad
             );
             let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default()).unwrap_or_else(|e| panic!("glyph {name}: {e}\n{svg}"));

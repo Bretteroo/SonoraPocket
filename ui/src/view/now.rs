@@ -275,8 +275,12 @@ impl App {
         // The service's rating buttons as they stand: at the source line's
         // end in the column, in a row of their own under the song on the
         // stage.
-        let rating_icons: Vec<ImageId> = self.rating_buttons().iter().filter_map(|b| self.rating_icon(b)).collect();
+        let rating_icons: Vec<(ImageId, f32)> = self.rating_buttons().iter().filter_map(|b| self.rating_icon(b)).collect();
         let rating_side = (22.0 * k).round();
+        let rating = |list: &mut DrawList, (id, larger): (ImageId, f32), x: f32, y: f32| {
+            let side = (rating_side * larger).round();
+            list.image(Rect::new((x - (side - rating_side) / 2.0).round(), (y - (side - rating_side) / 2.0).round(), side, side), id, 1.0);
+        };
 
         // A line too long for its place takes its turn to move, as
         // CR300's do: the title, the artist and the album. On the stage the
@@ -347,9 +351,9 @@ impl App {
                 _ => source.clone(),
             };
             let mut end = right;
-            for id in rating_icons.iter().rev().filter(|_| !stage) {
+            for icon in rating_icons.iter().rev().filter(|_| !stage) {
                 end -= rating_side;
-                list.image(Rect::new(end, (mid - rating_side / 2.0).round(), rating_side, rating_side), *id, 1.0);
+                rating(list, *icon, end, mid - rating_side / 2.0);
                 end -= 6.0 * k;
             }
             if !rating_icons.is_empty() && !stage {
@@ -436,8 +440,8 @@ impl App {
                 y += 16.0 * k;
                 let at = list.cmds.len();
                 let mut rx = x - 5.0 * k;
-                for id in &rating_icons {
-                    list.image(Rect::new(rx.round(), y.round(), rating_side, rating_side), *id, 1.0);
+                for icon in &rating_icons {
+                    rating(list, *icon, rx, y);
                     rx += rating_side + 6.0 * k;
                 }
                 group(list, RATINGS, at, x, y);
