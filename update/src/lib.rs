@@ -622,8 +622,7 @@ impl Updater {
 pub enum Start {
     /// Run.
     Go,
-    /// The version before is back in place; exit, and the next start
-    /// runs it.
+    /// The version before is back in place: run it.
     RolledBack,
     /// This player cannot run Sonora as things are; hand it to its
     /// other app.

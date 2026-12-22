@@ -335,8 +335,16 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     if with_platform {
         match update::guard_start(&root, system.as_ref()) {
             update::Start::Go => {}
-            // The version before is back in place; the supervisor starts it.
-            update::Start::RolledBack => std::process::exit(1),
+            // The version before is back in place, and takes over this very
+            // process: ending here would be one more failed start to a
+            // supervisor that gives up after a few in a row, the update's
+            // own restart and the failed starts among them.
+            update::Start::RolledBack => {
+                use std::os::unix::process::CommandExt;
+                let error = std::process::Command::new(root.join("current").join(update::PROGRAM)).args(std::env::args_os().skip(1)).exec();
+                eprintln!("the version before could not be started: {error}");
+                std::process::exit(1)
+            }
             // Better the player's own app than one that shows nothing.
             update::Start::GiveUp => {
                 if other_app.as_ref().is_some_and(|other| other.put_in_front().is_ok()) {
