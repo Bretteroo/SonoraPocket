@@ -3050,8 +3050,11 @@ impl App {
             Kind::ServiceMenu(household, sid, account) => {
                 let Some(service) = self.service(household, *sid, account, true) else { return Vec::new() };
                 let mut rows = Vec::new();
+                // Where Sonora has no login of its own yet, this signs it in
+                // and leaves the speakers' as it is (CR300's).
+                let held = service.get("sonora_linked").and_then(|v| v.as_bool()).unwrap_or(false);
                 if service.get("auth").and_then(|v| v.as_str()) != Some("Anonymous") {
-                    rows.push(Entry::opens(t(Key::Reauthorize), Kind::ServiceLink(household.clone(), *sid, account.clone(), true)));
+                    rows.push(Entry::opens(t(Key::Reauthorize), Kind::ServiceLink(household.clone(), *sid, account.clone(), held)));
                 }
                 rows.push(Entry::opens(t(Key::DeleteAccount), Kind::ServiceRemove(household.clone(), *sid, account.clone())));
                 rows
@@ -3901,6 +3904,11 @@ impl App {
             return self.refresh(|_| false);
         }
         if let Some(step) = self.link_tokens.remove(&token) {
+            // Why it failed, in the reader's words where Sonora has them.
+            let result = match (result, &failure) {
+                (Err(_), Some(failure)) => Err(self.failure_words(failure)),
+                (result, _) => result,
+            };
             return self.link_reply(step, result);
         }
         if let Some(household) = self.time_tokens.remove(&token) {
@@ -4850,6 +4858,7 @@ impl App {
         match failure.error.as_str() {
             "alarm_taken" => return strings::fill(self.t(Key::AlarmTaken), &[("room", &failure.room)]),
             "other_account" => return strings::fill(self.t(Key::OtherAccount), &[("service", &failure.service), ("account", &failure.account)]),
+            "speakers_refused" => return strings::fill(self.t(Key::SpeakersRefused), &[("service", &failure.service)]),
             _ => {}
         }
         match Self::refusal_key(failure) {
@@ -6268,6 +6277,28 @@ impl App {
         list("available").into_iter().flatten().find(id).or_else(|| list("in_use").into_iter().flatten().find(id))
     }
 
+    /// The account a service is browsed as on a system: the one chosen in
+    /// Music where the system has it, or its only one (Sonora's
+    /// liveAccount).
+    fn account_here(&self, household: &str, sid: i64) -> String {
+        let chosen = self.service_account.get(&sid).cloned().unwrap_or_default();
+        let held: Vec<String> = self
+            .services
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|h| h.get("household").and_then(|v| v.as_str()) == Some(household))
+            .filter_map(|h| h.get("in_use").and_then(|v| v.as_array()))
+            .flatten()
+            .filter(|s| s.get("id").and_then(|v| v.as_i64()) == Some(sid))
+            .map(|s| s.get("account_id").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })).unwrap_or_default())
+            .collect();
+        match held.as_slice() {
+            [only] => only.clone(),
+            _ => chosen,
+        }
+    }
+
     /// The rows of My Services or Available Services (Sonora's
     /// useServiceLists).
     fn service_rows(&self, kind: &Kind) -> Vec<Entry> {
@@ -6379,13 +6410,13 @@ impl App {
                 let other = self.state.households.iter().find(|h| h.id != link.household).map(|h| h.generation.clone());
                 let multi = !generation.is_empty() && other.is_some();
                 let other = other.unwrap_or_default();
-                let key = match (registered, link.auth == "Anonymous", multi) {
-                    (true, _, false) => Key::DoneSystemSolo,
-                    (true, _, true) => Key::DoneSystemMulti,
-                    (false, true, false) => Key::DoneAnonSolo,
-                    (false, true, true) => Key::DoneAnonMulti,
-                    (false, false, false) => Key::DoneSonoraSolo,
-                    (false, false, true) => Key::DoneSonoraMulti,
+                // Every add is on the speakers; what they may refuse and
+                // Sonora still keep is the new login of a Reauthorize.
+                let key = match (registered, multi) {
+                    (true, false) => Key::DoneSystemSolo,
+                    (true, true) => Key::DoneSystemMulti,
+                    (false, false) => Key::DoneSonoraSolo,
+                    (false, true) => Key::DoneSonoraMulti,
                 };
                 let relink = strings::fill(self.t(Key::RelinkText), &[("other", &other)]);
                 fill(key, &[("gen", &generation), ("other", &other)]).replace("{link}", &relink)
@@ -7165,10 +7196,11 @@ impl App {
         let name = self.service_name(sid);
         let generation = if household.1.is_empty() { "S1".to_owned() } else { household.1.clone() };
         self.link_needed.insert(page, strings::fill(self.t(Key::NeedsLinkBody), &[("service", &name), ("gen", &generation)]));
-        let account = self.service_account.get(&sid).cloned().unwrap_or_default();
-        let again = self.service(&household.0, sid, &account, true).is_some();
+        // Signing in to the account the page is read as, or the service's
+        // only one: naming none would put another account on the speakers.
+        let account = self.account_here(&household.0, sid);
         let title = strings::fill(self.t(Key::LinkSetUp), &[("service", &name)]);
-        Some(Entry::opens(title, Kind::ServiceLink(household.0, sid, account, again)))
+        Some(Entry::opens(title, Kind::ServiceLink(household.0, sid, account, false)))
     }
 
     /// Send a change, and say how it went once the backend answers.

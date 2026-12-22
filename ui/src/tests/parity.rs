@@ -393,7 +393,16 @@ fn a_service_sonora_has_no_login_for_says_so_and_offers_to_set_it_up() {
     let words = app.prose(list(&app));
     assert!(words.starts_with("Tidewater Music is linked to your Sonos S2 system."), "{words}");
     keys(&mut app, &[Input::Select]);
-    assert!(matches!(&list(&app).kind, Kind::ServiceLink(h, 9, _, _) if h == "Sonos_SAMPLE"));
+    assert!(matches!(&list(&app).kind, Kind::ServiceLink(h, 9, account, false) if h == "Sonos_SAMPLE" && account == "3"), "signs in to the account there, and adds none");
+    // What the speakers will not take is said in the reader's words.
+    keys(&mut app, &[Input::Select]);
+    let token = app.take_requests().into_iter().find_map(|r| match r { Request::PostFor { token, path, .. } if path == "/api/services/9/link" => Some(token), _ => None }).unwrap();
+    let mut refused = crate::model::Failure::answer("/api/services/9/link", 502, r#"{"detail": {"error": "speakers_refused", "service": "Tidewater Music", "message": "raw"}}"#);
+    refused.token = Some(token);
+    app.event(Event::Failed(refused));
+    app.event(Event::Reply { token, result: Err("raw".into()) });
+    let words = app.prose(list(&app));
+    assert!(words.contains("Your Sonos system didn't accept Tidewater Music, so it wasn't added."), "{words}");
 }
 
 /// Answer every read of TuneIn's tree of places from this table of what
