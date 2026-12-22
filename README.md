@@ -49,7 +49,7 @@ Sonora Pocket is not affiliated with Sonos, Inc.
 
 <br clear="right">
 
-## <img src="docs/images/pocket-icon.webp" alt="" width="44" align="center"> What is it?
+## What is it?
 
 Sonora Pocket is a self-contained hardware port of <a href="https://sonoracontroller.com/">Sonora</a>.  It uses CR300, the virtual handheld device that ships with Sonora as a theme, adapted for the smaller screen of a non-virtual handheld device:
 
@@ -57,7 +57,7 @@ Sonora Pocket is a self-contained hardware port of <a href="https://sonoracontro
   <img src="docs/images/cr300-to-y2.webp" alt="Sonora's CR300 and an Innioasis Y2 running Sonora Pocket, with an arrow from one to the other; both show the same song and cover on Now Playing" width="900">
 </p>
 
-## Styles
+## 🎨 Styles
 
 Sonora Pocket includes 48 visual 'styles'. Some gently animated, some still.
 
@@ -70,7 +70,7 @@ Sonora Pocket includes 48 visual 'styles'. Some gently animated, some still.
   <img src="docs/images/y2-style-dragon-skin.webp" alt="A pale teal player in Dragon Skin, showing lyrics" width="135">
 </p>
 
-## Installation
+## 🚀Installation
 
 Installation methods vary per device.  Get started with [INSTALL.md](INSTALL.md).
 
@@ -95,6 +95,10 @@ For a new device to be accepted into the project, it must:
 
 It's hard to find many devices that tick both of those boxes.
 
+## 💙 Contributions
+
+Issue reports are welcome!  Please only submit Pull Requests if you're submitting support for a new device or if I've asked you to do so.
+
 ## 👏🏻 Credits
 
 > “I love that people are experimenting enough to build third-party solutions when we haven’t shipped something ourselves yet.”<br/>- Sonos CEO Tom Conrad, <a href="https://www.reddit.com/r/sonos/comments/1qofc3w/comment/o29qixo/">Jan 28, 2026</a>
@@ -103,8 +107,10 @@ It's hard to find many devices that tick both of those boxes.
 
 - The [rockslop](https://rockslop.jayd.ml/) project brings vibecoded ports of Rockbox to cheap hardware.  I've never even used Rockbox before, but rockslop just seemed like such a cool idea that it gave _me_ the idea to port Sonora to handheld devices.
 
-## License
+## 🔒 License
 
-This project is licensed under AGPL-3.0-only: the GNU Affero General Public License, version 3, and no later version. The full text is in [LICENSE](LICENSE).
+<img src="docs/images/pocket-icon.webp" alt="" align="left"> This project is licensed under AGPL-3.0-only: the GNU Affero General Public License, version 3, and no later version. The full text is in [LICENSE](LICENSE).
 
 Sonora Pocket is not affiliated with, endorsed by, or supported by Sonos Inc., Innioasis, or the Y2Linux project.  "Sonos" is a trademark of Sonos, Inc.
+
+ 
