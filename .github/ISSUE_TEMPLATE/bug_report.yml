@@ -5,8 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report this. The more of the form you fill in, the faster it can be found and fixed. Please leave out anything about your home you'd rather not share, such as room names or network addresses; made-up names are fine.
-  - type: input
+        Thanks for taking the time to report this. The more of the form you fill in, the faster it can be found and fixed.
     id: version
     attributes:
       label: Sonora Pocket version
