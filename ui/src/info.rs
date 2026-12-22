@@ -293,6 +293,40 @@ pub enum Line {
     Provider,
 }
 
+/// The second line a favorite is saved with (Sonora's describeFavorite): an
+/// album or a song names its artist, an artist, genre, or composer says what
+/// it is, and anything left is from its service. It is kept on the speakers,
+/// in English whatever language the player is in, as the Sonos app writes it.
+pub fn describe_favorite(item: &Item, service: &str) -> String {
+    let kind = match (item.item_type.as_str(), item.kind.as_str()) {
+        ("", "") if item.is_container => "container",
+        ("", "") => "track",
+        ("", kind) => kind,
+        (kind, _) => kind,
+    };
+    let starts = |heads: &[&str]| heads.iter().any(|h| item.uri.starts_with(h));
+    if matches!(kind, "program" | "stream" | "station") || starts(&["x-sonosapi-radio:", "x-sonosapi-stream:", "x-sonosapi-hls:"]) {
+        return format!("{service} Station").trim_start().to_owned();
+    }
+    if item.id.starts_with("SQ:") {
+        return "Sonos Playlist".to_owned();
+    }
+    if !item.artist.is_empty() && matches!(kind, "album" | "track") {
+        return format!("{} {}", if kind == "album" { "Album by" } else { "By" }, item.artist);
+    }
+    match kind {
+        "artist" => return "Artist".to_owned(),
+        "genre" => return "Genre".to_owned(),
+        "composer" => return "Composer".to_owned(),
+        _ => {}
+    }
+    let from = if starts(&["x-rincon-playlist:", "x-file-cifs:"]) { "Music Library" } else { service };
+    if matches!(kind, "playlist" | "trackList" | "artistTrackList") {
+        return format!("{from} Playlist").trim_start().to_owned();
+    }
+    if from.is_empty() { String::new() } else { format!("From {from}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,5 +382,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(info.menu_rows(), [("AddTrackToFavorites".to_owned(), "Like song".to_owned())]);
+    }
+
+    #[test]
+    fn a_favorite_is_described_as_the_sonos_app_describes_one() {
+        let said = |item: Item, service: &str| describe_favorite(&item, service);
+        let of = |item_type: &str, artist: &str, uri: &str| Item { item_type: item_type.into(), artist: artist.into(), uri: uri.into(), is_container: item_type != "track", ..Default::default() };
+        assert_eq!(said(of("album", "The Gulls", "x-rincon-cpcontainer:1"), "Harbor Music"), "Album by The Gulls");
+        assert_eq!(said(of("track", "The Gulls", "x-sonos-http:1"), "Harbor Music"), "By The Gulls");
+        assert_eq!(said(of("album", "", "x-rincon-cpcontainer:1"), "Harbor Music"), "From Harbor Music");
+        assert_eq!(said(of("program", "", "x-sonosapi-radio:1"), "Harbor Music"), "Harbor Music Station");
+        assert_eq!(said(of("stream", "", "x-sonosapi-stream:1"), ""), "Station");
+        assert_eq!(said(of("playlist", "", "x-rincon-cpcontainer:1"), "Harbor Music"), "Harbor Music Playlist");
+        assert_eq!(said(Item { kind: "playlist".into(), id: "SQ:4".into(), is_container: true, ..Default::default() }, ""), "Sonos Playlist");
+        assert_eq!(said(Item { kind: "genre".into(), uri: "x-rincon-playlist:1".into(), is_container: true, ..Default::default() }, ""), "Genre");
+        assert_eq!(said(Item { kind: "container".into(), uri: "x-rincon-playlist:1".into(), is_container: true, ..Default::default() }, ""), "From Music Library");
     }
 }

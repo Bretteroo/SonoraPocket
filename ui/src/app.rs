@@ -7045,7 +7045,7 @@ impl App {
                 match &info.item {
                     Some(item) => self.post_said(
                         "/api/favorites/add".to_owned(),
-                        format!("{{\"zone\":{},\"uri\":{},\"metadata\":{},\"title\":{},\"art\":{},\"description\":\"\"}}", json_string(&zone), json_string(&item.uri), json_string(&item.metadata), json_string(&item.title), json_string(&item.art)),
+                        format!("{{\"zone\":{},\"uri\":{},\"metadata\":{},\"title\":{},\"art\":{},\"description\":{}}}", json_string(&zone), json_string(&item.uri), json_string(&item.metadata), json_string(&item.title), json_string(&item.art), json_string(&crate::info::describe_favorite(item, &self.service_name(info.sid)))),
                         words,
                     ),
                     None if self.is_local() => {
