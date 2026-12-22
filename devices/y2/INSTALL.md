@@ -12,7 +12,7 @@ Installing Sonora Pocket will erase your device entirely and will dedicate it to
 
 You don't need an SD card to install or use Sonora Pocket.  Sonora doesn't use external storage, so there's no benefit to having one in the device.  One less thing to buy!
 
-The Y2 only supports 2.4 GHz Wi-Fi.  Make sure the network your Sonos devices are on has a 2.4 GHz band, because the Y2 can't join one that's 5 GHz only.
+The Y2 only supports 2.4 GHz Wi-Fi, so your router needs to have its 2.4 GHz band turned on.  Your Sonos devices can be on 5 GHz or wired, as long as they're on the same home network.  The Y2 doesn't support WPA3 either, so set your Wi-Fi security to WPA2, or to the mixed WPA2/WPA3 setting if your router has one.
 
 Installation requires a Windows or Linux computer and a USB data cable.  Proceed at your own risk.
 
