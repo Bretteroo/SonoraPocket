@@ -293,6 +293,7 @@ mod fm_radio;
 mod home_ring;
 mod local_room;
 mod outputs;
+mod rest;
 pub use local_room::{LocalMemory, LocalOut, LocalRow, LOCAL_UUID};
 mod scene_edit;
 
@@ -349,6 +350,9 @@ pub struct Settings {
     /// Seconds dimmed on Now Playing before the screen sleeps; 0 to stay
     /// dimmed.
     pub now_dim_sleep: u32,
+    /// Seconds in the dark, on battery with nothing playing here, before the
+    /// player itself sleeps, off the network; 0 for never.
+    pub device_sleep: u32,
     /// Minutes east of UTC for the clock; None is the system's own zone.
     /// A zone of the speakers' table chosen by hand; with none, the
     /// player keeps the zone the speakers keep.
@@ -398,6 +402,7 @@ impl Default for Settings {
             display_sleep: 60,
             now_dim: 0,
             now_dim_sleep: 0,
+            device_sleep: 1800,
             time_zone: None,
             speaker_offset: None,
             alarm_clock_off: Vec::new(),
@@ -777,6 +782,8 @@ pub struct App {
     /// The screen is dimmed, left alone: nothing moves on it (the ring's
     /// halo, the style's picture, the playing bars) until it is lit again.
     pub(crate) dimmed: bool,
+    /// The wait before the player itself sleeps.
+    rest: rest::Rest,
     /// How far the rows have dimmed under the letters, 0 to 1.
     pub(crate) spin_dim: f32,
     /// Letter indexes asked for, by the list they are for.
@@ -1119,6 +1126,7 @@ impl App {
             flag_time: 0.0,
             looking_time: 0.0,
             dimmed: false,
+            rest: Default::default(),
             menu_idle: 0.0,
             say_on: (0, 0),
             letter_tokens: HashMap::new(),
@@ -3312,6 +3320,7 @@ impl App {
                     .value(self.on_off(self.settings.split_rings)).lit(self.settings.split_rings)
                     .say(t(if self.settings.split_rings { Key::SplitRingsOn } else { Key::SplitRingsOff })),
                 Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.locale(), self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
+                Entry::opens(t(Key::DeviceSleepWords), Kind::DeviceSleepChoices).value(off_or_label(self.locale(), self.settings.device_sleep, t(Key::Off))).say(t(Key::SayDeviceSleepWords)),
                 Entry::opens(t(Key::HapticsWords), Kind::HapticsChoices).value(self.haptics_label(&self.settings.haptics)),
                 Entry::opens(t(Key::NowDimWords), Kind::NowDimChoices).value(off_or_label(self.locale(), self.settings.now_dim, t(Key::Off))),
                 Entry::opens(t(Key::NowDimSleepWords), Kind::NowDimSleepChoices).value(off_or_label(self.locale(), self.settings.now_dim_sleep, t(Key::Off))),
@@ -3322,6 +3331,7 @@ impl App {
             .into_iter()
             // Only a house with both S1 and S2 rooms has rings to part.
             .filter(|e| e.action != Action::SplitRings || self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::HashSet<_>>().len() > 1)
+            .filter(|e| self.can_sleep() || !matches!(&e.action, Action::Open(Kind::DeviceSleepChoices, _)))
             .filter(|e| self.settings.now_dim > 0 || !matches!(&e.action, Action::Open(Kind::NowDimSleepChoices, _)))
             .collect(),
             Kind::SoundsPage => {
@@ -3350,6 +3360,7 @@ impl App {
                 .collect(),
             Kind::NowDimChoices => NOW_DIM.iter().map(|s| Entry::new(off_or_label(self.locale(), *s, t(Key::Off)), Action::NowDimSet(*s)).check(*s == self.settings.now_dim)).collect(),
             Kind::NowDimSleepChoices => NOW_DIM_SLEEP.iter().map(|s| Entry::new(off_or_label(self.locale(), *s, t(Key::Off)), Action::NowDimSleepSet(*s)).check(*s == self.settings.now_dim_sleep)).collect(),
+            Kind::DeviceSleepChoices => rest::DEVICE_SLEEP.iter().map(|s| Entry::new(off_or_label(self.locale(), *s, t(Key::Off)), Action::DeviceSleepSet(*s)).check(*s == self.settings.device_sleep)).collect(),
             Kind::DisplaySleepChoices => DISPLAY_SLEEP
                 .iter()
                 .map(|s| Entry::new(sleep_label(self.locale(), *s), Action::DisplaySleepSet(*s)).check(*s == self.settings.display_sleep))
@@ -3817,6 +3828,9 @@ impl App {
         }
         if self.alarm_saving.as_ref().is_some_and(|(t, _)| *t == token) {
             return self.alarm_saved(result, failure);
+        }
+        if self.rest_reply(token, &result) {
+            return;
         }
         if self.local_reply(token, &result) {
             return;
@@ -9193,6 +9207,11 @@ impl App {
             }
             Action::NowDimSleepSet(seconds) => {
                 self.settings.now_dim_sleep = seconds;
+                self.changed_settings();
+                self.pop();
+            }
+            Action::DeviceSleepSet(seconds) => {
+                self.settings.device_sleep = seconds;
                 self.changed_settings();
                 self.pop();
             }

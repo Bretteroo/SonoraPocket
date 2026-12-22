@@ -10,9 +10,9 @@
 //! Started with no arguments it is the player's foreground app: it starts
 //! the Sonora backend installed beside it, answers the system's sleep and
 //! health questions where it asks them, and turns the screen off when left
-//! alone. It never asks the player to sleep: sleeping takes the Wi-Fi down,
-//! and the player stays on the network, ready to control the speakers and
-//! to take updates, for as long as it is on.
+//! alone. Dark, it stays on the network, ready to control the speakers, for
+//! as long as the owner chose; then, on battery with nothing playing here,
+//! it asks the system to sleep, which takes the Wi-Fi down.
 //!
 //!   --backend URL     use this backend and start none
 //!   --port N          the port for the backend this app starts (default 50205)
@@ -355,6 +355,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         settings.style = sonora_ui::style::index_of(style).ok_or_else(|| format!("no style {style}"))?;
     }
     let mut app = App::new(settings, profile);
+    app.set_can_sleep(with_platform);
     // A scripted run or a snapshot looks at the app itself.
     if scripted || flag("--snapshot") {
         app.skip_boot();
@@ -957,6 +958,17 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         app.set_dimmed(screen.dimmed);
+
+        // Dark for long enough, the player itself sleeps. The system
+        // refuses while a cable is in, so then it is not asked.
+        if let Some(platform) = platform.as_ref().filter(|_| !scripted && seconds.is_none()) {
+            let free = !screen.lit && screen.prepared.is_none() && streaming.is_none() && !playing_here && !platform.on_cable();
+            if app.rest((now - last_tick).as_secs_f32(), free) {
+                eprintln!("asking to sleep");
+                platform.awake("requested");
+                platform.request_sleep();
+            }
+        }
 
         // Frames drawn in each second, for the Debug setting's counter.
         if now - fps_since >= Duration::from_secs(1) {

@@ -289,6 +289,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => sonora_ui::device::ALL[0],
     };
     let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None, bluetooth: None, fm_slow: flag("--fm-slow"), staged: Vec::new() };
+    host.app.set_can_sleep(true);
     if let Some(file) = value("--stage") {
         let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(file)?)?;
         // The longest start first, so the closest match answers.

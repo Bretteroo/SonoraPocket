@@ -134,6 +134,8 @@ pub enum Kind {
     HapticsChoices,
     /// How long Now Playing stays dimmed before the screen sleeps.
     NowDimSleepChoices,
+    /// How long after the screen goes dark the player itself sleeps.
+    DeviceSleepChoices,
     /// Which of the controller's sounds are made, and how loud.
     SoundsPage,
     /// What every service found for these words.
@@ -408,6 +410,7 @@ pub enum Action {
     NowDimSet(u32),
     HapticsSet(String),
     NowDimSleepSet(u32),
+    DeviceSleepSet(u32),
     /// Go back without doing anything.
     Cancel,
     /// Take control of the group this room leads.
