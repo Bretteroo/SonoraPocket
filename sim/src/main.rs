@@ -52,10 +52,13 @@
 //!                     `~zones.Study.volume=40` changes the made-up
 //!                     household (a JSON value; a list is entered by a
 //!                     number or by the `name` of one of its items)
-//!   --stage FILE      with --film: a JSON object of answers to give in place
-//!                     of the made-up household's: the start of the path
-//!                     asked for, and the answer as a string, written as
-//!                     the made-up household's own are
+//!   --stage FILE      with --film or --snapshot: a JSON object of answers to
+//!                     give in place of the made-up household's: the start of
+//!                     the path asked for, and the answer as a string, written
+//!                     as the made-up household's own are. `state` is the
+//!                     household itself, and `file:PATH` as the answer for a
+//!                     picture is that picture
+//!   --split-rings     S1 and S2 rooms on rings of their own
 
 mod cover;
 
@@ -102,6 +105,14 @@ struct Host {
 
 impl Host {
     /// Move events in and requests out. Returns true if anything arrived.
+    /// The made-up household, or the one staged in its place.
+    fn household(&self) -> Result<sonora_ui::model::State, serde_json::Error> {
+        match self.staged.iter().find(|(path, _)| path == "state") {
+            Some((_, state)) => serde_json::from_str(state),
+            None => Ok(sample::state()),
+        }
+    }
+
     fn pump(&mut self) -> bool {
         let mut any = false;
         if let Some(client) = &self.client {
@@ -126,7 +137,12 @@ impl Host {
                     any = true;
                 }
                 (None, Request::Art { id, path, size }) => {
-                    self.app.event(Event::Art { id, image: cover::picture(&path, size) });
+                    let staged = self.staged.iter().find(|(start, _)| path.starts_with(start.as_str())).and_then(|(_, body)| body.strip_prefix("file:"));
+                    let image = match staged {
+                        Some(file) => std::fs::read(file).ok().and_then(|bytes| sonora_client::decode_art(&bytes, size, false)),
+                        None => cover::picture(&path, size),
+                    };
+                    self.app.event(Event::Art { id, image });
                     any = true;
                 }
                 (None, Request::PostFor { token, path, .. } | Request::PutFor { token, path, .. }) if sample::post_reply(&path).is_some() => {
@@ -267,6 +283,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(locale) = value("--locale") {
         settings.locale = locale.clone();
     }
+    settings.split_rings |= flag("--split-rings");
     let device = match value("--device") {
         Some(id) => sonora_ui::device::by_id(id).ok_or_else(|| format!("no player {id}; known: {}", sonora_ui::device::ALL.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")))?,
         None => sonora_ui::device::ALL[0],
@@ -276,6 +293,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(file)?)?;
         // The longest start first, so the closest match answers.
         host.staged = map.into_iter().rev().collect();
+        host.household()?;
     }
     // A snapshot looks at the app itself, not at it coming on (--boot-at
     // brings that back just before the frame is taken).
@@ -344,7 +362,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None if host.wifi.is_some() => {}
             None => {
                 host.app.event(Event::Online(true));
-                host.app.event(Event::Snapshot(Box::new(cover::state(sample::state()))));
+                host.app.event(Event::Snapshot(Box::new(cover::state(host.household()?))));
             }
         }
         wait(&mut host, settle * 2.0);
@@ -412,7 +430,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None if host.wifi.is_some() => {}
         None => {
             host.app.event(Event::Online(true));
-            host.app.event(Event::Snapshot(Box::new(cover::state(sample::state()))));
+            host.app.event(Event::Snapshot(Box::new(cover::state(host.household()?))));
         }
     }
     let mut fonts = Fonts::new();
@@ -434,7 +452,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Frames of a scripted run with the made-up household, thirty a second.
 fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(folder)?;
-    let mut state: serde_json::Value = serde_json::from_str(sample::STATE)?;
+    let mut state: serde_json::Value = serde_json::from_str(host.staged.iter().find(|(path, _)| path == "state").map_or(sample::STATE, |(_, state)| state.as_str()))?;
     let send = |host: &mut Host, state: &serde_json::Value| -> Result<(), Box<dyn std::error::Error>> {
         host.app.event(Event::Snapshot(Box::new(cover::state(serde_json::from_value(state.clone())?))));
         Ok(())
