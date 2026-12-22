@@ -49,7 +49,7 @@ Sonora Pocket is not affiliated with Sonos, Inc.
 
 <br clear="right">
 
-## What is it?
+## 🎵 What is it?
 
 Sonora Pocket is a self-contained hardware port of <a href="https://sonoracontroller.com/">Sonora</a>.  It uses CR300, the virtual handheld device that ships with Sonora as a theme, adapted for the smaller screen of a non-virtual handheld device:
 
