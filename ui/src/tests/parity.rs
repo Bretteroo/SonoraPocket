@@ -18,11 +18,10 @@ fn display_sleep_offers_cr300s_thirteen_lengths_in_its_words() {
     open_controller(&mut app);
     focus(&mut app, "Power Settings");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(titles(&app), ["Display Sleep Timer", "Dim on Now Playing"]);
-    app.settings.now_dim = 60;
+    assert_eq!(titles(&app), ["Turn Screen Off", "Keep Now Playing On"]);
     app.set_can_sleep(true);
     keys(&mut app, &[Input::Back, Input::Select]);
-    assert_eq!(titles(&app), ["Display Sleep Timer", "Player Sleep", "Dim on Now Playing", "Dark After Dimming"]);
+    assert_eq!(titles(&app), ["Turn Screen Off", "Keep Now Playing On", "Player Sleep"]);
     assert_eq!(list(&app).focused().unwrap().value, "1 minute");
     keys(&mut app, &[Input::Select]);
     let rows = titles(&app);
@@ -603,13 +602,13 @@ fn the_seek_bar_reads_as_time_and_goes_on_with_the_song() {
 }
 
 #[test]
-fn the_rings_and_player_sleep_rows_fit_in_every_language() {
+fn the_rings_and_power_rows_fit_in_every_language() {
     let mut fonts = Fonts::new();
     let mut width = |text: &str, size: f32, weight: u16| fonts.width(text, crate::text::TextStyle { size, weight, color: crate::color::Color::rgb(0xffffff) });
     for locale in 0..crate::strings::LOCALES.len() {
         let t = |key| crate::strings::text(locale, key);
         let minutes = t(Key::LengthMinutes).replace("{count}", "10");
-        for (title, value) in [(Key::SplitRings, t(Key::On)), (Key::SplitRings, t(Key::Off)), (Key::DeviceSleepWords, minutes.as_str())] {
+        for (title, value) in [(Key::SplitRings, t(Key::On)), (Key::SplitRings, t(Key::Off)), (Key::DeviceSleepWords, minutes.as_str()), (Key::ScreenOffWords, minutes.as_str()), (Key::KeepNowWords, minutes.as_str())] {
             // The drum's own measures at 480 across: its width, less the
             // pads, the value, and the gap before it.
             let room = 290.0 - 17.6 - 24.0 - width(value, 12.0, 400) - 6.4;

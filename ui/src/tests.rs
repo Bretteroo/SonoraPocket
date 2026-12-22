@@ -2257,15 +2257,30 @@ fn now_playing_can_dim_and_stay_on_and_lyrics_never_sleep() {
     keys(&mut app, &[Input::Select]);
     assert!(matches!(app.top(), Screen::Now));
     assert_eq!(app.shade(31.0), Shade::Dark);
-    // Dimmed after a minute, then dark ten minutes later, or never.
-    app.settings.now_dim = 60;
-    app.settings.now_dim_sleep = 600;
-    assert_eq!(app.shade(59.0), Shade::Lit);
-    assert_eq!(app.shade(61.0), Shade::Dim);
-    assert_eq!(app.shade(659.0), Shade::Dim);
-    assert_eq!(app.shade(661.0), Shade::Dark);
-    app.settings.now_dim_sleep = 0;
+    // Kept on, it dims when it would have gone dark, then goes dark ten
+    // minutes later, or never.
+    app.settings.keep_now = 600;
+    assert_eq!(app.shade(29.0), Shade::Lit);
+    assert_eq!(app.shade(31.0), Shade::Dim);
+    assert_eq!(app.shade(629.0), Shade::Dim);
+    assert_eq!(app.shade(631.0), Shade::Dark);
+    app.settings.keep_now = u32::MAX;
     assert_eq!(app.shade(100_000.0), Shade::Dim);
+}
+
+#[test]
+fn how_now_playing_dimmed_before_becomes_how_long_it_is_kept_on() {
+    let kept = |old: &str| {
+        let settings: Settings = serde_json::from_str(old).unwrap();
+        let app = App::new(settings, crate::device::TEST);
+        assert!(!serde_json::to_string(app.settings()).unwrap().contains("now_dim"));
+        app.settings().keep_now
+    };
+    assert_eq!(kept(r#"{"now_dim":600,"now_dim_sleep":7200}"#), 7200);
+    assert_eq!(kept(r#"{"now_dim":15,"now_dim_sleep":60}"#), 300, "the shortest there is now");
+    assert_eq!(kept(r#"{"now_dim":15,"now_dim_sleep":0}"#), u32::MAX);
+    assert_eq!(kept(r#"{"now_dim":0,"now_dim_sleep":7200}"#), 0);
+    assert_eq!(kept(r#"{"keep_now":1800}"#), 1800);
 }
 
 #[test]

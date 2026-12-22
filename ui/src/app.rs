@@ -344,11 +344,15 @@ pub struct Settings {
     pub folder_sort: String,
     pub brightness: u8,
     pub display_sleep: u32,
-    /// On Now Playing, seconds alone before the screen dims (it then stays
-    /// on, dimmed); 0 for the display sleep timer as everywhere else.
+    /// Seconds Now Playing stays on, dimmed, past the time the screen would
+    /// go dark; 0 to go dark as everywhere else, `ALWAYS` to stay on.
+    pub keep_now: u32,
+    /// What earlier versions kept in its place: when Now Playing dimmed,
+    /// and how long it then stayed so (0 for always). Read once, never
+    /// written.
+    #[serde(skip_serializing)]
     pub now_dim: u32,
-    /// Seconds dimmed on Now Playing before the screen sleeps; 0 to stay
-    /// dimmed.
+    #[serde(skip_serializing)]
     pub now_dim_sleep: u32,
     /// Seconds in the dark, on battery with nothing playing here, before the
     /// player itself sleeps, off the network; 0 for never.
@@ -400,6 +404,7 @@ impl Default for Settings {
             folder_sort: "songNumber".to_owned(),
             brightness: 8,
             display_sleep: 60,
+            keep_now: 0,
             now_dim: 0,
             now_dim_sleep: 0,
             device_sleep: 1800,
@@ -1028,8 +1033,12 @@ pub fn art_path(art: &str, size: u32) -> String {
 
 impl App {
     /// The app for one player (`device::Profile`), whose screen it draws for.
-    pub fn new(settings: Settings, device: crate::device::Profile) -> App {
+    pub fn new(mut settings: Settings, device: crate::device::Profile) -> App {
         crate::device::use_profile(&device);
+        if settings.now_dim > 0 && settings.keep_now == 0 {
+            settings.keep_now = if settings.now_dim_sleep == 0 { ALWAYS } else { settings.now_dim_sleep.max(KEEP_NOW[1]) };
+        }
+        (settings.now_dim, settings.now_dim_sleep) = (0, 0);
         let speaker_offset = settings.speaker_offset;
         let mut app = App {
             device,
@@ -1290,10 +1299,9 @@ impl App {
 
     /// What the screen should be after `idle` seconds with no key pressed.
     /// Lyrics keep it lit at its brightness, and the screen that looks for
-    /// the speakers does for a while. Now Playing, if the owner has
-    /// asked, dims it and keeps it on, then lets it sleep later or never.
-    /// Anywhere else, and on Now Playing otherwise, the display sleep timer
-    /// decides.
+    /// the speakers does for a while. Anywhere else it goes dark after the
+    /// time chosen, except that Now Playing, if the owner has asked, then
+    /// dims and stays on for a time of its own.
     pub fn shade(&self, idle: f32) -> Shade {
         let timer = |seconds: u32| if seconds > 0 && idle >= seconds as f32 { Shade::Dark } else { Shade::Lit };
         // Still looking for the speakers: the screen stays on to say how
@@ -1303,19 +1311,16 @@ impl App {
         }
         match self.top() {
             Screen::List(l) if l.kind == Kind::Lyrics => Shade::Lit,
-            Screen::Now if self.settings.now_dim > 0 => {
-                let dim = self.settings.now_dim as f32;
-                let sleep = self.settings.now_dim_sleep;
-                if idle < dim {
-                    Shade::Lit
-                } else if sleep > 0 && idle >= dim + sleep as f32 {
-                    Shade::Dark
-                } else {
-                    Shade::Dim
-                }
-            }
+            Screen::Now if self.settings.keep_now > 0 => match timer(self.settings.display_sleep) {
+                Shade::Dark if self.settings.keep_now == ALWAYS || idle < self.settings.display_sleep as f32 + self.settings.keep_now as f32 => Shade::Dim,
+                shade => shade,
+            },
             _ => timer(self.settings.display_sleep),
         }
+    }
+
+    fn keep_now_label(&self, seconds: u32) -> String {
+        if seconds == ALWAYS { self.t(Key::AlwaysWords).to_owned() } else { off_or_label(self.locale(), seconds, self.t(Key::Off)) }
     }
 
     /// The host dimmed the screen, or lit it again.
@@ -3330,14 +3335,12 @@ impl App {
             .filter(|e| e.action != Action::SplitRings || self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::HashSet<_>>().len() > 1)
             .collect(),
             Kind::PowerSettings => vec![
-                Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.locale(), self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
+                Entry::opens(t(Key::ScreenOffWords), Kind::DisplaySleepChoices).value(sleep_label(self.locale(), self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
+                Entry::opens(t(Key::KeepNowWords), Kind::KeepNowChoices).value(self.keep_now_label(self.settings.keep_now)).say(t(Key::SayKeepNowWords)),
                 Entry::opens(t(Key::DeviceSleepWords), Kind::DeviceSleepChoices).value(off_or_label(self.locale(), self.settings.device_sleep, t(Key::Off))).say(t(Key::SayDeviceSleepWords)),
-                Entry::opens(t(Key::NowDimWords), Kind::NowDimChoices).value(off_or_label(self.locale(), self.settings.now_dim, t(Key::Off))).say(t(Key::SayNowDimWords)),
-                Entry::opens(t(Key::NowDimSleepWords), Kind::NowDimSleepChoices).value(off_or_label(self.locale(), self.settings.now_dim_sleep, t(Key::Off))).say(t(Key::SayNowDimSleepWords)),
             ]
             .into_iter()
             .filter(|e| self.can_sleep() || !matches!(&e.action, Action::Open(Kind::DeviceSleepChoices, _)))
-            .filter(|e| self.settings.now_dim > 0 || !matches!(&e.action, Action::Open(Kind::NowDimSleepChoices, _)))
             .collect(),
             Kind::SoundsPage => {
                 let now = Wanted::from_setting(&self.settings.sounds);
@@ -3363,8 +3366,7 @@ impl App {
                 .into_iter()
                 .map(|h| Entry::new(self.haptics_label(h), Action::HapticsSet(h.to_owned())).check(h == self.settings.haptics))
                 .collect(),
-            Kind::NowDimChoices => NOW_DIM.iter().map(|s| Entry::new(off_or_label(self.locale(), *s, t(Key::Off)), Action::NowDimSet(*s)).check(*s == self.settings.now_dim)).collect(),
-            Kind::NowDimSleepChoices => NOW_DIM_SLEEP.iter().map(|s| Entry::new(off_or_label(self.locale(), *s, t(Key::Off)), Action::NowDimSleepSet(*s)).check(*s == self.settings.now_dim_sleep)).collect(),
+            Kind::KeepNowChoices => KEEP_NOW.iter().map(|s| Entry::new(self.keep_now_label(*s), Action::KeepNowSet(*s)).check(*s == self.settings.keep_now)).collect(),
             Kind::DeviceSleepChoices => rest::DEVICE_SLEEP.iter().map(|s| Entry::new(off_or_label(self.locale(), *s, t(Key::Off)), Action::DeviceSleepSet(*s)).check(*s == self.settings.device_sleep)).collect(),
             Kind::DisplaySleepChoices => DISPLAY_SLEEP
                 .iter()
@@ -9205,13 +9207,8 @@ impl App {
                 self.tick_motor();
                 self.pop();
             }
-            Action::NowDimSet(seconds) => {
-                self.settings.now_dim = seconds;
-                self.changed_settings();
-                self.pop();
-            }
-            Action::NowDimSleepSet(seconds) => {
-                self.settings.now_dim_sleep = seconds;
+            Action::KeepNowSet(seconds) => {
+                self.settings.keep_now = seconds;
                 self.changed_settings();
                 self.pop();
             }
@@ -10054,10 +10051,10 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 const DISPLAY_SLEEP: [u32; 13] = [10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 18000, 28800, 43200];
 /// How long it stays lit looking for the speakers, in seconds.
 const SEARCH_LIT: u32 = 300;
-/// Now Playing's dimming: after how long, or not at all (0); and how long
-/// dimmed before it sleeps, or never (0).
-const NOW_DIM: [u32; 7] = [0, 15, 30, 60, 120, 300, 600];
-const NOW_DIM_SLEEP: [u32; 7] = [0, 60, 300, 600, 1800, 3600, 7200];
+/// How long Now Playing may stay on, dimmed, once the screen would go
+/// dark: not at all (0), for a time, or always.
+const KEEP_NOW: [u32; 8] = [0, 300, 600, 1800, 3600, 7200, 14400, ALWAYS];
+const ALWAYS: u32 = u32::MAX;
 /// One tick of the motor: the length of the stock firmware's key press.
 const TICK_MS: u16 = 60;
 /// The buzz that says a charger is plugged in.

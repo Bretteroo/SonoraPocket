@@ -126,16 +126,15 @@ pub enum Kind {
     /// The whole FM band, a row to each step of it: the tuner follows
     /// the wheel.
     FmTune,
-    /// When the screen dims and goes dark, and when the player sleeps.
+    /// When the screen goes dark, and when the player sleeps.
     PowerSettings,
     /// How long the screen stays lit, a choice.
     DisplaySleepChoices,
-    /// How long Now Playing waits before it dims.
-    NowDimChoices,
     /// Off, Light or Strong for the tick on each button press.
     HapticsChoices,
-    /// How long Now Playing stays dimmed before the screen sleeps.
-    NowDimSleepChoices,
+    /// How long Now Playing stays on, dimmed, past the time the screen
+    /// would go dark.
+    KeepNowChoices,
     /// How long after the screen goes dark the player itself sleeps.
     DeviceSleepChoices,
     /// Which of the controller's sounds are made, and how loud.
@@ -409,9 +408,8 @@ pub enum Action {
     Slide(Slide),
     /// Put the screen to sleep after this many seconds.
     DisplaySleepSet(u32),
-    NowDimSet(u32),
     HapticsSet(String),
-    NowDimSleepSet(u32),
+    KeepNowSet(u32),
     DeviceSleepSet(u32),
     /// Go back without doing anything.
     Cancel,
