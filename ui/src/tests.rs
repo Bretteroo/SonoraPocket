@@ -3484,3 +3484,23 @@ fn a_turning_page_leaves_the_ground_alone() {
     }
     assert!(app.ghost.borrow().is_some() && frame.cmds.len() > still, "both pages are there");
 }
+
+#[test]
+fn the_arc_the_light_goes_along_is_the_one_drawn() {
+    let mut app = app();
+    app.settings.style = crate::style::index_of("shoreline").unwrap();
+    let mut fonts = Fonts::new();
+    let mut frame = DrawList::default();
+    let mut place = |app: &mut App| {
+        app.tick(1.0);
+        app.draw(&mut frame, &mut fonts);
+        app.tick(0.1);
+        app.motion_lens().unwrap()
+    };
+    let home = place(&mut app);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    let menu = place(&mut app);
+    // Home's list starts 60 pixels further right than a menu's.
+    assert!((home.0 - menu.0 - 60.0).abs() < 0.5, "{home:?} {menu:?}");
+}

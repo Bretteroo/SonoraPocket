@@ -1440,7 +1440,12 @@ impl App {
         // While a record is in its sleeve for the move, its cover is
         // already where it is going; it comes out once the cover is there.
         let art = if self.veil_until.is_some() && self.motion.as_ref().is_some_and(|e| e.sleeves()) { self.now_cover_goal() } else { self.now_cover_place() };
-        let want = motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song };
+        // The arc as the last frame had it.
+        let arc = self.last_frame.borrow().cmds.iter().find_map(|c| match c {
+            crate::draw::Cmd::Stroke { rect, radius, .. } if *radius == crate::drum::RAIL_R => Some((rect.x, rect.y + crate::drum::RAIL_R)),
+            _ => None,
+        });
+        let want = motion::Want { lens, arc, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song };
         // Less time for the picture while the list glides, so its frames come on time.
         let budget = if self.gliding() { MOTION_BUDGET_GLIDING_MS } else { MOTION_BUDGET_MS };
         let images = &self.images;
@@ -1491,6 +1496,13 @@ impl App {
         self.motion_frame += 1;
         self.images.insert(motion::FRAME_ID + self.motion_frame % 3, frame);
         self.images.remove(motion::FRAME_ID + (self.motion_frame + 1) % 3);
+    }
+
+    /// Where the picture in motion has the middle of the lens, in pixels
+    /// across and down from the screen's own.
+    #[cfg(test)]
+    pub(crate) fn motion_lens(&self) -> Option<(f32, f32)> {
+        self.motion.as_ref().map(|m| m.lens_middle())
     }
 
     /// Draw the frames of a style in motion on a thread of their own,

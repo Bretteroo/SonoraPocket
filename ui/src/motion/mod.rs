@@ -62,9 +62,7 @@ pub struct CoverUse {
 /// Sonora's screen, the space every picture is worked out in.
 pub const W: f32 = 800.0;
 pub const H: f32 = 450.0;
-pub const WX: f32 = 677.5;
 pub const WY: f32 = 242.5;
-pub const ARC: f32 = 562.5;
 pub const LX: f32 = 475.0;
 
 /// How large a point of Sonora's screen is on the player's.
@@ -151,6 +149,8 @@ pub struct Stage<'a> {
     /// The bound, the rings' strength, how far a record is out of its sleeve, light (1) or dark (0).
     pub look: [f32; 4],
     pub rim: [f32; 4],
+    /// The middle of the lens, in Sonora's points.
+    pub lens_at: V2,
     pub ground: V3,
     pub c: [V3; 6],
     /// The cover as a soft field of color, 32 points a side.
@@ -241,9 +241,10 @@ impl Stage<'_> {
         let lens = self.rim[3] * self.page[0];
         if lens > 1e-4 {
             let soft = (spacing / 2.0).max(1.0);
-            let d = (p.distance(v2(WX, WY)) - ARC) / soft;
+            let (mid, arc) = (self.lens_at, crate::drum::RAIL_R / scale());
+            let d = (p.distance(mid) - arc) / soft;
             if d < 7.0 && d > -90.0 {
-                let up = atan2(p.y - WY, WX - p.x);
+                let up = atan2(p.y - mid.y, mid.x - p.x);
                 let at = 0.3 * (self.time * 0.043).fsin() + 0.06 * (self.time * 0.117).fsin();
                 let along = (up - at) / 0.085;
                 if along.abs() < 3.5 {
@@ -320,6 +321,9 @@ fn shown(v: f32) -> u8 {
 pub struct Want {
     /// A list on the lens.
     pub lens: bool,
+    /// Where the lens's arc is, in the player's own pixels: its leftmost
+    /// point. The light on its rim goes along it.
+    pub arc: Option<(f32, f32)>,
     /// A page of words (typing).
     pub quiet: bool,
     pub depth: f32,
@@ -510,6 +514,7 @@ pub struct Engine {
     light: bool,
     ground: V3,
     rim: [f32; 4],
+    lens_at: V2,
     clock: f32,
     spin: f32,
     seed: f32,
@@ -565,6 +570,11 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn lens_middle(&self) -> (f32, f32) {
+        (self.lens_at.x * scale(), self.lens_at.y * scale())
+    }
+
     /// The style's picture, if this build has it. `day` names the day.
     pub fn new(motion: &'static Motion, light: bool, ground: u32, day: &str) -> Option<Engine> {
         let (picture, fine, prepare) = pictures::get(motion.picture)?;
@@ -581,6 +591,7 @@ impl Engine {
             light,
             ground: light_of(ground),
             rim: [rim.x, rim.y, rim.z, motion.rim.1],
+            lens_at: v2(W / 2.0, WY),
             clock: 60.0,
             spin: 0.0,
             seed,
@@ -687,7 +698,10 @@ impl Engine {
 
     /// Go on by `dt` seconds toward what is wanted.
     pub fn step(&mut self, dt: f32, want: &Want) {
-        self.lens = ease(self.lens, want.lens as u8 as f32, dt, 0.09);
+        if let Some((x, y)) = want.arc {
+            self.lens_at = to_sonora(x + crate::drum::RAIL_R, y);
+        }
+        self.lens = ease(self.lens, (want.lens && want.arc.is_some()) as u8 as f32, dt, 0.09);
         self.playing = ease(self.playing, want.playing as u8 as f32, dt, 0.7);
         let art = want.art.map(|(x, y, r)| {
             let at = to_sonora(x, y);
@@ -748,6 +762,7 @@ impl Engine {
             tune: [self.tune.0 as f32, self.tune.1 as f32, self.tune.2, 0.0],
             look: [self.motion.peak, self.motion.rings, self.out, self.light as u8 as f32],
             rim: self.rim,
+            lens_at: self.lens_at,
             ground: self.ground,
             c: self.shown_colors,
             cover: &self.cover,
@@ -911,7 +926,7 @@ mod tests {
         for style in crate::style::ALL.iter() {
             let Some(motion) = style.motion else { continue };
             let Some(mut engine) = Engine::new(motion, style.light, 0x000000, "2026-12-13") else { continue };
-            let want = Want { lens: true, depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
+            let want = Want { lens: true, arc: Some((190.0, 210.0)), depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
             engine.step(0.1, &want);
             let (w, h) = engine.size(480, 360);
             let mut stage = engine.stage(false);
@@ -947,7 +962,7 @@ mod tests {
             let Some(motion) = style.motion else { continue };
             let Some(mut engine) = Engine::new(motion, style.light, 0x000000, "2026-12-13") else { continue };
             for (n, (lens, art)) in [(true, None), (false, Some((120.0, 150.0, 90.0))), (true, None)].into_iter().enumerate() {
-                let want = Want { lens, depth: 1.0, place: 0.3, playing: true, art, song: Some((0.4, 0.004)), ..Want::default() };
+                let want = Want { lens, arc: Some((190.0, 210.0)), depth: 1.0, place: 0.3, playing: true, art, song: Some((0.4, 0.004)), ..Want::default() };
                 for _ in 0..(1 + n * 37) {
                     engine.step(0.1 + n as f32 * 0.9, &want);
                 }
@@ -992,7 +1007,7 @@ mod tests {
         for style in crate::style::ALL.iter() {
             let Some(motion) = style.motion else { continue };
             let Some(mut engine) = Engine::new(motion, style.light, 0x000000, "2026-12-13") else { continue };
-            let want = Want { lens: true, depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
+            let want = Want { lens: true, arc: Some((190.0, 210.0)), depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
             engine.step(0.1, &want);
             let a = engine.render(48, 36, 480.0, 360.0, false);
             for _ in 0..20 {
