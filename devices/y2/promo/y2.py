@@ -11,7 +11,8 @@ bottom edge is a guess.
     blender -b -P y2.py -- --shot trio --screens a.png,b.png,c.png --colors black,silver,teal --out trio.png
     blender -b -P y2.py -- --save y2.blend --screen home.png
 
-  --shot NAME      hero (three-quarter view), front (straight on), trio
+  --shot NAME      hero (three-quarter view), mark (the same from the other
+                   side, facing right), front (straight on), trio
                    (three players fanned), pair (two, one behind the other),
                    edge (lying back, seen from below its bottom edge),
                    lineage (two older controllers and the Y2 walking in a
@@ -686,6 +687,14 @@ def shot_hero(a):
     camera((0.0, -0.62, 0.035), (0.0, 0, -0.001), lens=172)
 
 
+def shot_mark(a):
+    """The hero's view from the other side, turned a little further: for a
+    small mark with words at its right, which it faces."""
+    p = player(a.get('color', 'black'), load_screen(a['screen']))
+    p.rotation_euler = (math.radians(-7), math.radians(4), math.radians(33))
+    camera((0.0, -0.62, 0.035), (0.0, 0, -0.001), lens=172)
+
+
 def shot_front(a):
     player(a.get('color', 'black'), load_screen(a['screen']))
     camera((0.0, -0.9, 0.0), (0, 0, 0), lens=float(a.get('lens', 150)))
@@ -792,7 +801,7 @@ def shot_lineage(a):
     area('Fill far', (0.5, 0.0, 0.1), (-0.3, 1.0, -0.02), 1.0, 2.5, color=(0.92, 0.95, 1.0))
 
 
-SHOTS = {'hero': shot_hero, 'front': shot_front, 'trio': shot_trio, 'pair': shot_pair, 'edge': shot_edge, 'lineage': shot_lineage}
+SHOTS = {'hero': shot_hero, 'mark': shot_mark, 'front': shot_front, 'trio': shot_trio, 'pair': shot_pair, 'edge': shot_edge, 'lineage': shot_lineage}
 SIZES = {'hero': (1500, 1800), 'front': (1200, 1800), 'trio': (2400, 1500), 'pair': (2000, 1700), 'edge': (1800, 1300), 'lineage': (2400, 1200)}
 
 
