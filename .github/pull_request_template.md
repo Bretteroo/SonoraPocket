@@ -3,10 +3,13 @@ Thanks for wanting to help with Sonora Pocket.
 
 Pull requests are only for adding support for a new device, unless you've been asked to open one.
 
-Found a bug? An issue report is preferred over a pull request, even if you know the fix. The same goes for changes to how Sonora Pocket works:
+Found a bug? An issue report is preferred over a pull request, even if you know the fix:
 https://github.com/Bretteroo/SonoraPocket/issues/new/choose
 
-A pull request for anything else will be closed with a pointer to the issues. CONTRIBUTING.md says more.
+An idea for how Sonora Pocket works? Bring it up in Discussions:
+https://github.com/Bretteroo/SonoraPocket/discussions
+
+A pull request for anything else will be closed with a pointer to the issues or Discussions. CONTRIBUTING.md says more.
 -->
 
 ## The new device

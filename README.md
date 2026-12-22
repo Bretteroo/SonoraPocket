@@ -82,7 +82,7 @@ Once installed, Sonora Pocket can either update itself over Wi-Fi, or via a PC w
 
 Pull requests that add support for additional hardware devices are welcome. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains how you or your robot can build that support.
 
-Pull requests are only for adding a new device. If you've found a bug, an [issue report](https://github.com/Bretteroo/SonoraPocket/issues/new/choose) is preferred, and changes to how Sonora Pocket works go there too; [CONTRIBUTING.md](CONTRIBUTING.md) says more.
+Pull requests are only for adding a new device. If you've found a bug, an [issue report](https://github.com/Bretteroo/SonoraPocket/issues/new/choose) is preferred. Ideas for how Sonora Pocket works go in [Discussions](https://github.com/Bretteroo/SonoraPocket/discussions); [CONTRIBUTING.md](CONTRIBUTING.md) says more.
 
 For a new device to be accepted into the project, it must:
 - **Contain Wi-Fi hardware**.
