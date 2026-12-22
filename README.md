@@ -109,7 +109,7 @@ Issue reports are welcome!  Please only submit Pull Requests if you're submittin
 
 ## 🔒 License
 
-<img src="docs/images/pocket-icon.webp" alt="" align="left"> This project is licensed under AGPL-3.0-only: the GNU Affero General Public License, version 3, and no later version. The full text is in [LICENSE](LICENSE).
+<img src="docs/images/pocket-icon.webp" alt="" align="left" width="128"> This project is licensed under AGPL-3.0-only: the GNU Affero General Public License, version 3, and no later version. The full text is in [LICENSE](LICENSE).
 
 Sonora Pocket is not affiliated with, endorsed by, or supported by Sonos Inc., Innioasis, or the Y2Linux project.  "Sonos" is a trademark of Sonos, Inc.
 
