@@ -29,6 +29,8 @@ body:
       label: System version
       description: The system under Sonora Pocket, shown in Settings, About Sonora Pocket (for a Y2, the Y2Linux release).
       placeholder: e.g. Y2Linux 1.0.0 Beta 9.3.71
+    validations:
+      required: true
   - type: dropdown
     id: system
     attributes:
