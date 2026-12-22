@@ -36,6 +36,15 @@ const SCAN_EVERY: Duration = Duration::from_secs(10);
 /// Without a connection for this long, the owner is shown the networks.
 /// A wake from sleep needs a few seconds to rejoin.
 const NEEDED_AFTER: Duration = Duration::from_secs(20);
+/// Dark, Wi-Fi is looked at only to see that the player is still on it.
+const LOOK_RESTING: Duration = Duration::from_secs(60);
+/// wpa_supplicant can give up on a network after one failed attempt (an
+/// access point restarting, say) and then waits to be told. A player's
+/// system may see to that itself, but one that takes the failure for a
+/// wrong password does not. It is told after this long, and each time
+/// after that it is given twice as long.
+const RETRY_FIRST: Duration = Duration::from_secs(60);
+const RETRY_MOST: Duration = Duration::from_secs(600);
 const JOIN_LIMIT: Duration = Duration::from_secs(30);
 /// How long a page just opened waits for a first network to be heard.
 const FIRST_LOOK: Duration = Duration::from_secs(12);
@@ -131,6 +140,16 @@ struct Worker {
     asked: Option<Instant>,
     /// When their page was last opened.
     opened: Option<Instant>,
+    /// When a network given up on was last tried again, and how long to
+    /// leave it before the next try.
+    retried: Option<Instant>,
+    retry_after: Duration,
+}
+
+/// Whether wpa_supplicant has stopped trying (`STATUS`): on no network and
+/// not looking for one.
+fn given_up(status: &str) -> bool {
+    status.lines().any(|l| matches!(l.trim(), "wpa_state=DISCONNECTED" | "wpa_state=INACTIVE"))
 }
 
 impl Worker {
@@ -153,10 +172,21 @@ impl Worker {
         state.link = None;
         if state.connected.is_some() {
             self.offline_since = Instant::now();
+            self.retried = None;
+            self.retry_after = RETRY_FIRST;
             state.failed = None;
             let signal = ask("SIGNAL_POLL").unwrap_or_default();
             state.signal = parse_signal(&signal).unwrap_or(0);
             state.link = Some(parse_link(&status, &signal));
+        }
+        if !saved.is_empty() && given_up(&status) && switched_on() {
+            let since = self.retried.unwrap_or(self.offline_since);
+            if since.elapsed() >= self.retry_after {
+                eprintln!("wifi: given up on; trying again");
+                let _ = ask("REASSOCIATE");
+                self.retried = Some(Instant::now());
+                self.retry_after = (self.retry_after * 2).min(RETRY_MOST);
+            }
         }
         // With nothing saved there is nothing to wait for.
         let nothing_saved = control.is_some() && saved.is_empty();
@@ -313,11 +343,11 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
     let (commands, inbox) = channel();
     let (out, states) = channel();
     thread::spawn(move || {
-        let mut worker = Worker { state: Wifi::default(), out, wake: Box::new(wake), watching: false, resting: false, offline_since: Instant::now(), last_scan: None, asked: None, opened: None };
+        let mut worker = Worker { state: Wifi::default(), out, wake: Box::new(wake), watching: false, resting: false, offline_since: Instant::now(), last_scan: None, asked: None, opened: None, retried: None, retry_after: RETRY_FIRST };
         loop {
             worker.look();
             let command = if worker.resting {
-                inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                inbox.recv_timeout(LOOK_RESTING)
             } else {
                 // Every second while the page is open, or while the player
                 // is coming onto a network after starting or waking, when
@@ -339,7 +369,11 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
                 Ok(Command::Join { name, password, hidden }) => worker.join(name, password, hidden),
                 Ok(Command::Forget(name)) => worker.forget(&name),
                 Ok(Command::Rest(rest)) => worker.resting = rest,
-                Ok(Command::Woke) => worker.offline_since = Instant::now(),
+                Ok(Command::Woke) => {
+                    worker.offline_since = Instant::now();
+                    worker.retried = None;
+                    worker.retry_after = RETRY_FIRST;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
