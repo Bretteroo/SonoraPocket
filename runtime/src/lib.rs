@@ -438,24 +438,22 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let updater = update::Updater::new(&root, profile.id, system.clone(), news_in, wake);
     let mut installed = false;
     let update_now = flag("--update-now");
-    // Look for an update once a week, as Sonora does, the first look 90
-    // seconds after starting if a week has passed since the last. The week
-    // is counted on the wall clock and kept in a file, since the steady
-    // clock stops while the player sleeps. What is found is offered to the
-    // owner, who chooses whether to install it. A player being worked on can be told to follow a computer on its
-    // network: `update-every` beside `update-url` names how many seconds
-    // apart to look, and what it finds is installed without asking (it is
+    // Look among the releases once a week, as Sonora does, the first look
+    // 90 seconds after starting if a week has passed since the last. The
+    // week is counted on the wall clock and kept in a file, since the
+    // steady clock stops while the player sleeps. What is found is offered
+    // to the owner, who chooses whether to install it. A player being
+    // worked on can besides be told to follow a computer on its network:
+    // `update-every` beside `update-url` names how many seconds apart to
+    // look there, and what is there is installed without asking (it is
     // still checked against the release key).
     let follow = std::fs::read_to_string(root.join("update-every")).ok().and_then(|s| s.trim().parse::<u64>().ok()).map(|s| Duration::from_secs(s.max(15)));
-    let update_every = follow.unwrap_or(UPDATE_EVERY);
     let checked_file = root.join(UPDATE_CHECKED);
     // A player that follows a computer also listens for that computer's
     // nudge (scripts/push-wifi.sh), so a new build arrives at once. The
     // nudge only says "look now": where to look stays what update-url
     // says, and what is found is still checked against the release key.
     let nudged = std::sync::Arc::new(AtomicBool::new(false));
-    // It installs what it finds at once, so nothing is offered on the screen.
-    app.set_installs_itself(follow.is_some());
     if follow.is_some() {
         match std::net::UdpSocket::bind(("0.0.0.0", NUDGE_PORT)) {
             Ok(socket) => {
@@ -473,15 +471,14 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             Err(err) => eprintln!("update: cannot listen for nudges: {err}"),
         }
     }
-    let mut update_look = match follow {
-        Some(every) => SystemTime::now() + every,
-        None => {
-            let last = std::fs::read_to_string(&checked_file).ok().and_then(|s| s.trim().parse::<u64>().ok()).map(|s| UNIX_EPOCH + Duration::from_secs(s));
-            let soonest = SystemTime::now() + UPDATE_FIRST;
-            last.map_or(soonest, |last| (last + UPDATE_EVERY).max(soonest))
-        }
+    let mut follow_look = follow.map(|every| Instant::now() + every);
+    let mut update_look = {
+        let last = std::fs::read_to_string(&checked_file).ok().and_then(|s| s.trim().parse::<u64>().ok()).map(|s| UNIX_EPOCH + Duration::from_secs(s));
+        let soonest = SystemTime::now() + UPDATE_FIRST;
+        last.map_or(soonest, |last| (last + UPDATE_EVERY).max(soonest))
     };
     if update_now {
+        updater.follow();
         updater.check();
     }
     let card = device.sound();
@@ -714,27 +711,27 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // The updater.
         if nudged.swap(false, Ordering::SeqCst) {
             eprintln!("update: nudged");
-            update_look = SystemTime::now();
+            updater.follow();
+        }
+        if let (Some(at), Some(every)) = (follow_look, follow) {
+            if with_platform && screen.prepared.is_none() && Instant::now() >= at {
+                follow_look = Some(Instant::now() + every);
+                updater.follow();
+            }
         }
         if with_platform && screen.prepared.is_none() && SystemTime::now() >= update_look {
-            update_look = SystemTime::now() + update_every;
+            update_look = SystemTime::now() + UPDATE_EVERY;
             updater.check();
         }
         for item in news.try_iter() {
             match item {
                 update::News::State(state) => {
                     // An answer, by hand or on schedule: the week starts again.
-                    if matches!(state, sonora_ui::app::Update::UpToDate | sonora_ui::app::Update::Available(_)) && follow.is_none() {
+                    if matches!(state, sonora_ui::app::Update::UpToDate | sonora_ui::app::Update::Available(_)) {
                         if let Ok(since) = SystemTime::now().duration_since(UNIX_EPOCH) {
                             let _ = std::fs::write(&checked_file, since.as_secs().to_string());
                         }
-                        update_look = SystemTime::now() + update_every;
-                    }
-                    if follow.is_some() && !update_now {
-                        if let sonora_ui::app::Update::Available(version) = &state {
-                            eprintln!("update: following, installing {version}");
-                            updater.install();
-                        }
+                        update_look = SystemTime::now() + UPDATE_EVERY;
                     }
                     if update_now {
                         eprintln!("update: {state:?}");
@@ -745,6 +742,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     app.set_update(state)
+                }
+                update::News::Followed(manifest) => {
+                    eprintln!("update: following, installing");
+                    updater.install_it(manifest);
                 }
                 update::News::Installed => installed = true,
             }

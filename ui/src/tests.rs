@@ -2665,14 +2665,11 @@ fn the_player_buzzes_as_the_screen_comes_on_with_its_chime() {
 }
 
 #[test]
-fn a_player_that_installs_by_itself_is_offered_nothing_and_an_offer_follows_the_install() {
-    // Following a computer: what it finds it installs, unasked and unshown.
+fn a_followed_version_installs_unshown_and_an_offer_follows_the_install() {
+    // From a computer this player follows: it only ever says it is working.
     let mut app = app();
-    app.set_installs_itself(true);
-    app.set_update(Update::Available("9.9.9".into()));
-    app.tick(0.0);
-    assert_eq!(list(&app).kind, Kind::Rooms);
     app.set_update(Update::Working(40));
+    app.tick(0.0);
     assert_eq!(list(&app).kind, Kind::Rooms);
 
     // An owner's offer, left open while the update starts: it says how far
@@ -3465,4 +3462,25 @@ fn library_and_speaker_update_pushes_read_again_what_has_been_read() {
     app.event(Event::Notice { kind: "softwareUpdate".into(), zone: String::new() });
     let paths = gets(&mut app);
     assert!(!paths.is_empty() && paths.iter().all(|p| p.ends_with("/software-update")), "{paths:?}");
+}
+
+#[test]
+fn a_turning_page_leaves_the_ground_alone() {
+    let mut app = app();
+    let mut fonts = Fonts::new();
+    let mut frame = DrawList::default();
+    // The ground is the one gradient over the whole screen. A second, from
+    // the page fading out, would wash out the style's picture: a flash.
+    let grounds = |list: &DrawList| list.cmds.iter().filter(|c| matches!(c, crate::draw::Cmd::Gradient { rect, .. } if rect.w >= 480.0 && rect.h >= 360.0)).count();
+    app.draw(&mut frame, &mut fonts);
+    assert_eq!(grounds(&frame), 1);
+    let still = frame.cmds.len();
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    for _ in 0..4 {
+        app.draw(&mut frame, &mut fonts);
+        assert_eq!(grounds(&frame), 1);
+        app.tick(1.0 / 60.0);
+    }
+    assert!(app.ghost.borrow().is_some() && frame.cmds.len() > still, "both pages are there");
 }

@@ -35,14 +35,16 @@ use ring::signature::{UnparsedPublicKey, ED25519};
 use serde_json::Value;
 use sonora_ui::app::Update;
 
-/// Where releases are published, unless `<root>/update-url` names
-/// another place. A release carries two files for each player, under a tag
+/// Where releases are published, and the only place the owner's look and
+/// the weekly one ask. A release carries two files for each player, under a tag
 /// `v<VERSION>`: the package its owners install from, and its update
 /// (`sonora-pocket-<player>-update-<VERSION>.zip`); `latest` there leads to
 /// the newest one's tag. The update is read out of its package: the
 /// manifest, and the parts the manifest names, each fetched by itself, so a
-/// player downloads only what it will install. A place named in
-/// `update-url` may be a package (it ends in `.zip`) or a manifest lying
+/// player downloads only what it will install.
+///
+/// A player being worked on also follows a place of its own, named in
+/// `<root>/update-url`: a package (it ends in `.zip`) or a manifest lying
 /// beside its files.
 const RELEASES: &str = match option_env!("SONORA_POCKET_RELEASES") {
     Some(url) => url,
@@ -75,6 +77,8 @@ impl System {
 
 pub enum News {
     State(Update),
+    /// The place this player follows has a newer version, for `install_it`.
+    Followed(Manifest),
     /// The new version is in place; restart to run it.
     Installed,
 }
@@ -90,7 +94,7 @@ struct Part {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Manifest {
+pub struct Manifest {
     /// The player it is for.
     device: String,
     version: String,
@@ -107,6 +111,9 @@ pub struct Updater {
     wake: Arc<dyn Fn() + Send + Sync>,
     found: Arc<Mutex<Option<Manifest>>>,
     busy: Arc<AtomicBool>,
+    /// A look is under way: at the releases, and at the place followed.
+    looking: Arc<AtomicBool>,
+    following: Arc<AtomicBool>,
     /// The player this is (`y2`).
     device: String,
     /// The system this player runs, where it says.
@@ -334,10 +341,7 @@ fn agent() -> ureq::Agent {
 fn short(error: ureq::Error) -> String {
     match error {
         ureq::Error::Status(code, _) => format!("HTTP {code}"),
-        ureq::Error::Transport(transport) => {
-            eprintln!("update: {transport}");
-            sonora_ui::app::UNREACHED.to_owned()
-        }
+        ureq::Error::Transport(_) => sonora_ui::app::UNREACHED.to_owned(),
     }
 }
 
@@ -510,7 +514,7 @@ fn prune(root: &Path) {
 impl Updater {
     /// The updater for player `device`, on `system` where it says.
     pub fn new(root: &Path, device: &str, system: Option<System>, news: Sender<News>, wake: impl Fn() + Send + Sync + 'static) -> Updater {
-        Updater { root: root.to_owned(), news, wake: Arc::new(wake), found: Arc::default(), busy: Arc::default(), device: device.to_owned(), system }
+        Updater { root: root.to_owned(), news, wake: Arc::new(wake), found: Arc::default(), busy: Arc::default(), looking: Arc::default(), following: Arc::default(), device: device.to_owned(), system }
     }
 
     /// The place this player was told to look, if it was told.
@@ -518,16 +522,17 @@ impl Updater {
         fs::read_to_string(self.root.join("update-url")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
     }
 
-    /// Look for a newer version. The answer comes as news.
+    /// Look for a newer version among the releases. The answer comes as
+    /// news.
     pub fn check(&self) {
-        if self.busy.swap(true, Ordering::SeqCst) {
+        if self.looking.swap(true, Ordering::SeqCst) {
             return;
         }
-        let (url, news, wake, found, busy) = (self.url(), self.news.clone(), self.wake.clone(), self.found.clone(), self.busy.clone());
+        let (news, wake, found, looking) = (self.news.clone(), self.wake.clone(), self.found.clone(), self.looking.clone());
         let (system, device) = (self.system.clone(), self.device.clone());
         let refused = fs::read_to_string(self.root.join("state/refused")).ok().map(|s| s.trim().to_owned());
         thread::spawn(move || {
-            let result = url.map_or_else(|| latest_package(RELEASES, &device), Ok).and_then(|url| fetch_manifest(&url, &device, RELEASE_KEY));
+            let result = latest_package(RELEASES, &device).and_then(|url| fetch_manifest(&url, &device, RELEASE_KEY));
             let state = match result {
                 // A version that was installed and failed is not offered again.
                 Ok(manifest) if refused.as_deref() == Some(manifest.version.as_str()) => {
@@ -550,15 +555,45 @@ impl Updater {
                 Ok(_) => Update::UpToDate,
                 Err(why) => Update::Failed(why),
             };
-            busy.store(false, Ordering::SeqCst);
+            looking.store(false, Ordering::SeqCst);
             let _ = news.send(News::State(state));
             wake();
         });
     }
 
+    /// Look at the place this player follows, if it follows one. Only a
+    /// version to install is news: that place is a computer someone works
+    /// at, and is mostly not there.
+    pub fn follow(&self) {
+        let Some(url) = self.url() else { return };
+        if self.following.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (news, wake, following) = (self.news.clone(), self.wake.clone(), self.following.clone());
+        let (system, device) = (self.system.clone(), self.device.clone());
+        let refused = fs::read_to_string(self.root.join("state/refused")).ok().map(|s| s.trim().to_owned());
+        thread::spawn(move || {
+            let found = fetch_manifest(&url, &device, RELEASE_KEY)
+                .ok()
+                .filter(|m| m.device == device && refused.as_deref() != Some(m.version.as_str()) && offered_here(m, system.as_ref()) && version_key(&m.version) > version_key(VERSION));
+            following.store(false, Ordering::SeqCst);
+            if let Some(manifest) = found {
+                let _ = news.send(News::Followed(manifest));
+                wake();
+            }
+        });
+    }
+
     /// Download and install the version the last check found.
     pub fn install(&self) {
-        let Some(manifest) = self.found.lock().unwrap().clone() else { return };
+        let found = self.found.lock().unwrap().clone();
+        if let Some(manifest) = found {
+            self.install_it(manifest);
+        }
+    }
+
+    /// Download and install this version.
+    pub fn install_it(&self, manifest: Manifest) {
         if self.busy.swap(true, Ordering::SeqCst) {
             return;
         }

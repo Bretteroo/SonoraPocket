@@ -72,6 +72,9 @@ impl App {
             }
         }
 
+        // What lies behind every page alike ends here.
+        let ground = (list.cmds.len(), self.motion_frame().is_none().then(|| backdrop(index)).filter(|id| self.images.contains(*id)));
+
         match self.top() {
             _ if self.connecting_shown() => self.draw_connecting(list, fonts, style),
             Screen::Now => self.draw_now_page(list, fonts, style),
@@ -175,7 +178,7 @@ impl App {
                 }
             }
         }
-        self.turn_page(list);
+        self.turn_page(list, ground);
         self.draw_status(list, fonts, style);
 
         if !self.connecting_shown() {
@@ -463,11 +466,17 @@ impl App {
         }
     }
 
-    /// When the page has turned since the last frame, the last frame's
-    /// page is laid over the new one and fades from it (CR300's copy of
-    /// the screen): over 140 ms going in, 80 ms coming back.
-    fn turn_page(&self, list: &mut DrawList) {
-        let old_cover = self.last_cover.replace(self.cover_cmds.take());
+    /// When the page has turned since the last frame, what the last frame's
+    /// page had on it fades out as what the new one has fades in (CR300's
+    /// copy of the screen): over 140 ms going in, 80 ms coming back. The
+    /// ground and the style's picture are the same behind both and take no
+    /// part: a copy of the ground fading over a picture washes it out,
+    /// which is a flash in a light style. `ground` is where they end in the
+    /// list, and the still backdrop among them, if there is one.
+    fn turn_page(&self, list: &mut DrawList, ground: (usize, Option<u64>)) {
+        let (content, backdrop) = ground;
+        let cover = self.cover_cmds.take();
+        let old_cover = self.last_cover.replace(cover.map(|(from, to)| (from - content, to - content)));
         let key = match self.top() {
             Screen::List(l) => format!("{:?}|{}", l.kind, l.title),
             Screen::Now => "now".to_owned(),
@@ -479,36 +488,47 @@ impl App {
         };
         let depth = self.stack.len();
         let mut last = self.last_frame.borrow_mut();
-        if last.0 != key || last.1 != depth {
-            let mut was = std::mem::take(&mut last.2);
+        if last.key != key || last.depth != depth {
+            let mut was = std::mem::take(&mut last.cmds);
             // A cover moving between the two pages is the new page's alone.
             if let (Some(_), Some((from, to))) = (self.cover_fly, old_cover) {
                 if from <= to && to <= was.len() {
                     was.drain(from..to);
                 }
             }
-            let game = matches!(self.top(), Screen::Game) || last.0 == "game";
+            let game = matches!(self.top(), Screen::Game) || last.key == "game";
             // Between Now Playing and its menu, Now Playing moves instead.
-            if !was.is_empty() && !last.0.is_empty() && !game && self.stage_move.is_none() {
-                let time = if depth < last.1 { crate::app::PAGE_CLOSE } else { crate::app::PAGE_OPEN };
+            if !was.is_empty() && !last.key.is_empty() && !game && self.stage_move.is_none() {
+                let time = if depth < last.depth { crate::app::PAGE_CLOSE } else { crate::app::PAGE_OPEN };
                 *self.ghost.borrow_mut() = Some((was, time, time));
+                self.ghost_ground.set(last.backdrop);
                 self.ghost_wait.set(crate::app::GHOST_WAIT);
             }
-            last.0 = key;
-            last.1 = depth;
+            last.key = key;
+            last.depth = depth;
         }
-        // Kept as drawn, ground and all, without a page fading over it and
-        // without the status line, which is drawn over both.
-        last.2.clear();
-        last.2.extend_from_slice(&list.cmds);
+        // Kept as drawn, without a page fading over it and without the
+        // status line, which is drawn over both.
+        last.cmds.clear();
+        last.cmds.extend_from_slice(&list.cmds[content..]);
+        last.backdrop = backdrop;
         drop(last);
         if let Some((cmds, left, time)) = self.ghost.borrow().as_ref() {
             let k = 1.0 - crate::ease::ease(1.0 - left / time);
-            // The old frame has its own ground and backdrop, so it covers
-            // the new one until it fades.
-            let from = list.cmds.len();
+            // The new page comes a little ahead of the old one's going, so
+            // that what both have does not dip between them. A cover on its
+            // way from one to the other is there throughout.
+            let (from, to) = cover.filter(|_| self.cover_fly.is_some()).unwrap_or((list.cmds.len(), list.cmds.len()));
+            let end = list.cmds.len();
+            list.shift_fade(content, from, 0.0, 1.0 - k * k);
+            list.shift_fade(to, end, 0.0, 1.0 - k * k);
             list.cmds.extend_from_slice(cmds);
-            list.shift_fade(from, list.cmds.len(), 0.0, k);
+            list.shift_fade(end, list.cmds.len(), 0.0, k);
+            // A still backdrop has the arc of a list or not: the one goes
+            // over to the other, under both pages.
+            if let Some(was) = self.ghost_ground.get().filter(|was| backdrop.is_some_and(|now| now != *was)) {
+                list.cmds.insert(content, crate::draw::Cmd::Image { rect: Rect::new(0.0, 0.0, screen_w(), screen_h()), id: was, alpha: k });
+            }
         }
     }
 

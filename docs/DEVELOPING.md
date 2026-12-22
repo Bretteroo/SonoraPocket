@@ -177,7 +177,7 @@ openssl pkey -in ~/.config/sonora-pocket/release-key.pem -pubout -outform DER | 
 scripts/build-release.sh x1
 ```
 
-Never print, copy, or commit the `.pem` file, and leave the change to `update/release-key.pub` out of the pull request. `dist/` then holds the player's update: `manifest-x1.json`, the app archive `sonora-pocket-x1-app-VERSION.tar.gz`, and the runtime archive (Python and the backend's packages for the player's CPU). To point a player at them, put the manifest's address in `update-url` in the app's folder on the player; Settings, Online Updates then installs from there.
+Never print, copy, or commit the `.pem` file, and leave the change to `update/release-key.pub` out of the pull request. `dist/` then holds the player's update: `manifest-x1.json`, the app archive `sonora-pocket-x1-app-VERSION.tar.gz`, and the runtime archive (Python and the backend's packages for the player's CPU). To send them to a player, put the manifest's address in `update-url` in the app's folder on the player and a number of seconds in `update-every` beside it (`scripts/push-wifi.sh x1 --setup` writes both), then restart the app. The player looks there that often and installs a newer version by itself. Settings, Online Updates and the weekly check ask only the project's published releases.
 
 What an update checks, so that the player's files say the right things:
 

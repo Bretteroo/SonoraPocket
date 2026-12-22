@@ -202,6 +202,16 @@ pub(crate) const GLINT_WAIT: f32 = 0.4;
 /// The most time one tick turns the drum by, a frame of a slow screen.
 const DRUM_TICK_MOST: f32 = 1.0 / 30.0;
 const STYLE_FADE: f32 = 0.25;
+/// The last frame drawn: its page, how deep that was, what was on it, and
+/// the still backdrop behind it.
+#[derive(Default)]
+pub(crate) struct LastFrame {
+    pub(crate) key: String,
+    pub(crate) depth: usize,
+    pub(crate) cmds: Vec<crate::draw::Cmd>,
+    pub(crate) backdrop: Option<u64>,
+}
+
 /// How long a tick may spend drawing the picture in motion, in milliseconds.
 const MOTION_BUDGET_MS: f32 = 7.0;
 const MOTION_BUDGET_GLIDING_MS: f32 = 2.5;
@@ -969,7 +979,7 @@ pub struct App {
     /// Where the light that runs along the song's progress is in its
     /// round, in seconds.
     pub(crate) glint: f32,
-    /// The page turned from, laid over the new one and fading: its frame,
+    /// The page turned from, fading as the new one comes: what was on it,
     /// the time left, and the whole time. The last frame drawn, and the
     /// page it was.
     pub(crate) ghost: std::cell::RefCell<Option<(Vec<crate::draw::Cmd>, f32, f32)>>,
@@ -981,7 +991,9 @@ pub struct App {
     pub(crate) scroll_lines: std::cell::RefCell<String>,
     pub(crate) scroll_time: std::cell::Cell<f32>,
     pub(crate) scroll_runs: std::cell::RefCell<Vec<Option<f32>>>,
-    pub(crate) last_frame: std::cell::RefCell<(String, usize, Vec<crate::draw::Cmd>)>,
+    pub(crate) last_frame: std::cell::RefCell<LastFrame>,
+    /// The still backdrop behind the page turned from.
+    pub(crate) ghost_ground: std::cell::Cell<Option<u64>>,
     /// Seconds since Now Playing came in from Home, while its lines come in.
     pub(crate) came_in: f32,
     last_top: (usize, bool),
@@ -1014,9 +1026,6 @@ pub struct App {
     /// The newest version offered, and whether its offer is yet to show.
     offered: String,
     offer_waiting: bool,
-    /// The player installs every version it finds by itself (one following
-    /// a computer it is being worked on from): none is offered.
-    installs_itself: bool,
 }
 
 fn hash(text: &str) -> ImageId {
@@ -1259,6 +1268,7 @@ impl App {
             scroll_time: Default::default(),
             scroll_runs: Default::default(),
             last_frame: Default::default(),
+            ghost_ground: Default::default(),
             came_in: f32::MAX,
             last_top: (1, false),
             stage_move: None,
@@ -1276,7 +1286,6 @@ impl App {
             row_glyphs: crate::row_glyph::Tinted::default(),
             offered: String::new(),
             offer_waiting: false,
-            installs_itself: false,
         };
         app.settings.style %= style::ALL.len();
         app.room = app.settings.room.clone();
@@ -2583,7 +2592,7 @@ impl App {
             // A version not offered before is offered once, over whatever
             // is on the screen (tick_offer).
             if let Update::Available(version) = &update {
-                if *version != self.offered && !self.installs_itself {
+                if *version != self.offered {
                     self.offered = version.clone();
                     self.offer_waiting = true;
                 }
@@ -2600,13 +2609,6 @@ impl App {
 
     fn update_failure(&self, why: &str) -> String {
         if why == UNREACHED { self.t(Key::UpdateUnreachedWords).to_owned() } else { why.to_owned() }
-    }
-
-    /// Say whether the player installs every version it finds by itself,
-    /// as one following a computer does: then none is offered on the
-    /// screen.
-    pub fn set_installs_itself(&mut self, on: bool) {
-        self.installs_itself = on;
     }
 
     /// Put the offer of a new version on the screen once nothing would be
