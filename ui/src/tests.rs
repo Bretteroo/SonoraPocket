@@ -2260,12 +2260,26 @@ fn now_playing_can_dim_and_stay_on_and_lyrics_never_sleep() {
     // Kept on, it dims when it would have gone dark, then goes dark ten
     // minutes later, or never.
     app.settings.keep_now = 600;
+    app.tick(0.1);
     assert_eq!(app.shade(29.0), Shade::Lit);
     assert_eq!(app.shade(31.0), Shade::Dim);
     assert_eq!(app.shade(629.0), Shade::Dim);
     assert_eq!(app.shade(631.0), Shade::Dark);
     app.settings.keep_now = u32::MAX;
     assert_eq!(app.shade(100_000.0), Shade::Dim);
+    // Paused, it is a page like any other, but not for the moment between
+    // two songs.
+    let mut paused = sample::state();
+    paused.zones.iter_mut().find(|z| z.name == "Study").unwrap().transport.state = "PAUSED_PLAYBACK".into();
+    app.event(Event::Snapshot(Box::new(paused)));
+    app.tick(5.0);
+    assert_eq!(app.shade(31.0), Shade::Dim);
+    app.tick(6.0);
+    assert_eq!(app.shade(29.0), Shade::Lit);
+    assert_eq!(app.shade(31.0), Shade::Dark);
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    app.tick(0.1);
+    assert_eq!(app.shade(31.0), Shade::Dim, "playing again");
 }
 
 #[test]

@@ -789,6 +789,8 @@ pub struct App {
     pub(crate) dimmed: bool,
     /// The wait before the player itself sleeps.
     rest: rest::Rest,
+    /// Seconds the room in hand has not been playing.
+    silent_for: f32,
     /// How far the rows have dimmed under the letters, 0 to 1.
     pub(crate) spin_dim: f32,
     /// Letter indexes asked for, by the list they are for.
@@ -1136,6 +1138,7 @@ impl App {
             looking_time: 0.0,
             dimmed: false,
             rest: Default::default(),
+            silent_for: SONG_GAP,
             menu_idle: 0.0,
             say_on: (0, 0),
             letter_tokens: HashMap::new(),
@@ -1300,8 +1303,8 @@ impl App {
     /// What the screen should be after `idle` seconds with no key pressed.
     /// Lyrics keep it lit at its brightness, and the screen that looks for
     /// the speakers does for a while. Anywhere else it goes dark after the
-    /// time chosen, except that Now Playing, if the owner has asked, then
-    /// dims and stays on for a time of its own.
+    /// time chosen, except that Now Playing, if the owner has asked and while
+    /// music plays, then dims and stays on for a time of its own.
     pub fn shade(&self, idle: f32) -> Shade {
         let timer = |seconds: u32| if seconds > 0 && idle >= seconds as f32 { Shade::Dark } else { Shade::Lit };
         // Still looking for the speakers: the screen stays on to say how
@@ -1311,7 +1314,7 @@ impl App {
         }
         match self.top() {
             Screen::List(l) if l.kind == Kind::Lyrics => Shade::Lit,
-            Screen::Now if self.settings.keep_now > 0 => match timer(self.settings.display_sleep) {
+            Screen::Now if self.settings.keep_now > 0 && self.silent_for < SONG_GAP => match timer(self.settings.display_sleep) {
                 Shade::Dark if self.settings.keep_now == ALWAYS || idle < self.settings.display_sleep as f32 + self.settings.keep_now as f32 => Shade::Dim,
                 shade => shade,
             },
@@ -9277,6 +9280,8 @@ impl App {
         let real_dt = real_dt.max(0.0);
         let dt = real_dt.min(0.25);
         self.fm_watch();
+        let playing = self.controlled().is_some_and(|z| now_lines::playing(&z.transport));
+        self.silent_for = if playing { 0.0 } else { self.silent_for + real_dt };
         let mut dirty = std::mem::take(&mut self.dirty);
         dirty |= self.tick_picked(real_dt);
         // Left alone, Now Playing's menu goes and the cover takes the
@@ -10055,6 +10060,9 @@ const SEARCH_LIT: u32 = 300;
 /// dark: not at all (0), for a time, or always.
 const KEEP_NOW: [u32; 8] = [0, 300, 600, 1800, 3600, 7200, 14400, ALWAYS];
 const ALWAYS: u32 = u32::MAX;
+/// How long the music may stop and still count as playing, in seconds: a
+/// room can say it has stopped between one song and the next.
+const SONG_GAP: f32 = 10.0;
 /// One tick of the motor: the length of the stock firmware's key press.
 const TICK_MS: u16 = 60;
 /// The buzz that says a charger is plugged in.
