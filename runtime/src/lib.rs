@@ -123,6 +123,14 @@ extern "C" fn on_signal(_signal: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 
+/// Set by SIGUSR1: the screen is wanted as a picture (`screen.png` in the
+/// player's scratch folder), so that the app can be looked at while it runs.
+static LOOK: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_look(_signal: libc::c_int) {
+    LOOK.store(true, Ordering::Relaxed);
+}
+
 /// Where a following player listens for the nudge, and what it is.
 const NUDGE_PORT: u16 = 50207;
 const NUDGE: &[u8] = b"sonora-pocket look";
@@ -318,6 +326,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         libc::signal(libc::SIGTERM, on_signal);
         libc::signal(libc::SIGINT, on_signal);
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        libc::signal(libc::SIGUSR1, on_look as extern "C" fn(libc::c_int) as libc::sighandler_t);
     }
 
     let root = PathBuf::from(value("--root").map_or(device.install_root(), |s| s.as_str()));
@@ -991,6 +1000,17 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             build_time += t1 - t0;
             draw_time += t2 - t1;
             present_time += t3 - t2;
+        }
+
+        if LOOK.swap(false, Ordering::Relaxed) {
+            app.draw(&mut list, &mut fonts);
+            frame.build(&list, &fonts);
+            display.draw(&mut frame, app.images());
+            // Under another name until it is whole.
+            let (part, whole) = (format!("{}/screen.part", device.scratch()), format!("{}/screen.png", device.scratch()));
+            if let Err(error) = write_png(&part, display.width, display.height, &display.read_pixels()).and_then(|()| Ok(std::fs::rename(&part, &whole)?)) {
+                eprintln!("screen picture: {error}");
+            }
         }
 
         // Sleep until input or an event arrives, a held key comes due, or
