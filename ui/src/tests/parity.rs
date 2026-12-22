@@ -22,7 +22,7 @@ fn display_sleep_offers_cr300s_thirteen_lengths_in_its_words() {
     app.settings.now_dim = 60;
     app.set_can_sleep(true);
     keys(&mut app, &[Input::Back, Input::Select]);
-    assert_eq!(titles(&app), ["Display Sleep Timer", "Player Sleep", "Dim on Now Playing", "Sleep After Dimming"]);
+    assert_eq!(titles(&app), ["Display Sleep Timer", "Player Sleep", "Dim on Now Playing", "Dark After Dimming"]);
     assert_eq!(list(&app).focused().unwrap().value, "1 minute");
     keys(&mut app, &[Input::Select]);
     let rows = titles(&app);
