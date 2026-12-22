@@ -4,7 +4,7 @@ Thanks for your interest in helping. Here's where each kind of help goes.
 
 ## Pull requests: new devices only
 
-Pull requests are only for adding support for a new device, unless you've been asked to open one. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains the work, and the README's [Future Devices](README.md#future-devices) section says which devices can be accepted. Before you start, open a [new player issue](https://github.com/Bretteroo/SonoraPocket/issues/new?template=new_player.yml) to say which one.
+Pull requests are only for adding support for a new device, unless you've been asked to open one. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains the work, and the README's [Future Devices](README.md#-future-devices) section says which devices can be accepted. Before you start, open a [new player issue](https://github.com/Bretteroo/SonoraPocket/issues/new?template=new_player.yml) to say which one.
 
 A pull request for anything else will be closed with a pointer to the issues, however good the change. Sonora Pocket follows Sonora, its parent project, closely, and changes to how it works are made with that in mind.
 

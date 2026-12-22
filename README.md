@@ -21,7 +21,7 @@
 
 <p align="center">
   <a href="https://sonoracontroller.com/pocket/">Website</a> ·
-  <a href="#Installing">Installing</a> ·
+  <a href="#-installation">Installing</a> ·
   <a href="https://github.com/Bretteroo/SonoraPocket/releases">Releases</a> ·
   <a href="https://github.com/Bretteroo/Sonora">Sonora for the web</a>
 </p>
@@ -70,7 +70,7 @@ Sonora Pocket includes 48 visual 'styles'. Some gently animated, some still.
   <img src="docs/images/y2-style-dragon-skin.webp" alt="A pale teal player in Dragon Skin, showing lyrics" width="135">
 </p>
 
-## 🚀Installation
+## 🚀 Installation
 
 Installation methods vary per device.  Get started with [INSTALL.md](INSTALL.md).
 
@@ -78,7 +78,7 @@ Installation methods vary per device.  Get started with [INSTALL.md](INSTALL.md)
 
 Once installed, Sonora Pocket can either update itself over Wi-Fi, or via a PC with a little help from you.
 
-## Future Devices
+## 🔮 Future Devices
 
 Pull requests that add support for additional hardware devices are welcome. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains how you or your robot can build that support.
 
