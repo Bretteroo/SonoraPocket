@@ -41,7 +41,7 @@ const RING_LIST_AT: f32 = 244.0;
 const SIDE_LIST_AT: f32 = 184.0;
 /// The words in the column at a list's left, against CR300's sizes (which
 /// everything else has at 0.8): larger, to be read on a small screen.
-const SIDE_TEXT: f32 = 0.96;
+const SIDE_TEXT: f32 = 1.1;
 mod now;
 
 impl App {
@@ -879,13 +879,18 @@ impl App {
                 let news = self.updates_news().join("\n\n");
                 if !news.is_empty() {
                     y += 14.0 * 0.8;
-                    // As large as the rest if all of it then fits, else at
-                    // the size everything else has.
+                    // As large as the rest if all of it then fits, else a
+                    // little smaller at a time, down to the size everything
+                    // else has.
                     let tall = |fonts: &mut Fonts, size: f32| -> f32 {
                         let text = TextStyle { size, ..dim };
                         news.split('\n').map(|p| if p.is_empty() { 6.0 } else { fonts.wrap(p, text, width, 8).len() as f32 * size * 1.36 }).sum()
                     };
-                    let size = if y + tall(fonts, dim.size) <= screen_h() - 6.0 + dim.size { dim.size } else { 14.5 * 0.8 };
+                    let least = 14.5 * 0.8;
+                    let mut size = dim.size;
+                    while size > least && y + tall(fonts, size) > screen_h() - 6.0 + size {
+                        size = (size - 0.5).max(least);
+                    }
                     let dim = TextStyle { size, ..dim };
                     let mut first = true;
                     for para in news.split('\n') {
