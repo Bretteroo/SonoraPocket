@@ -266,9 +266,9 @@ fn art(base: &str, path: &str, size: u32, kept: &Mutex<Vec<(String, Arc<Image>)>
     if let Some((_, image)) = kept.lock().unwrap().iter().find(|(k, _)| *k == key) {
         return Some(Image { w: image.w, h: image.h, rgba: image.rgba.clone() });
     }
-    // A speaker's own picture stands on the page as it is; a cover is
-    // drawn opaque.
-    let opaque = !(path.starts_with("/api/players/") || path.starts_with("/api/products/") || path.starts_with("/api/services/logo/"));
+    // A speaker's own picture stands on the page as it is, and a rating
+    // button's is all in what of it is clear; a cover is drawn opaque.
+    let opaque = !(path.starts_with("/api/players/") || path.starts_with("/api/products/") || path.starts_with("/api/services/logo/") || path.ends_with(sonora_ui::app::STENCIL));
     let image = match provider_url(path) {
         Some(url) => fetch_art(&format!("{base}{path}"), size, opaque).or_else(|| fetch_art(&url, size, opaque)),
         None => fetch_art(&format!("{base}{path}"), size, opaque),

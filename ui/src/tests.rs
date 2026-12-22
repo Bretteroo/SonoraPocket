@@ -3525,3 +3525,23 @@ fn a_style_in_motion_goes_on_from_the_one_before() {
     assert_eq!(wear("basic-black"), (None, None));
     assert_eq!(wear("shoreline").0, Some(60.0));
 }
+
+#[test]
+fn a_rating_icon_is_a_stencil_in_the_styles_colors() {
+    use crate::color::Color;
+    use crate::image::Image;
+    // White on black where it is drawn, clear about it, off to one side.
+    let mut rgba = vec![0u8; 8 * 6 * 4];
+    for (x, y, a) in [(2usize, 1usize, 255u8), (3, 1, 128), (2, 2, 255), (3, 2, 255), (2, 3, 255)] {
+        rgba[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].copy_from_slice(&[255, 255, 255, a]);
+    }
+    let cut = crate::app::stencil(&Image { w: 8, h: 6, rgba }, Color::rgb(0x102030)).unwrap();
+    assert_eq!((cut.w, cut.h), (3, 3));
+    assert!(cut.rgba.chunks_exact(4).all(|p| p[..3] == [0x10, 0x20, 0x30]));
+    assert_eq!(cut.rgba.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>(), [255, 128, 0, 255, 255, 0, 255, 0, 0]);
+    // One with nothing clear: what is not its ground.
+    let mut rgba = [0u8, 0, 0, 255].repeat(16);
+    rgba[5 * 4..5 * 4 + 3].copy_from_slice(&[255, 255, 255]);
+    let cut = crate::app::stencil(&Image { w: 4, h: 4, rgba }, Color::WHITE).unwrap();
+    assert_eq!((cut.w, cut.h, cut.rgba[3]), (1, 1, 255));
+}

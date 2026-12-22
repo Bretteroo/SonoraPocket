@@ -109,6 +109,8 @@ pub struct Row<'a> {
     /// CR300's glyph before the text, where there is no picture: its index
     /// in `row_glyph`.
     pub glyph: Option<usize>,
+    /// The same for a service's own icon: at rest, and on the line.
+    pub stencil: Option<(ImageId, ImageId)>,
     /// The glyph is always in the accent (CR300's row that adds).
     pub glyph_lit: bool,
     /// The value is in the accent (a switch that is on).
@@ -352,6 +354,12 @@ fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, row: &Row, at
         let size = (ART * s).round();
         let rect = Rect::new(x(left).round(), (at.cy - size / 2.0).round(), size, size);
         list.image(rect, crate::row_glyph::id(index, (at.near || row.glyph_lit) && !row.dim), fade * dim);
+        left += ART + GAP;
+    } else if let Some((rest, near)) = row.stencil {
+        // Across the glyph's own 22, where a glyph's picture has 40.
+        let size = (22.0 * SCALE * s).round();
+        let rect = Rect::new((x(left) + (ART * s - size) / 2.0).round(), (at.cy - size / 2.0).round(), size, size);
+        list.image(rect, if at.near && !row.dim { near } else { rest }, fade * dim);
         left += ART + GAP;
     }
 

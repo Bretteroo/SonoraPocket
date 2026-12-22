@@ -51,54 +51,59 @@ const RATINGS_EVERY: f32 = 10.0;
 const SPEAKERS_GONE_AFTER: f32 = 90.0;
 /// Set in the name of a rating icon trimmed to its glyph.
 const GLYPH_OF: ImageId = 1 << 62;
+/// The same for a row of a list, at rest and on the line.
+const GLYPH_REST: ImageId = 1 << 61;
+const GLYPH_NEAR: ImageId = 1 << 60;
 /// The size a rating button's picture is fetched at: its glyph is a small
 /// part of it.
 const RATING_ART: u32 = 160;
 
-/// A picture cut down to what is drawn in it (what differs from its
-/// corner, which is its ground, clear or a color), square, with a little
-/// room about it. None for a picture with nothing drawn.
-fn trim_to_glyph(image: &crate::image::Image) -> Option<crate::image::Image> {
+/// The end of a path whose picture is a stencil: it is to come with what is
+/// clear in it left clear.
+pub const STENCIL: &str = "&stencil=1";
+
+/// Where a rating button's picture comes from.
+fn stencil_path(icon: &str) -> String {
+    art_path(icon, RATING_ART) + STENCIL
+}
+
+/// A service's rating picture as Sonora has it: a stencil, its shape cut
+/// down to what is drawn, square, and filled with one color. The shape is
+/// what is not clear (a service may tell chosen from not by that alone); in
+/// a picture with nothing clear, what differs from its corner. None for one
+/// with nothing drawn.
+pub(crate) fn stencil(image: &crate::image::Image, color: crate::color::Color) -> Option<crate::image::Image> {
     let (w, h) = (image.w as usize, image.h as usize);
     if w == 0 || h == 0 {
         return None;
     }
-    let ground = [image.rgba[0] as i32, image.rgba[1] as i32, image.rgba[2] as i32, image.rgba[3] as i32];
-    let drawn = |at: usize| {
-        let p = &image.rgba[at..at + 4];
-        let d = (0..4).map(|i| (p[i] as i32 - ground[i]).abs()).max().unwrap_or(0);
-        d > 40 && (p[3] > 24 || ground[3] > 24)
-    };
+    let solid = image.rgba.chunks_exact(4).all(|p| p[3] > 250);
+    let shape: Vec<u8> = image
+        .rgba
+        .chunks_exact(4)
+        .map(|p| if solid { (0..3).map(|i| p[i].abs_diff(image.rgba[i])).max().unwrap_or(0) } else { p[3] })
+        .collect();
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-    for y in 0..h {
-        for x in 0..w {
-            if drawn((y * w + x) * 4) {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x);
-                y1 = y1.max(y);
-            }
-        }
+    for (at, _) in shape.iter().enumerate().filter(|(_, a)| **a > 8) {
+        let (x, y) = (at % w, at / w);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
     }
     if x1 < x0 || y1 < y0 {
         return None;
     }
-    let side = (x1 - x0).max(y1 - y0) + 1;
-    let side = side + side / 8 * 2;
-    let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
-    let mut rgba = vec![0u8; side * side * 4];
-    for y in 0..side {
-        for x in 0..side {
-            let (sx, sy) = ((cx + x) as isize - (side / 2) as isize, (cy + y) as isize - (side / 2) as isize);
-            if sx < 0 || sy < 0 || sx as usize >= w || sy as usize >= h {
-                continue;
-            }
-            let from = (sy as usize * w + sx as usize) * 4;
-            rgba[(y * side + x) * 4..(y * side + x) * 4 + 4].copy_from_slice(&image.rgba[from..from + 4]);
+    let (iw, ih) = (x1 - x0 + 1, y1 - y0 + 1);
+    let side = iw.max(ih);
+    let (left, top) = ((side - iw) / 2, (side - ih) / 2);
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut rgba = [byte(color.r), byte(color.g), byte(color.b), 0].repeat(side * side);
+    for y in 0..ih {
+        for x in 0..iw {
+            rgba[((top + y) * side + left + x) * 4 + 3] = byte(shape[(y0 + y) * w + x0 + x] as f32 / 255.0 * color.a);
         }
     }
     Some(crate::image::Image { w: side as u32, h: side as u32, rgba })
 }
+
 /// How long a tick in Group Rooms waits for the speakers to agree with
 /// it before it shows what they say.
 const GROUP_WAIT: f32 = 15.0;
@@ -1023,6 +1028,8 @@ pub struct App {
     /// The rooms' pictures, in the colors they were last made in.
     room_icons: crate::room_icon::Tinted,
     row_glyphs: crate::row_glyph::Tinted,
+    /// The color each rating icon was last cut in.
+    rating_colors: HashMap<ImageId, (u32, u8)>,
     /// The newest version offered, and whether its offer is yet to show.
     offered: String,
     offer_waiting: bool,
@@ -1284,6 +1291,7 @@ impl App {
             home: crate::ring::Home::default(),
             room_icons: crate::room_icon::Tinted::default(),
             row_glyphs: crate::row_glyph::Tinted::default(),
+            rating_colors: HashMap::new(),
             offered: String::new(),
             offer_waiting: false,
         };
@@ -1945,25 +1953,34 @@ impl App {
         matches!(self.top(), Screen::Now) || matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu)
     }
 
-    /// A rating button's icon to draw: the service's picture trimmed to its
-    /// glyph (which sits small in the middle of a larger picture), once the
-    /// picture has come.
+    /// A rating button's icon to draw on the song's page, in the screen's
+    /// ink, once its picture has come.
     pub(crate) fn rating_icon(&self, button: &Rating) -> Option<ImageId> {
-        let id = Self::art_id(&art_path(&button.icon, RATING_ART)) ^ GLYPH_OF;
+        let id = Self::art_id(&stencil_path(&button.icon)) ^ GLYPH_OF;
         self.images.contains(id).then_some(id)
     }
 
-    /// Make the trimmed icons of the rating buttons whose pictures came.
-    fn trim_rating_icons(&mut self) {
-        let ids: Vec<ImageId> = self.rating_buttons().iter().chain(self.ratings.iter().flat_map(|r| r.buttons.iter())).flat_map(|b| [b.icon.as_str(), b.toggled.as_str()]).filter(|i| !i.is_empty()).map(|i| Self::art_id(&art_path(i, RATING_ART))).collect();
+    /// The same for a row of the menu: at rest, and on the line.
+    fn rating_marks(button: &Rating) -> (ImageId, ImageId) {
+        let id = Self::art_id(&stencil_path(&button.icon));
+        (id ^ GLYPH_REST, id ^ GLYPH_NEAR)
+    }
+
+    /// Cut the rating buttons' pictures that came, in the style's colors: a
+    /// row's are those of the glyphs drawn here.
+    fn cut_rating_icons(&mut self, ink: crate::color::Color, rest: crate::color::Color, near: crate::color::Color) {
+        let ids: Vec<ImageId> = self.rating_buttons().iter().flat_map(|b| [b.icon.as_str(), b.toggled.as_str()]).filter(|i| !i.is_empty()).map(|i| Self::art_id(&stencil_path(i))).collect();
         for id in ids {
-            if self.images.contains(id ^ GLYPH_OF) {
-                continue;
-            }
-            let Some(image) = self.images.get(id) else { continue };
-            if let Some(glyph) = trim_to_glyph(image) {
-                self.images.insert(id ^ GLYPH_OF, glyph);
-                self.dirty = true;
+            for (of, color) in [(GLYPH_OF, ink), (GLYPH_REST, rest), (GLYPH_NEAR, near)] {
+                let key = (color.hex(), (color.a * 255.0) as u8);
+                if self.images.contains(id ^ of) && self.rating_colors.get(&(id ^ of)) == Some(&key) {
+                    continue;
+                }
+                if let Some(cut) = self.images.get(id).and_then(|image| stencil(image, color)) {
+                    self.images.insert(id ^ of, cut);
+                    self.rating_colors.insert(id ^ of, key);
+                    self.dirty = true;
+                }
             }
         }
     }
@@ -2876,11 +2893,7 @@ impl App {
                 }
                 // The service's own rating buttons, pressed from here.
                 for (n, button) in self.rating_buttons().iter().enumerate() {
-                    let mut row = Entry { dim: button.inert, picture: self.rating_icon(button), ..Entry::new(button.label.clone(), Action::Rate(n)) };
-                    if row.picture.is_none() {
-                        row.art = button.icon.clone();
-                    }
-                    rows.push(row);
+                    rows.push(Entry { dim: button.inert, stencil: Some(Self::rating_marks(button)), ..Entry::new(button.label.clone(), Action::Rate(n)) });
                 }
                 if lyrics::song_of(tr).is_some() {
                     rows.push(Entry::opens(t(Key::Lyrics), Kind::Lyrics).lead("Lyrics"));
@@ -9416,6 +9429,7 @@ impl App {
         let dim = ink.alpha(self.style().dim);
         let over = if crate::style::contrast(crate::color::Color::BLACK, accent) >= crate::style::contrast(crate::color::Color::WHITE, accent) { crate::color::Color::BLACK } else { crate::color::Color::WHITE };
         self.row_glyphs.tint(&mut self.images, dim, accent, over);
+        self.cut_rating_icons(ink, dim, accent);
         crate::flag::load(&mut self.images);
         if self.connecting_shown() && self.wifi_known && self.wifi.connected.is_some() {
             let was = self.searching_for;
@@ -9444,7 +9458,6 @@ impl App {
             r.age += real_dt;
         }
         self.want_ratings();
-        self.trim_rating_icons();
         // A household with no speakers waits a while before it is taken.
         if let Some((_, waited)) = self.held_empty.as_mut() {
             *waited += real_dt;
@@ -9991,7 +10004,7 @@ impl App {
                     wanted.extend(first.map(|p| (p, COVER_SIZE)));
                     wanted.extend(self.service_logo(zone).map(|p| (p, LOGO_ART)));
                 }
-                wanted.extend(self.rating_buttons().iter().map(|b| (art_path(&b.icon, RATING_ART), RATING_ART)));
+                wanted.extend(self.rating_buttons().iter().map(|b| (stencil_path(&b.icon), RATING_ART)));
             }
             // A service's sign-in pages show its logo, large.
             Screen::List(list) if matches!(list.kind, Kind::ServiceLink(..)) => {
@@ -10017,7 +10030,7 @@ impl App {
                     wanted.push((logo, LOGO_ART));
                 }
                 if list.kind == Kind::NowMenu {
-                    wanted.extend(self.rating_buttons().iter().map(|b| (art_path(&b.icon, RATING_ART), RATING_ART)));
+                    wanted.extend(self.rating_buttons().iter().map(|b| (stencil_path(&b.icon), RATING_ART)));
                 }
                 let own = (list.kind == Kind::Info).then(|| self.info_own_art()).flatten();
                 match own {

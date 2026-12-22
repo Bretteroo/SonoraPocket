@@ -627,6 +627,9 @@ pub struct Entry {
     pub chip: Option<usize>,
     /// A picture drawn here, not fetched, before the title.
     pub picture: Option<ImageId>,
+    /// A service's rating icon, drawn as the glyphs are: its picture at
+    /// rest, and on the line.
+    pub stencil: Option<(ImageId, ImageId)>,
     /// CR300's glyph at the head of the row (`row_glyph`), where it has no
     /// picture.
     pub glyph: Option<usize>,
@@ -673,7 +676,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn new(title: impl Into<String>, action: Action) -> Entry {
-        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, glyph: None, bare: false, item: false, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, say: String::new() }
+        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, stencil: None, glyph: None, bare: false, item: false, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, say: String::new() }
     }
 
     /// The place of a row not read yet.
@@ -1049,6 +1052,7 @@ impl ListScreen {
                     None => ((self.thumbs && e.item) || !e.art.is_empty()).then(|| if e.art.is_empty() { None } else { Some(art_id(&e.art)).filter(|id| images.contains(*id)) }),
                 },
                 glyph: e.glyph.filter(|_| e.picture.is_none() && e.art.is_empty()),
+                stencil: e.stencil,
                 glyph_lit: e.glyph_lit,
                 lit: e.lit,
                 go: e.go,
