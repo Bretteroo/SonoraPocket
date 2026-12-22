@@ -6,7 +6,7 @@
 #   Name = sonora.key
 
 Rooms = desk.rooms.title
-SplitRings = c3.set.splitRings
+SplitRings = pocket.splitRings
 NowPlaying = desk.now.title
 Queue = desk.queue.title
 Settings = common.settings
@@ -727,6 +727,8 @@ AppUpdateWords = pocket.appUpdate
 TurnOffWords = pocket.turnOffText
 PowerSettingsWords = pocket.powerSettings
 NowDimWords = pocket.nowDim
+SayNowDimWords = pocket.nowDimSay
+SayNowDimSleepWords = pocket.nowDimSleepSay
 NowDimSleepWords = pocket.nowDimSleep
 DeviceSleepWords = pocket.deviceSleep
 SayDeviceSleepWords = pocket.deviceSleepSay

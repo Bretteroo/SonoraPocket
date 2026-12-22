@@ -601,3 +601,20 @@ fn the_seek_bar_reads_as_time_and_goes_on_with_the_song() {
     app.tick(0.1);
     assert_eq!(read(&app).0, turned);
 }
+
+#[test]
+fn the_rings_and_player_sleep_rows_fit_in_every_language() {
+    let mut fonts = Fonts::new();
+    let mut width = |text: &str, size: f32, weight: u16| fonts.width(text, crate::text::TextStyle { size, weight, color: crate::color::Color::rgb(0xffffff) });
+    for locale in 0..crate::strings::LOCALES.len() {
+        let t = |key| crate::strings::text(locale, key);
+        let minutes = t(Key::LengthMinutes).replace("{count}", "10");
+        for (title, value) in [(Key::SplitRings, t(Key::On)), (Key::SplitRings, t(Key::Off)), (Key::DeviceSleepWords, minutes.as_str())] {
+            // The drum's own measures at 480 across: its width, less the
+            // pads, the value, and the gap before it.
+            let room = 290.0 - 17.6 - 24.0 - width(value, 12.0, 400) - 6.4;
+            let wide = width(t(title), 18.4, 540);
+            assert!(wide <= room, "{}: {wide} of {room}", t(title));
+        }
+    }
+}

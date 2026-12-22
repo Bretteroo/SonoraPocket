@@ -3332,8 +3332,8 @@ impl App {
             Kind::PowerSettings => vec![
                 Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.locale(), self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
                 Entry::opens(t(Key::DeviceSleepWords), Kind::DeviceSleepChoices).value(off_or_label(self.locale(), self.settings.device_sleep, t(Key::Off))).say(t(Key::SayDeviceSleepWords)),
-                Entry::opens(t(Key::NowDimWords), Kind::NowDimChoices).value(off_or_label(self.locale(), self.settings.now_dim, t(Key::Off))),
-                Entry::opens(t(Key::NowDimSleepWords), Kind::NowDimSleepChoices).value(off_or_label(self.locale(), self.settings.now_dim_sleep, t(Key::Off))),
+                Entry::opens(t(Key::NowDimWords), Kind::NowDimChoices).value(off_or_label(self.locale(), self.settings.now_dim, t(Key::Off))).say(t(Key::SayNowDimWords)),
+                Entry::opens(t(Key::NowDimSleepWords), Kind::NowDimSleepChoices).value(off_or_label(self.locale(), self.settings.now_dim_sleep, t(Key::Off))).say(t(Key::SayNowDimSleepWords)),
             ]
             .into_iter()
             .filter(|e| self.can_sleep() || !matches!(&e.action, Action::Open(Kind::DeviceSleepChoices, _)))
