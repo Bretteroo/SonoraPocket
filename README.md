@@ -57,7 +57,7 @@ Sonora Pocket is a self-contained hardware port of <a href="https://sonoracontro
   <img src="docs/images/cr300-to-y2.webp" alt="Sonora's CR300 and an Innioasis Y2 running Sonora Pocket, with an arrow from one to the other; both show the same song and cover on Now Playing" width="900">
 </p>
 
-## 🎨 Styles
+### 🎨 Styles
 
 Sonora Pocket includes 48 visual 'styles'. Some gently animated, some still.
 
