@@ -3319,11 +3319,8 @@ impl App {
                 Entry::new(t(Key::SplitRings), Action::SplitRings)
                     .value(self.on_off(self.settings.split_rings)).lit(self.settings.split_rings)
                     .say(t(if self.settings.split_rings { Key::SplitRingsOn } else { Key::SplitRingsOff })),
-                Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.locale(), self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
-                Entry::opens(t(Key::DeviceSleepWords), Kind::DeviceSleepChoices).value(off_or_label(self.locale(), self.settings.device_sleep, t(Key::Off))).say(t(Key::SayDeviceSleepWords)),
+                Entry::opens(t(Key::PowerSettingsWords), Kind::PowerSettings),
                 Entry::opens(t(Key::HapticsWords), Kind::HapticsChoices).value(self.haptics_label(&self.settings.haptics)),
-                Entry::opens(t(Key::NowDimWords), Kind::NowDimChoices).value(off_or_label(self.locale(), self.settings.now_dim, t(Key::Off))),
-                Entry::opens(t(Key::NowDimSleepWords), Kind::NowDimSleepChoices).value(off_or_label(self.locale(), self.settings.now_dim_sleep, t(Key::Off))),
                 slide_row(t(Key::Brightness), Slide::Brightness, self.settings.brightness.to_string()).say(t(Key::SayBrightness)),
                 Entry::opens(t(Key::Style), Kind::Styles).value(style::ALL[self.settings.style % style::ALL.len()].name).say(t(Key::SayStyle)),
                 Entry::opens(t(Key::AdvancedSettings), Kind::ControllerAdvanced).say(t(Key::SayAdvanced)),
@@ -3331,6 +3328,14 @@ impl App {
             .into_iter()
             // Only a house with both S1 and S2 rooms has rings to part.
             .filter(|e| e.action != Action::SplitRings || self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::HashSet<_>>().len() > 1)
+            .collect(),
+            Kind::PowerSettings => vec![
+                Entry::opens(t(Key::DisplaySleep), Kind::DisplaySleepChoices).value(sleep_label(self.locale(), self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
+                Entry::opens(t(Key::DeviceSleepWords), Kind::DeviceSleepChoices).value(off_or_label(self.locale(), self.settings.device_sleep, t(Key::Off))).say(t(Key::SayDeviceSleepWords)),
+                Entry::opens(t(Key::NowDimWords), Kind::NowDimChoices).value(off_or_label(self.locale(), self.settings.now_dim, t(Key::Off))),
+                Entry::opens(t(Key::NowDimSleepWords), Kind::NowDimSleepChoices).value(off_or_label(self.locale(), self.settings.now_dim_sleep, t(Key::Off))),
+            ]
+            .into_iter()
             .filter(|e| self.can_sleep() || !matches!(&e.action, Action::Open(Kind::DeviceSleepChoices, _)))
             .filter(|e| self.settings.now_dim > 0 || !matches!(&e.action, Action::Open(Kind::NowDimSleepChoices, _)))
             .collect(),

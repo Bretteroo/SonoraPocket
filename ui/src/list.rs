@@ -126,6 +126,8 @@ pub enum Kind {
     /// The whole FM band, a row to each step of it: the tuner follows
     /// the wheel.
     FmTune,
+    /// When the screen dims and goes dark, and when the player sleeps.
+    PowerSettings,
     /// How long the screen stays lit, a choice.
     DisplaySleepChoices,
     /// How long Now Playing waits before it dims.

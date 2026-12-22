@@ -725,6 +725,7 @@ OtherNetworkWords = pocket.otherNetwork
 LookingWords = pocket.looking
 AppUpdateWords = pocket.appUpdate
 TurnOffWords = pocket.turnOffText
+PowerSettingsWords = pocket.powerSettings
 NowDimWords = pocket.nowDim
 NowDimSleepWords = pocket.nowDimSleep
 DeviceSleepWords = pocket.deviceSleep

@@ -16,7 +16,13 @@ fn open_controller(app: &mut App) {
 fn display_sleep_offers_cr300s_thirteen_lengths_in_its_words() {
     let mut app = app();
     open_controller(&mut app);
-    focus(&mut app, "Display Sleep Timer");
+    focus(&mut app, "Power Settings");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Display Sleep Timer", "Dim on Now Playing"]);
+    app.settings.now_dim = 60;
+    app.set_can_sleep(true);
+    keys(&mut app, &[Input::Back, Input::Select]);
+    assert_eq!(titles(&app), ["Display Sleep Timer", "Player Sleep", "Dim on Now Playing", "Sleep After Dimming"]);
     assert_eq!(list(&app).focused().unwrap().value, "1 minute");
     keys(&mut app, &[Input::Select]);
     let rows = titles(&app);
