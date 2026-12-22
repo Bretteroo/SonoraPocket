@@ -794,7 +794,7 @@ fn a_case_key_clicks_only_where_it_does_something() {
 }
 
 #[test]
-fn repeat_one_is_not_asked_of_a_speaker_that_will_not_take_it() {
+fn repeat_goes_from_all_to_off_on_a_speaker_that_will_not_take_repeat_one() {
     let mut app = app();
     let mut state = sample::state();
     let study = state.zones.iter_mut().find(|z| z.name == "Study").unwrap();
@@ -805,7 +805,9 @@ fn repeat_one_is_not_asked_of_a_speaker_that_will_not_take_it() {
     app.take_requests();
     focus(&mut app, "Repeat");
     keys(&mut app, &[Input::Select]);
-    assert!(posts(&mut app).iter().all(|(path, _)| !path.ends_with("/playmode")), "Repeat One is not asked for");
+    let sent = posts(&mut app);
+    let (_, body) = sent.iter().find(|(path, _)| path.ends_with("/playmode")).expect("a mode is asked for");
+    assert!(body.contains("\"NORMAL\""), "off, not Repeat One: {body}");
     // Where it has not said, it is asked.
     let mut state = sample::state();
     state.zones.iter_mut().find(|z| z.name == "Study").unwrap().transport.play_mode = "REPEAT_ALL".into();
@@ -1352,6 +1354,14 @@ fn lyrics_ask_first_then_follow_the_song_and_a_line_seeks() {
     assert_eq!(list(&app).focused().unwrap().title, "Later");
     keys(&mut app, &[Input::Select]);
     assert_eq!(posts(&mut app), [(format!("{STUDY}/seek"), "{\"position\":\"0:02:10\"}".to_owned())]);
+    // The song lands a little before the line: the line pressed stays.
+    app.position = 129.2;
+    app.tick(0.25);
+    assert_eq!(list(&app).focused().unwrap().title, "Later", "not the line ahead of it");
+    app.position = 130.1;
+    app.tick(0.25);
+    assert!(app.lyrics_jump.is_none(), "followed as usual from there");
+    assert_eq!(list(&app).focused().unwrap().title, "Later");
 
     // Words with no timings: the rows are the words alone, and the left
     // column says they are not timed, over the credit.

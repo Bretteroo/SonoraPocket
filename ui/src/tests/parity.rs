@@ -17,7 +17,7 @@ fn display_sleep_offers_cr300s_thirteen_lengths_in_its_words() {
     let mut app = app();
     open_controller(&mut app);
     focus(&mut app, "Display Sleep Timer");
-    assert_eq!(list(&app).focused().unwrap().value, "30 seconds");
+    assert_eq!(list(&app).focused().unwrap().value, "1 minute");
     keys(&mut app, &[Input::Select]);
     let rows = titles(&app);
     assert_eq!(rows.len(), 13);
@@ -537,4 +537,52 @@ fn a_speakers_music_menu_still_shows_only_its_own_system() {
     open_music(&mut app);
     assert!(list(&app).entries.iter().all(|e| !e.head), "{:?}", titles(&app));
     assert_eq!(list(&app).entries.iter().filter(|e| e.title == "Add Music Services").count(), 1);
+}
+
+#[test]
+fn play_pause_held_mutes_this_device_itself_and_asks_the_backend_only_for_the_speakers() {
+    let mut app = app();
+    app.set_local_player();
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    app.take_local_out();
+    posts(&mut app);
+    keys(&mut app, &[Input::PlayPauseHeld]);
+    let sent = posts(&mut app);
+    assert_eq!(sent.len(), sample::state().groups.len());
+    assert!(sent.iter().all(|(path, _)| !path.contains(super::super::app::LOCAL_UUID)), "the backend knows no such room");
+    assert!(app.settings.local_muted);
+    assert!(app.take_local_out().contains(&crate::app::LocalOut::Gain(0.0)), "the player falls silent");
+    keys(&mut app, &[Input::PlayPauseHeld]);
+    assert!(!app.settings.local_muted);
+}
+
+#[test]
+fn a_page_whose_rows_give_their_length_in_seconds_is_read_and_a_bad_row_loses_only_itself() {
+    let page: crate::model::Page = serde_json::from_str(r#"{"index":0,"total":4,"items":[{"title":"Live Radio","duration":0,"is_container":true},{"title":"A song","duration":245},{"title":"Kept","duration":"0:03:01"},{"title":7}]}"#).unwrap();
+    let read: Vec<(&str, &str)> = page.items.iter().map(|i| (i.title.as_str(), i.duration.as_str())).collect();
+    assert_eq!(read, [("Live Radio", ""), ("A song", "0:04:05"), ("Kept", "0:03:01")]);
+}
+
+#[test]
+fn the_seek_bar_reads_as_time_and_goes_on_with_the_song() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Seek");
+    keys(&mut app, &[Input::Select]);
+    let read = |app: &App| match app.top() {
+        Screen::Slider(s) => (s.text(), s.ends.clone()),
+        _ => panic!("the seek bar is up"),
+    };
+    let (was, ends) = read(&app);
+    assert_eq!(ends, ("0:00".to_owned(), "3:58".to_owned()));
+    for _ in 0..12 {
+        app.tick(0.25);
+    }
+    let (now, _) = read(&app);
+    assert_ne!(now, was, "it goes on");
+    // Turned, it is the wheel's until it is let go.
+    keys(&mut app, &[Input::WheelClockwise]);
+    let (turned, _) = read(&app);
+    app.tick(0.1);
+    assert_eq!(read(&app).0, turned);
 }

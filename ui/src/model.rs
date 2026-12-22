@@ -378,8 +378,8 @@ pub struct Item {
     pub podcast: String,
     #[serde(deserialize_with = "or_default")]
     pub semantic_type: String,
-    /// A track's length, as "h:mm:ss".
-    #[serde(deserialize_with = "or_default")]
+    /// A track's length, as "h:mm:ss"; a service gives it in seconds.
+    #[serde(deserialize_with = "length")]
     pub duration: String,
     /// What a favorite is, as it was saved ("Spotify Playlist").
     #[serde(deserialize_with = "or_default")]
@@ -436,6 +436,7 @@ pub struct Page {
     pub start: usize,
     pub index: usize,
     pub total: usize,
+    #[serde(deserialize_with = "each")]
     pub items: Vec<Item>,
 }
 
@@ -531,6 +532,25 @@ pub struct Alarm {
 /// snapshot sent before every room's settings are read has nulls in it.
 fn or_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(de: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(de)?.unwrap_or_default())
+}
+
+/// A length as "h:mm:ss", whether it comes so or in seconds; none is empty.
+fn length<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(de)? {
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Number(n) => {
+            let s = n.as_f64().unwrap_or(0.0).max(0.0) as u64;
+            if s == 0 { String::new() } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
+        }
+        _ => String::new(),
+    })
+}
+
+/// The rows of a page, each read by itself: one that cannot be read is left
+/// out, and the rest of the page stays.
+fn each<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(de: D) -> Result<Vec<T>, D::Error> {
+    let rows = Option::<Vec<serde_json::Value>>::deserialize(de)?.unwrap_or_default();
+    Ok(rows.into_iter().filter_map(|row| serde_json::from_value(row).ok()).collect())
 }
 
 fn text<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {

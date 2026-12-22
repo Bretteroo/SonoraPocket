@@ -181,6 +181,9 @@ const SEARCH_HINT_AFTER: f32 = 30.0;
 const LOOKING_STEPS: f32 = 12.0;
 /// How long the volume bar takes to rise into view, and to sink away.
 const VOLUME_RISE: f32 = 0.25;
+/// How long a line of the words pressed is held on the line while the song
+/// gets there.
+const LYRICS_JUMP: f32 = 3.0;
 /// How long the app's own idea of the volume outranks the backend's.
 const VOLUME_HOLD: f32 = 1.5;
 /// A message runs out over this long, its line of light draining; it
@@ -392,7 +395,7 @@ impl Default for Settings {
             library_contributing: false,
             folder_sort: "songNumber".to_owned(),
             brightness: 8,
-            display_sleep: 30,
+            display_sleep: 60,
             now_dim: 0,
             now_dim_sleep: 0,
             time_zone: None,
@@ -843,6 +846,11 @@ pub struct App {
     lyrics_token: Option<(u64, String)>,
     /// Seconds since a hand last turned the lyrics.
     lyrics_hand: f32,
+    /// The line of the words last pressed, the song it is of, and the
+    /// seconds it is still held on the line. A speaker takes whole seconds,
+    /// so the song lands a little before the line pressed, in the one ahead
+    /// of it (Sonora's noteJump).
+    pub(crate) lyrics_jump: Option<(usize, String, f32)>,
     /// The time now, seconds since 1970 in UTC, as the host last said.
     now_utc: i64,
     /// A library folder being removed: its system and id, marked on its
@@ -1158,6 +1166,7 @@ impl App {
             lyrics: None,
             lyrics_token: None,
             lyrics_hand: f32::MAX,
+            lyrics_jump: None,
             now_utc: 0,
             share_removing: None,
             mixer_held: None,
@@ -1657,6 +1666,16 @@ impl App {
         String::new()
     }
 
+    /// The line being sung: the one just pressed until the song is seen in
+    /// it, or a few seconds pass.
+    fn line_sung(&self, lines: &[(f32, String)]) -> Option<usize> {
+        let at = lyrics::line_at(lines, self.position);
+        match &self.lyrics_jump {
+            Some((line, song, _)) if *line < lines.len() && self.lyrics_song().is_some_and(|s| s.key() == *song) => Some(*line),
+            _ => at,
+        }
+    }
+
     /// Keep the line being sung on the line, unless a hand has just put
     /// the words somewhere else. `now` brings it there at once.
     fn follow_lyrics(&mut self, now: bool) {
@@ -1664,7 +1683,7 @@ impl App {
         if !now && self.lyrics_hand < LYRICS_HOLD {
             return;
         }
-        let at = lyrics::line_at(&lines, self.position).unwrap_or(0);
+        let at = self.line_sung(&lines).unwrap_or(0);
         if let Some(Screen::List(list)) = self.stack.last_mut() {
             if list.kind == Kind::Lyrics && list.drum.focus() != at {
                 if now {
@@ -5031,6 +5050,11 @@ impl App {
                 zone.muted = muted;
                 zone.group_muted = muted;
             }
+            // This device is not a room of the backend's; it mutes itself.
+            if lead == LOCAL_UUID {
+                self.local_command("mute", &format!("{{\"muted\":{muted}}}"));
+                continue;
+            }
             self.post(format!("/api/zones/{}/mute", encode(lead)), format!("{{\"muted\":{muted},\"group\":true}}"));
         }
         self.refresh(|_| false);
@@ -5873,6 +5897,9 @@ impl App {
         self.label_slider(&mut slider);
         if matches!(slide, Slide::Tone(_, "balance")) {
             slider.ends = (balance_label(self, -100), balance_label(self, 100));
+        }
+        if slide == Slide::Seek {
+            slider.ends = (model::format_time(0.0), model::format_time(slider.max as f32));
         }
         self.stack.push(Screen::Slider(slider));
     }
@@ -8322,10 +8349,13 @@ impl App {
                 // The line being sung is where the song already is: a
                 // press on it does nothing (CR300).
                 if from == Kind::Lyrics {
-                    let sung = self.timed_lines().and_then(|l| lyrics::line_at(&l, self.position).map(|i| l[i].0));
+                    let lines = self.timed_lines().unwrap_or_default();
+                    let sung = self.line_sung(&lines).map(|i| lines[i].0);
                     if sung == Some(seconds) {
                         return;
                     }
+                    let line = lines.iter().position(|l| l.0 == seconds);
+                    self.lyrics_jump = line.zip(self.lyrics_song()).map(|(line, song)| (line, song.key(), LYRICS_JUMP));
                 }
                 let s = seconds.max(0.0) as u32;
                 self.zone_post("seek", format!("{{\"position\":\"{}:{:02}:{:02}\"}}", s / 3600, s / 60 % 60, s % 60));
@@ -8847,10 +8877,8 @@ impl App {
                 let held_mode = !t.on_queue();
                 // Repeat goes round: off, everything, the one song. Where the
                 // speaker said it will not take Repeat One for what it plays,
-                // a mode with it is not asked for (Sonora's setPlayMode).
-                if repeat == 2 && t.can_repeat_one == Some(false) {
-                    return;
-                }
+                // everything is followed by off.
+                let repeat = if repeat == 2 && t.can_repeat_one == Some(false) { 0 } else { repeat };
                 self.zone_post("playmode", format!("{{\"mode\":\"{}\",\"held\":{held_mode}}}", model::play_mode(shuffle, repeat)));
             }
             Action::Crossfade => {
@@ -9458,6 +9486,12 @@ impl App {
         self.ask_time(real_dt);
         self.doom_tick(real_dt);
         self.lyrics_hand += real_dt;
+        if let Some((line, song, left)) = self.lyrics_jump.take() {
+            let there = self.timed_lines().is_some_and(|l| lyrics::line_at(&l, self.position) == Some(line));
+            if !there && left > real_dt {
+                self.lyrics_jump = Some((line, song, left - real_dt));
+            }
+        }
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Lyrics) {
             // Another song: its words, looked up.
             let key = self.lyrics_song().map(|s| s.key());
@@ -9560,6 +9594,23 @@ impl App {
         let playing = self.controlled().is_some_and(|z| z.transport.is_playing && !z.transport.position_waiting);
         if playing {
             self.position += real_dt;
+            // The Seek bar goes on with the song while the wheel leaves it be.
+            let length = self.controlled().and_then(|z| parse_time(&z.transport.track_duration)).filter(|d| *d > 0.0);
+            if let Some(Screen::Slider(slider)) = self.stack.last_mut() {
+                // Another song has its own length.
+                if let Some(length) = length.map(|l| l as i64).filter(|l| slider.slide == Slide::Seek && !slider.unsent && *l != slider.max) {
+                    slider.max = length;
+                    slider.step = ((length as f32 / 50.0).round() as i64).max(1);
+                    slider.ends.1 = model::format_time(length as f32);
+                    dirty = true;
+                }
+                let at = (self.position as i64).clamp(slider.min, slider.max);
+                if slider.slide == Slide::Seek && !slider.unsent && slider.value != at {
+                    slider.value = at;
+                    slider.label = Some(model::format_time(at as f32));
+                    dirty = true;
+                }
+            }
             if self.shows_now() && self.position as i64 != self.shown_second {
                 dirty = true;
             }
@@ -9671,7 +9722,8 @@ impl App {
         if self.sleep_shown() != (false, false) {
             sooner(self.sleep_read_in.max(0.0));
         }
-        if self.shows_now() && self.controlled().is_some_and(|z| z.transport.is_playing) {
+        let seeking = matches!(self.top(), Screen::Slider(s) if s.slide == Slide::Seek);
+        if (self.shows_now() || seeking) && self.controlled().is_some_and(|z| z.transport.is_playing) {
             sooner(1.0 - self.position.fract());
         }
         // A line too long to fit moves smoothly in its turn, and the wait
