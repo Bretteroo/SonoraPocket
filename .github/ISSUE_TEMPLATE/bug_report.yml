@@ -6,6 +6,7 @@ body:
     attributes:
       value: |
         Thanks for taking the time to report this. The more of the form you fill in, the faster it can be found and fixed.
+  - type: input
     id: version
     attributes:
       label: Sonora Pocket version
