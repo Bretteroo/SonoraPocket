@@ -961,7 +961,7 @@ pub struct App {
     /// Whether the cable has been looked at yet since the app started.
     cable_known: bool,
     /// The style in motion, running, and the frame it last made.
-    motion: Option<motion::Engine>,
+    pub(crate) motion: Option<motion::Engine>,
     motion_frame: u64,
     motion_run: MotionRun,
     /// Where frames are drawn away from the tick, once the host asks for
@@ -2399,11 +2399,16 @@ impl App {
             }
         }
         if self.worn_from.0 != index {
-            // A style in motion starts its picture; another stops it.
+            // A style in motion starts its picture, or goes on from the one
+            // before; another stops it.
+            let was = self.motion.take();
             self.motion = chosen.motion.and_then(|m| {
                 let (y, mo, d) = zones::date_of(self.now_utc + self.utc_offset().unwrap_or(0) as i64 * 60);
                 motion::Engine::new(m, chosen.light, chosen.ground_bottom.hex(), &format!("{y}-{mo}-{d}"))
             });
+            if let (Some(now), Some(was)) = (&mut self.motion, &was) {
+                now.go_on_from(was);
+            }
             for id in [motion::FRAME_ID, motion::FRAME_ID + 1, motion::FRAME_ID + 2] {
                 self.images.remove(id);
             }

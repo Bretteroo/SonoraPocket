@@ -575,6 +575,22 @@ impl Engine {
         (self.lens_at.x * scale(), self.lens_at.y * scale())
     }
 
+    /// Go on from where another style's picture had got to, as Sonora's
+    /// does: one clock runs through every style in motion, so what goes by
+    /// it (the light on the arc, a wave) does not start over.
+    pub fn go_on_from(&mut self, was: &Engine) {
+        self.clock = was.clock;
+        self.spin = was.spin;
+        self.rows = was.rows;
+        self.want_rows = was.want_rows;
+        self.tune = was.tune;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clock(&self) -> f32 {
+        self.clock
+    }
+
     /// The style's picture, if this build has it. `day` names the day.
     pub fn new(motion: &'static Motion, light: bool, ground: u32, day: &str) -> Option<Engine> {
         let (picture, fine, prepare) = pictures::get(motion.picture)?;

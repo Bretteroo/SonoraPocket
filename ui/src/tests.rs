@@ -3504,3 +3504,24 @@ fn the_arc_the_light_goes_along_is_the_one_drawn() {
     // Home's list starts 60 pixels further right than a menu's.
     assert!((home.0 - menu.0 - 60.0).abs() < 0.5, "{home:?} {menu:?}");
 }
+
+#[test]
+fn a_style_in_motion_goes_on_from_the_one_before() {
+    let mut app = app();
+    let mut wear = |name: &str| {
+        app.settings.style = crate::style::index_of(name).unwrap();
+        app.tick(0.0);
+        let from = app.motion.as_ref().map(|m| m.clock());
+        for _ in 0..20 {
+            app.tick(0.25);
+        }
+        (from, app.motion.as_ref().map(|m| m.clock()))
+    };
+    let (_, left) = wear("shoreline");
+    let (from, _) = wear("first-snow");
+    assert!(left.unwrap() > 61.0);
+    assert_eq!(from, left);
+    // After a style that stands still, it starts over, as Sonora's does.
+    assert_eq!(wear("basic-black"), (None, None));
+    assert_eq!(wear("shoreline").0, Some(60.0));
+}
