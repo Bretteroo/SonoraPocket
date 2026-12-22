@@ -9,8 +9,9 @@ in hand plays, stops, or changes volume. The keys go in at the kernel, as the
 buttons' own do, and --look asks the app for the picture on its screen.
 
 Keys: cw and ccw (a notch of the wheel, cw:5 for five), ok, back, prev, next,
-play, up, down (the volume), power. hold:ok, hold:play, and the like hold a
-key for its long press. wait:2 waits two seconds.
+play, up, down (the volume), power. hold:power, hold:up, and hold:down hold a
+key. The others cannot be held from here: their driver reads the real button
+every few milliseconds and lets the key go. wait:2 waits two seconds.
 
 Y2_SSH is the command that reaches the player (default: ssh root@10.42.0.1).
 """
@@ -21,7 +22,7 @@ import subprocess
 import sys
 
 CODES = {"cw": 108, "ccw": 103, "ok": 28, "back": 158, "prev": 105, "next": 106, "play": 164, "down": 114, "up": 115, "power": 116}
-HOLD = {"play": 3.4, "power": 1.6}
+HOLD = {"power": 1.6, "up": 0.9, "down": 0.9}
 
 # Runs on the player, with the backend's Python.
 THERE = r'''
@@ -63,7 +64,9 @@ def main():
         if name == "wait":
             steps.append(f"0,0,{float(more)}")
         elif name == "hold":
-            steps.append(f"{CODES[more]},{HOLD.get(more, 0.9)},0.4")
+            if more not in HOLD:
+                sys.exit(f"{more} cannot be held from here; only {', '.join(HOLD)} can")
+            steps.append(f"{CODES[more]},{HOLD[more]},0.4")
         elif name in ("cw", "ccw"):
             steps += [f"{CODES[name]},0.01,0.12"] * int(more or 1)
         else:
