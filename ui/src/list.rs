@@ -129,12 +129,16 @@ pub enum Kind {
     /// When the screen goes dark, and when the player sleeps.
     PowerSettings,
     /// How long the screen stays lit, a choice.
-    DisplaySleepChoices,
+    DisplaySleepChoices(bool),
+    /// That and `KeepNowChoices` are each chosen apart for a player on its
+    /// own and one plugged in (`true`), a row to each on these pages.
+    DisplaySleepPair,
+    KeepNowPair,
     /// Off, Light or Strong for the tick on each button press.
     HapticsChoices,
     /// How long Now Playing stays on, dimmed, past the time the screen
     /// would go dark.
-    KeepNowChoices,
+    KeepNowChoices(bool),
     /// How long after the screen goes dark the player itself sleeps.
     DeviceSleepChoices,
     /// Which of the controller's sounds are made, and how loud.
@@ -407,9 +411,9 @@ pub enum Action {
     /// Set a number with the wheel on a slider of its own.
     Slide(Slide),
     /// Put the screen to sleep after this many seconds.
-    DisplaySleepSet(u32),
+    DisplaySleepSet(u32, bool),
     HapticsSet(String),
-    KeepNowSet(u32),
+    KeepNowSet(u32, bool),
     DeviceSleepSet(u32),
     /// Go back without doing anything.
     Cancel,
@@ -595,8 +599,6 @@ pub enum HostAction {
     Restart,
     /// Panel brightness, 1 to 10.
     Brightness(u8),
-    /// Seconds without input before the screen goes dark.
-    DisplaySleep(u32),
     /// Look for a newer version of the app.
     CheckUpdate,
     /// Download and install the version that was found.

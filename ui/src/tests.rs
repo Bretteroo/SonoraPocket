@@ -1016,9 +1016,23 @@ fn online_updates_checks_offers_and_installs() {
     focus(&mut app, "Online Updates");
     keys(&mut app, &[Input::Select]);
     assert_eq!(app.take_host_actions(), [HostAction::CheckUpdate]);
-    assert_eq!(titles(&app)[..2], ["Version", "Loading\u{2026}"]);
+    assert_eq!(titles(&app)[..2], ["Sonora Pocket", "Check for Updates\u{2026}"]);
+    assert_eq!(list(&app).entries[0].detail, "Loading\u{2026}");
     app.set_update(Update::UpToDate);
-    assert_eq!(titles(&app)[..2], ["Version", "Up to date"]);
+    assert_eq!(list(&app).entries[0].detail, "Up to date");
+    // By hand: the row stays under the wheel, the look shows however soon
+    // it ends, and a second press while it runs asks nothing.
+    focus(&mut app, "Check for Updates\u{2026}");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.take_host_actions(), [HostAction::CheckUpdate]);
+    app.set_update(Update::Failed(crate::app::UNREACHED.into()));
+    assert_eq!(list(&app).entries[0].detail, "Loading\u{2026}");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.take_host_actions(), []);
+    app.tick(0.25);
+    app.tick(1.0);
+    assert_eq!(list(&app).entries[0].detail, "Can't reach the update server");
+    assert_eq!(list(&app).focused().unwrap().title, "Check for Updates\u{2026}");
     app.set_update(Update::Available("9.9.9".into()));
     focus(&mut app, "Update");
     assert_eq!(list(&app).focused().unwrap().detail, "Version 9.9.9");

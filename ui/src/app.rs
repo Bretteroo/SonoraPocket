@@ -272,6 +272,12 @@ pub(crate) const GHOST_WAIT: u8 = 2;
 /// Pictures kept before the least recently drawn are dropped.
 const ART_KEPT: usize = 72;
 
+/// Why a look for updates failed, when nothing answered at all.
+pub const UNREACHED: &str = "unreached";
+/// A look asked for by hand is shown for at least this long, in seconds,
+/// however soon its answer comes, so the press is seen to do something.
+const LOOK_SHOWN: f32 = 0.8;
+
 /// Where the host stands with updating the app.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum Update {
@@ -343,10 +349,15 @@ pub struct Settings {
     pub library_contributing: bool,
     pub folder_sort: String,
     pub brightness: u8,
+    /// Seconds left alone before the screen goes dark, 0 for never: on its
+    /// own, and plugged in.
     pub display_sleep: u32,
+    pub display_sleep_docked: u32,
     /// Seconds Now Playing stays on, dimmed, past the time the screen would
     /// go dark; 0 to go dark as everywhere else, `ALWAYS` to stay on.
     pub keep_now: u32,
+    /// The same for a player plugged in.
+    pub keep_now_docked: u32,
     /// What earlier versions kept in its place: when Now Playing dimmed,
     /// and how long it then stayed so (0 for always). Read once, never
     /// written.
@@ -404,7 +415,9 @@ impl Default for Settings {
             folder_sort: "songNumber".to_owned(),
             brightness: 8,
             display_sleep: 60,
+            display_sleep_docked: 300,
             keep_now: 0,
+            keep_now_docked: ALWAYS,
             now_dim: 0,
             now_dim_sleep: 0,
             device_sleep: 1800,
@@ -789,6 +802,10 @@ pub struct App {
     pub(crate) dimmed: bool,
     /// The wait before the player itself sleeps.
     rest: rest::Rest,
+    /// How long the look for updates still has to show, and the answer
+    /// that waits for it.
+    look_left: f32,
+    look_answer: Option<Update>,
     /// Seconds the room in hand has not been playing.
     silent_for: f32,
     /// How far the rows have dimmed under the letters, 0 to 1.
@@ -1138,6 +1155,8 @@ impl App {
             looking_time: 0.0,
             dimmed: false,
             rest: Default::default(),
+            look_left: 0.0,
+            look_answer: None,
             silent_for: SONG_GAP,
             menu_idle: 0.0,
             say_on: (0, 0),
@@ -1306,6 +1325,7 @@ impl App {
     /// time chosen, except that Now Playing, if the owner has asked and while
     /// music plays, then dims and stays on for a time of its own.
     pub fn shade(&self, idle: f32) -> Shade {
+        let (sleep, keep) = (self.display_sleep(self.charging), self.keep_now(self.charging));
         let timer = |seconds: u32| if seconds > 0 && idle >= seconds as f32 { Shade::Dark } else { Shade::Lit };
         // Still looking for the speakers: the screen stays on to say how
         // that goes, but not for good, as they may be out of reach.
@@ -1314,16 +1334,29 @@ impl App {
         }
         match self.top() {
             Screen::List(l) if l.kind == Kind::Lyrics => Shade::Lit,
-            Screen::Now if self.settings.keep_now > 0 && self.silent_for < SONG_GAP => match timer(self.settings.display_sleep) {
-                Shade::Dark if self.settings.keep_now == ALWAYS || idle < self.settings.display_sleep as f32 + self.settings.keep_now as f32 => Shade::Dim,
+            Screen::Now if keep > 0 && self.silent_for < SONG_GAP => match timer(sleep) {
+                Shade::Dark if keep == ALWAYS || idle < sleep as f32 + keep as f32 => Shade::Dim,
                 shade => shade,
             },
-            _ => timer(self.settings.display_sleep),
+            _ => timer(sleep),
         }
     }
 
+    /// Plugged in, which is what this player has for a cradle.
+    pub fn docked(&self) -> bool {
+        self.charging
+    }
+
+    fn display_sleep(&self, docked: bool) -> u32 {
+        if docked { self.settings.display_sleep_docked } else { self.settings.display_sleep }
+    }
+
+    fn keep_now(&self, docked: bool) -> u32 {
+        if docked { self.settings.keep_now_docked } else { self.settings.keep_now }
+    }
+
     fn keep_now_label(&self, seconds: u32) -> String {
-        if seconds == ALWAYS { self.t(Key::AlwaysWords).to_owned() } else { off_or_label(self.locale(), seconds, self.t(Key::Off)) }
+        if seconds == ALWAYS { self.t(Key::AlwaysWords).to_owned() } else { sleep_label(self.locale(), seconds) }
     }
 
     /// The host dimmed the screen, or lit it again.
@@ -2542,6 +2575,10 @@ impl App {
 
     /// The host's news about updating the app.
     pub fn set_update(&mut self, update: Update) {
+        if self.look_left > 0.0 && self.update == Update::Checking {
+            self.look_answer = Some(update);
+            return;
+        }
         if update != self.update {
             // A version not offered before is offered once, over whatever
             // is on the screen (tick_offer).
@@ -2559,6 +2596,10 @@ impl App {
             }
             self.refresh(|_| false);
         }
+    }
+
+    fn update_failure(&self, why: &str) -> String {
+        if why == UNREACHED { self.t(Key::UpdateUnreachedWords).to_owned() } else { why.to_owned() }
     }
 
     /// Say whether the player installs every version it finds by itself,
@@ -3338,9 +3379,9 @@ impl App {
             .filter(|e| e.action != Action::SplitRings || self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect::<std::collections::HashSet<_>>().len() > 1)
             .collect(),
             Kind::PowerSettings => vec![
-                Entry::opens(t(Key::ScreenOffWords), Kind::DisplaySleepChoices).value(sleep_label(self.locale(), self.settings.display_sleep)).say(t(Key::SayDisplaySleep)),
-                Entry::opens(t(Key::KeepNowWords), Kind::KeepNowChoices).value(self.keep_now_label(self.settings.keep_now)).say(t(Key::SayKeepNowWords)),
-                Entry::opens(t(Key::DeviceSleepWords), Kind::DeviceSleepChoices).value(off_or_label(self.locale(), self.settings.device_sleep, t(Key::Off))).say(t(Key::SayDeviceSleepWords)),
+                Entry::opens(t(Key::ScreenOffWords), Kind::DisplaySleepPair).say(t(Key::SayDisplaySleep)),
+                Entry::opens(t(Key::KeepNowWords), Kind::KeepNowPair).say(t(Key::SayKeepNowWords)),
+                Entry::opens(t(Key::DeviceSleepWords), Kind::DeviceSleepChoices).value(sleep_label(self.locale(), self.settings.device_sleep)).say(t(Key::SayDeviceSleepWords)),
             ]
             .into_iter()
             .filter(|e| self.can_sleep() || !matches!(&e.action, Action::Open(Kind::DeviceSleepChoices, _)))
@@ -3369,11 +3410,19 @@ impl App {
                 .into_iter()
                 .map(|h| Entry::new(self.haptics_label(h), Action::HapticsSet(h.to_owned())).check(h == self.settings.haptics))
                 .collect(),
-            Kind::KeepNowChoices => KEEP_NOW.iter().map(|s| Entry::new(self.keep_now_label(*s), Action::KeepNowSet(*s)).check(*s == self.settings.keep_now)).collect(),
-            Kind::DeviceSleepChoices => rest::DEVICE_SLEEP.iter().map(|s| Entry::new(off_or_label(self.locale(), *s, t(Key::Off)), Action::DeviceSleepSet(*s)).check(*s == self.settings.device_sleep)).collect(),
-            Kind::DisplaySleepChoices => DISPLAY_SLEEP
+            Kind::DisplaySleepPair => [(Key::UndockedWords, false), (Key::DockedWords, true)]
+                .into_iter()
+                .map(|(name, docked)| Entry::opens(t(name), Kind::DisplaySleepChoices(docked)).value(sleep_label(self.locale(), self.display_sleep(docked))).say(t(Key::SayDisplaySleep)))
+                .collect(),
+            Kind::KeepNowPair => [(Key::UndockedWords, false), (Key::DockedWords, true)]
+                .into_iter()
+                .map(|(name, docked)| Entry::opens(t(name), Kind::KeepNowChoices(docked)).value(self.keep_now_label(self.keep_now(docked))).say(t(Key::SayKeepNowWords)))
+                .collect(),
+            Kind::KeepNowChoices(docked) => KEEP_NOW.iter().map(|s| Entry::new(self.keep_now_label(*s), Action::KeepNowSet(*s, *docked)).check(*s == self.keep_now(*docked)).say(t(Key::SayKeepNowWords))).collect(),
+            Kind::DeviceSleepChoices => rest::DEVICE_SLEEP.iter().map(|s| Entry::new(sleep_label(self.locale(), *s), Action::DeviceSleepSet(*s)).check(*s == self.settings.device_sleep).say(t(Key::SayDeviceSleepWords))).collect(),
+            Kind::DisplaySleepChoices(docked) => DISPLAY_SLEEP
                 .iter()
-                .map(|s| Entry::new(sleep_label(self.locale(), *s), Action::DisplaySleepSet(*s)).check(*s == self.settings.display_sleep))
+                .map(|s| Entry::new(sleep_label(self.locale(), *s), Action::DisplaySleepSet(*s, *docked)).check(*s == self.display_sleep(*docked)).say(t(Key::SayDisplaySleep)))
                 .collect(),
             Kind::ControllerAdvanced => vec![
                 Entry::opens_plain(t(Key::AccountTitle), Kind::Account).detail(match &self.account {
@@ -3528,19 +3577,25 @@ impl App {
                 .chain((!self.wifi.networks.is_empty() || !self.wifi.scanning).then(|| Entry::new(t(Key::HiddenNetwork), Action::OtherNetwork)))
                 .collect(),
             Kind::Updates => {
-                let mut rows = vec![Entry::new(t(Key::Version), Action::None).value(env!("CARGO_PKG_VERSION"))];
+                // The app, its version, and under them how it stands, so
+                // that the rows below keep their places through a look.
+                let mut app = Entry::new("Sonora Pocket", Action::None).value(env!("CARGO_PKG_VERSION"));
                 match &self.update {
-                    Update::Unknown => {}
-                    Update::Checking => rows.push(Entry::new(t(Key::Loading), Action::None)),
-                    Update::UpToDate => rows.push(Entry::new(t(Key::UpToDate), Action::None)),
+                    Update::Checking => app = app.detail(t(Key::Loading)),
+                    Update::UpToDate => app = app.detail(t(Key::UpToDate)),
+                    Update::Failed(why) => app = app.detail(self.update_failure(why)),
+                    _ => {}
+                }
+                let mut rows = vec![app];
+                match &self.update {
                     Update::Available(version) => {
                         rows.push(Entry::new(t(Key::UpdateStart), Action::Host(HostAction::InstallUpdate)).detail(strings::fill(t(Key::VersionOf), &[("version", version)])))
                     }
                     Update::Working(percent) => rows.push(Entry::new(t(Key::UpdateStart), Action::None).value(format!("{percent}%"))),
-                    Update::Failed(why) => rows.push(Entry::new(why.clone(), Action::None).dim()),
+                    _ => {}
                 }
-                // Looking again, by hand, whenever nothing is under way.
-                if !matches!(self.update, Update::Checking | Update::Working(_)) {
+                // Looking again, by hand, unless one is being installed.
+                if !matches!(self.update, Update::Working(_)) {
                     rows.push(Entry::new(t(Key::CheckUpdates), Action::Host(HostAction::CheckUpdate)));
                 }
                 rows.extend(self.speaker_update_rows());
@@ -3553,7 +3608,7 @@ impl App {
                 ],
                 // Chosen: how far it has come, until the app starts again.
                 Update::Working(percent) => vec![Entry { dim: true, ..Entry::new(t(Key::UpdateStart), Action::None).value(format!("{percent}%")) }],
-                Update::Failed(why) => vec![Entry::new(why.clone(), Action::None).dim(), Entry::new(t(Key::Ok), Action::Cancel)],
+                Update::Failed(why) => vec![Entry::new(self.update_failure(why), Action::None).dim(), Entry::new(t(Key::Ok), Action::Cancel)],
                 _ => vec![Entry::new(t(Key::Ok), Action::Cancel)],
             },
             // What the speaker says of itself, a row each, as CR300's room
@@ -9210,8 +9265,8 @@ impl App {
                 self.tick_motor();
                 self.pop();
             }
-            Action::KeepNowSet(seconds) => {
-                self.settings.keep_now = seconds;
+            Action::KeepNowSet(seconds, docked) => {
+                *(if docked { &mut self.settings.keep_now_docked } else { &mut self.settings.keep_now }) = seconds;
                 self.changed_settings();
                 self.pop();
             }
@@ -9220,9 +9275,8 @@ impl App {
                 self.changed_settings();
                 self.pop();
             }
-            Action::DisplaySleepSet(seconds) => {
-                self.settings.display_sleep = seconds;
-                self.host_actions.push(HostAction::DisplaySleep(seconds));
+            Action::DisplaySleepSet(seconds, docked) => {
+                *(if docked { &mut self.settings.display_sleep_docked } else { &mut self.settings.display_sleep }) = seconds;
                 self.changed_settings();
                 self.pop();
             }
@@ -9246,12 +9300,16 @@ impl App {
             Action::Host(host) => {
                 match host {
                     HostAction::Brightness(level) => self.settings.brightness = level,
-                    HostAction::DisplaySleep(seconds) => self.settings.display_sleep = seconds,
-                    HostAction::CheckUpdate => self.update = Update::Checking,
+                    // One at a time.
+                    HostAction::CheckUpdate if self.update == Update::Checking => return,
+                    HostAction::CheckUpdate => {
+                        self.update = Update::Checking;
+                        self.look_left = LOOK_SHOWN;
+                    }
                     HostAction::InstallUpdate => self.update = Update::Working(0),
                     _ => {}
                 }
-                let setting = matches!(host, HostAction::Brightness(_) | HostAction::DisplaySleep(_));
+                let setting = matches!(host, HostAction::Brightness(_));
                 self.host_actions.push(host);
                 if setting {
                     self.changed_settings();
@@ -9283,6 +9341,15 @@ impl App {
         let playing = self.controlled().is_some_and(|z| now_lines::playing(&z.transport));
         self.silent_for = if playing { 0.0 } else { self.silent_for + real_dt };
         let mut dirty = std::mem::take(&mut self.dirty);
+        if self.look_left > 0.0 {
+            self.look_left -= real_dt;
+            if self.look_left <= 0.0 {
+                if let Some(answer) = self.look_answer.take() {
+                    self.set_update(answer);
+                    dirty = true;
+                }
+            }
+        }
         dirty |= self.tick_picked(real_dt);
         // Left alone, Now Playing's menu goes and the cover takes the
         // screen, as CR300's does.
@@ -9752,7 +9819,7 @@ impl App {
                 return Some((STYLE_REST - self.wheel_run.2).max(0.01));
             }
         }
-        let mut wake: Option<f32> = None;
+        let mut wake: Option<f32> = Some(self.look_left).filter(|_| self.look_answer.is_some());
         let mut sooner = |t: f32| wake = Some(wake.map_or(t, |w: f32| w.min(t)));
         if self.volume_shown > 0.0 {
             sooner(self.volume_shown);
@@ -10052,8 +10119,9 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// How long the screen may stay lit, in seconds: CR300's lengths.
-const DISPLAY_SLEEP: [u32; 13] = [10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 18000, 28800, 43200];
+/// How long the screen may stay lit, in seconds: CR300's lengths, and 0
+/// for never going dark.
+const DISPLAY_SLEEP: [u32; 14] = [10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 18000, 28800, 43200, 0];
 /// How long it stays lit looking for the speakers, in seconds.
 const SEARCH_LIT: u32 = 300;
 /// How long Now Playing may stay on, dimmed, once the screen would go
@@ -10116,10 +10184,6 @@ fn row_typed_lines(item: &Item, types: &serde_json::Value) -> Option<(String, bo
     Some((second, inline))
 }
 
-fn off_or_label(locale: usize, seconds: u32, off: &str) -> String {
-    if seconds == 0 { off.to_owned() } else { sleep_label(locale, seconds) }
-}
-
 /// What the screen should be, left alone for a while.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shade {
@@ -10132,7 +10196,9 @@ pub enum Shade {
 /// A length of time as CR300 writes it on its Display Sleep page.
 fn sleep_label(locale: usize, seconds: u32) -> String {
     let t = |key| strings::text(locale, key);
-    if seconds < 60 {
+    if seconds == 0 {
+        t(Key::NeverWords).to_owned()
+    } else if seconds < 60 {
         strings::fill(t(Key::DurSeconds), &[("count", &seconds.to_string())])
     } else if seconds == 60 {
         t(Key::DurMinute).to_owned()

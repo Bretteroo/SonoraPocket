@@ -15,7 +15,7 @@ use serde_json::Value;
 const AGAIN: f32 = 600.0;
 
 /// The lengths offered, in seconds; 0 never sleeps.
-pub(super) const DEVICE_SLEEP: [u32; 8] = [0, 300, 600, 900, 1800, 3600, 7200, 14400];
+pub(super) const DEVICE_SLEEP: [u32; 8] = [300, 600, 900, 1800, 3600, 7200, 14400, 0];
 
 /// Where the player stands with going to sleep.
 #[derive(Default)]

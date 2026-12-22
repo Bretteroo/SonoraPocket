@@ -334,7 +334,10 @@ fn agent() -> ureq::Agent {
 fn short(error: ureq::Error) -> String {
     match error {
         ureq::Error::Status(code, _) => format!("HTTP {code}"),
-        ureq::Error::Transport(transport) => transport.kind().to_string(),
+        ureq::Error::Transport(transport) => {
+            eprintln!("update: {transport}");
+            sonora_ui::app::UNREACHED.to_owned()
+        }
     }
 }
 

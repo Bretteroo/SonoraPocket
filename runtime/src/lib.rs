@@ -542,7 +542,13 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         }
         if now - last_cable >= CABLE_EVERY {
             last_cable = now;
-            app.set_charging(panel.charging());
+            let docked = panel.charging();
+            // A cable put in or taken out has a hand on it, and brings the
+            // other pair of times with it: the wait starts over.
+            if docked != app.docked() {
+                screen.last_input = now;
+            }
+            app.set_charging(docked);
         }
 
         // An announced shutdown: go dark, say so, and stop.
@@ -772,7 +778,6 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         for action in app.take_host_actions() {
             match action {
                 HostAction::Brightness(level) => panel.set_brightness(level),
-                HostAction::DisplaySleep(_) => {}
                 HostAction::PowerOff => {
                     if let Some(platform) = &platform {
                         platform.request_shutdown(false);

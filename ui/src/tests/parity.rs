@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPD.as_ref(), rows[7].as_ref())-License-Identifier: AGPL-3.0-only
 
 //! What CR300 does that the app does the same way.
 
@@ -13,7 +13,7 @@ fn open_controller(app: &mut App) {
 }
 
 #[test]
-fn display_sleep_offers_cr300s_thirteen_lengths_in_its_words() {
+fn display_sleep_offers_cr300s_lengths_in_its_words() {
     let mut app = app();
     open_controller(&mut app);
     focus(&mut app, "Power Settings");
@@ -22,15 +22,39 @@ fn display_sleep_offers_cr300s_thirteen_lengths_in_its_words() {
     app.set_can_sleep(true);
     keys(&mut app, &[Input::Back, Input::Select]);
     assert_eq!(titles(&app), ["Turn Screen Off", "Keep Now Playing On", "Player Sleep"]);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["Undocked", "Docked"]);
     assert_eq!(list(&app).focused().unwrap().value, "1 minute");
     keys(&mut app, &[Input::Select]);
     let rows = titles(&app);
-    assert_eq!(rows.len(), 13);
+    assert_eq!(rows.len(), 14);
     assert_eq!(rows[0], "10 seconds");
     assert_eq!(rows[2], "1 minute");
     assert_eq!(rows[3], "2 minutes");
     assert_eq!(rows[7], "1 hour");
     assert_eq!(rows[12], "12 hours");
+    assert_eq!(rows[13], "Never");
+    focus(&mut app, "Never");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.shade(1_000_000.0), Shade::Lit);
+    assert_eq!(list(&app).focused().unwrap().value, "Never");
+    // Plugged in, it goes by the other row.
+    app.set_charging(true);
+    assert_eq!(app.shade(301.0), Shade::Dark);
+    keys(&mut app, &[Input::WheelClockwise]);
+    assert_eq!(list(&app).focused().unwrap().value, "5 minutes");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    assert_eq!((app.settings.display_sleep, app.settings.display_sleep_docked), (0, 10));
+    keys(&mut app, &[Input::Back, Input::WheelClockwise, Input::Select]);
+    assert_eq!(list(&app).focused().unwrap().value, "Never");
+    keys(&mut app, &[Input::WheelClockwise]);
+    assert_eq!(list(&app).focused().unwrap().value, "Always");
+    keys(&mut app, &[Input::Select]);
+    let rows = titles(&app);
+    assert_eq!((rows[0].as_ref(), rows[7].as_ref()), ("Never", "Always"));
+    keys(&mut app, &[Input::Back, Input::Back, Input::WheelClockwise, Input::Select]);
+    let rows = titles(&app);
+    assert_eq!((rows[0].as_ref(), rows[7].as_ref()), ("5 minutes", "Never"));
 }
 
 #[test]
