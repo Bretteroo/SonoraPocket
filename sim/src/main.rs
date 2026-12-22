@@ -406,6 +406,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             host.app.input(input);
             wait(&mut host, settle);
         }
+        // Drawn once, unseen: the light along a list's arc goes by the arc
+        // in the frame before.
+        let mut fonts = Fonts::new();
+        host::add_fallback_fonts(&mut fonts);
+        host.app.draw(&mut DrawList::default(), &mut fonts);
+        for _ in 0..15 {
+            host.pump();
+            host.app.tick(1.0 / 30.0);
+        }
         if !backend.is_some() {
             // A fixed moment, so the made-up household's frames are the
             // same each time: 21:41:30 on a Sunday.
@@ -416,7 +425,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(at) = value("--boot-at") {
             host.app.boot_at(at.parse()?);
         }
-        return snapshot(&host.app, path);
+        return snapshot_with(&host.app, path, fonts);
     }
 
     let event_loop = EventLoop::<()>::with_user_event().build()?;
@@ -521,12 +530,6 @@ fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::err
         }
     }
     Ok(())
-}
-
-fn snapshot(app: &App, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let mut fonts = Fonts::new();
-    host::add_fallback_fonts(&mut fonts);
-    snapshot_with(app, path, fonts)
 }
 
 /// One frame, drawn with fonts that have drawn the frames before it.
