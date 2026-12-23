@@ -2492,6 +2492,11 @@ impl App {
         }
     }
 
+    /// The owner wants the wheel's clicks.
+    pub fn clicks(&self) -> bool {
+        Wanted::from_setting(&self.settings.sounds).allows(Sound::Detent { soft: false })
+    }
+
     /// What the sounds are scaled by, from the owner's level: each step
     /// down is heard about as much as the last.
     pub fn sound_gain(&self) -> f32 {

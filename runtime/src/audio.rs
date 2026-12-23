@@ -6,9 +6,9 @@
 //! library is opened when the first sound is made, not linked, so a player
 //! without it still runs, silently.
 //!
-//! The device stays open, playing silence, for a few seconds after the
-//! last sound, so that a turn of the wheel ticks without waiting each time
-//! for the codec to start.
+//! The device is kept open, playing silence, while the screen is on
+//! (`Audio::keep`), and for some seconds after the last sound, so that a
+//! turn of the wheel ticks without waiting for the codec to start.
 //!
 //! The stream is opened and prepared first, which powers the codec on the
 //! players met so far; only then is the player asked to switch its output
@@ -32,8 +32,13 @@ use std::time::{Duration, Instant};
 use sonora_ui::sound::{render, Sound, RATE};
 
 use crate::device::{Outlet, SoundCard};
-/// How long the device is held open after the last sound.
-const HOLD: Duration = Duration::from_secs(4);
+/// How long the device is held open after the last sound, when nothing
+/// else keeps it open.
+const HOLD: Duration = Duration::from_secs(10);
+/// How much silence goes ahead of the first sound out of the player's own
+/// output, in chunks. An amplifier just switched on is not heard at once,
+/// and a click is over in a few milliseconds.
+const LEAD: usize = 15;
 /// Frames written at a time: 10 ms.
 const CHUNK: usize = RATE as usize / 100;
 
@@ -234,6 +239,8 @@ impl Stream {
 }
 
 enum Job {
+    /// Keep the player's own output open, or no longer.
+    Keep(bool),
     Sound(Sound, f32),
     /// A stream to mix in, or none.
     Stream(Option<Arc<Stream>>),
@@ -256,6 +263,14 @@ impl Audio {
     /// Play a sound scaled by `gain` (1.0 as made).
     pub fn play(&self, sound: Sound, gain: f32) {
         let _ = self.tx.send(Job::Sound(sound, gain));
+    }
+
+    /// Keep the player's own output open, so that every sound is heard at
+    /// once: opening it takes over half a second on the Y2, and the clicks
+    /// of a wheel turned meanwhile are lost. Another output (Bluetooth) is
+    /// opened with it but not kept.
+    pub fn keep(&self, keep: bool) {
+        let _ = self.tx.send(Job::Keep(keep));
     }
 
     /// Mix this stream in until told otherwise; the device stays open
@@ -290,6 +305,24 @@ fn open_output(lib: &Alsa, card: &dyn SoundCard) -> Option<(Pcm, Option<Outlet>)
     Some((pcm, None))
 }
 
+/// Mix a sound over what is still to be heard, unless it is among those
+/// `begun` at this very moment. The wheel's clicks made while the output
+/// was opening all wait for it, and would be heard as one, as many times
+/// as loud.
+fn begin(pending: &mut Vec<i32>, begun: &mut Vec<Sound>, sound: Sound, samples: &[i16], gain: f32) {
+    // A soft click and a full one are the same sound.
+    if begun.iter().any(|b| std::mem::discriminant(b) == std::mem::discriminant(&sound)) {
+        return;
+    }
+    begun.push(sound);
+    if pending.len() < samples.len() {
+        pending.resize(samples.len(), 0);
+    }
+    for (p, s) in pending.iter_mut().zip(samples) {
+        *p += (*s as f32 * gain) as i32;
+    }
+}
+
 fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
     let mut alsa = None;
     let mut missing = false;
@@ -305,6 +338,9 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
     };
     // Opened again at once, for a stream that plays on.
     let mut again = false;
+    // Kept open; and closed all the same, until there is something to play
+    // or it is asked for again.
+    let (mut keep, mut rested) = (false, false);
     // Wait for a first sound before touching anything.
     loop {
         let mut first = None;
@@ -315,19 +351,26 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
                 match rx.try_recv() {
                     Ok(Job::Sound(sound, gain)) => first = Some((sound, gain)),
                     Ok(Job::Stream(s)) => stream = s,
+                    Ok(Job::Keep(k)) => (keep, rested) = (k, false),
                     Ok(Job::Reopen) => {}
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
                 }
             }
         }
-        if first.is_none() && stream.is_none() {
+        if first.is_none() && stream.is_none() && (!keep || rested) {
             let Ok(job) = rx.recv() else { return };
             match job {
                 Job::Sound(sound, gain) => first = Some((sound, gain)),
                 Job::Stream(s) => {
                     stream = s;
                     if stream.is_none() {
+                        continue;
+                    }
+                }
+                Job::Keep(k) => {
+                    (keep, rested) = (k, false);
+                    if !keep {
                         continue;
                     }
                 }
@@ -344,10 +387,12 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
         let Some(lib) = &alsa else {
             // Nothing will play it: back to waiting for the next job.
             stream = None;
+            rested = true;
             continue;
         };
         // A stream that plays on is not left silent because the output
         // could not be had this once: it is tried again shortly.
+        rested = true;
         let retry = |again: &mut bool| {
             if stream.is_some() {
                 *again = true;
@@ -376,11 +421,13 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
         let _route = if outlet.is_none() { card.route() } else { None };
 
         // What is still to be heard, mixed, one channel.
-        let mut pending: Vec<i32> = match first {
-            Some((sound, gain)) => samples(sound, &mut cache).iter().map(|&s| (s as f32 * gain) as i32).collect(),
-            None => Vec::new(),
-        };
+        let mut pending: Vec<i32> = Vec::new();
+        let mut begun = Vec::new();
+        if let Some((sound, gain)) = first {
+            begin(&mut pending, &mut begun, sound, &samples(sound, &mut cache), gain);
+        }
         let mut last = Instant::now();
+        let mut lead = if outlet.is_none() { LEAD } else { 0 };
         let mut frame = vec![0i16; CHUNK * 2];
         loop {
             // Take what has come in since, mixed over what is playing.
@@ -390,18 +437,13 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
                         stream = s;
                         last = Instant::now();
                     }
+                    Ok(Job::Keep(k)) => keep = k,
                     Ok(Job::Reopen) => {
                         again = true;
                         break;
                     }
                     Ok(Job::Sound(sound, gain)) => {
-                        let add = samples(sound, &mut cache);
-                        if pending.len() < add.len() {
-                            pending.resize(add.len(), 0);
-                        }
-                        for (p, a) in pending.iter_mut().zip(add) {
-                            *p += (a as f32 * gain) as i32;
-                        }
+                        begin(&mut pending, &mut begun, sound, &samples(sound, &mut cache), gain);
                         last = Instant::now();
                     }
                     Err(RecvTimeoutError::Timeout) => break,
@@ -414,10 +456,15 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
                     }
                 }
             }
-            if again || (pending.is_empty() && stream.is_none() && last.elapsed() > HOLD) {
+            // What comes during the silence ahead starts together after it.
+            if lead == 0 {
+                begun.clear();
+            }
+            if again || (pending.is_empty() && stream.is_none() && last.elapsed() > HOLD && !(keep && outlet.is_none())) {
                 break;
             }
-            let n = pending.len().min(CHUNK);
+            let n = if lead > 0 { 0 } else { pending.len().min(CHUNK) };
+            lead = lead.saturating_sub(1);
             let (streamed, stream_gain) = match &stream {
                 Some(s) => (s.take(CHUNK), s.gain()),
                 None => (Vec::new(), 0.0),
@@ -443,7 +490,30 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
             (lib.drain)(pcm);
             (lib.close)(pcm);
         }
+        // Opened again at a change of where the sound goes, it is still
+        // kept.
+        rested = !again;
         // The route and the other output, if any, close after the stream.
         drop(outlet);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicks_that_waited_for_the_output_are_heard_as_one() {
+        let (mut pending, mut begun) = (Vec::new(), Vec::new());
+        for n in 0..5 {
+            begin(&mut pending, &mut begun, Sound::Detent { soft: n > 2 }, &[100, -40], 1.0);
+        }
+        assert_eq!(pending, [100, -40]);
+        // Another sound is mixed over it, and so is the next click.
+        begin(&mut pending, &mut begun, Sound::Key, &[1, 1, 1], 1.0);
+        assert_eq!(pending, [101, -39, 1]);
+        begun.clear();
+        begin(&mut pending, &mut begun, Sound::Detent { soft: false }, &[100, -40], 0.5);
+        assert_eq!(pending, [151, -59, 1]);
     }
 }

@@ -529,6 +529,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let mut next_key = started + Duration::from_secs_f32(settle * 2.0);
     let mut precise = false;
     let mut screen = Screen { lit: true, prepared: None, last_input: started, dimmed: false };
+    let mut kept = false;
     let mut ready_written = false;
     let mut untidy = Some(device.clone());
     let mut shutdown: Option<String> = None;
@@ -797,6 +798,12 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             StartLog::note(&mut start_log.rooms, "speakers shown");
         }
         send(&mut app, &client, read_only, room_wanted.as_ref().map(|_| room_held.as_deref().unwrap_or("\u{0}")), &mut start_log);
+        // The wheel can be turned at any moment while the screen is on.
+        let listening = screen.lit && !screen.dimmed && app.clicks();
+        if listening != kept {
+            kept = listening;
+            audio.keep(kept);
+        }
         let gain = app.sound_gain();
         for sound in app.take_sounds() {
             audio.play(sound, gain);
