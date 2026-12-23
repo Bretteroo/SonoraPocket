@@ -931,6 +931,8 @@ pub struct App {
     volume_local: Option<(i32, f32)>,
     pub(crate) toast: String,
     update: Update,
+    /// What the version found changes, as its changelog says it.
+    update_changes: String,
     pub(crate) wifi: Wifi,
     /// The host has said something about Wi-Fi: it is the one that joins
     /// networks.
@@ -1246,6 +1248,7 @@ impl App {
             volume_local: None,
             toast: String::new(),
             update: Update::Unknown,
+            update_changes: String::new(),
             wifi: Wifi::default(),
             wifi_known: false,
             wifi_expected: false,
@@ -1684,6 +1687,7 @@ impl App {
             Kind::LocalRefused(detail) | Kind::Said(detail) => return detail.clone(),
             Kind::About => return self.about_prose(),
             Kind::Licenses => return crate::notices::words().to_owned(),
+            Kind::UpdateChanges => return crate::notices::changes(&self.update_changes, |version| strings::fill(self.t(Key::VersionOf), &[("version", version)])),
             Kind::Library(household) => {
                 let error = self.library.get(household).and_then(|l| l.get("index_error")).and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 return if error.is_empty() { String::new() } else { strings::fill(self.t(Key::IndexError), &[("error", &error)]) };
@@ -2646,6 +2650,17 @@ impl App {
         matches!(self.top(), Screen::List(l) if l.kind == Kind::Wifi) || matches!(self.top(), Screen::Entry(_))
     }
 
+
+    /// What the version about to be offered changes: the changelog's own
+    /// sections, or nothing if the release has none. Told before the offer.
+    pub fn set_update_changes(&mut self, changes: String) {
+        self.update_changes = changes;
+    }
+
+    /// The way to the changes, beside Update, if there are any to read.
+    fn changes_row(&self) -> Option<Entry> {
+        (!self.update_changes.trim().is_empty()).then(|| Entry::opens(self.t(Key::WhatsNew), Kind::UpdateChanges))
+    }
 
     /// The host's news about updating the app.
     pub fn set_update(&mut self, update: Update) {
@@ -3657,7 +3672,8 @@ impl App {
                 let mut rows = vec![app];
                 match &self.update {
                     Update::Available(version) => {
-                        rows.push(Entry::new(t(Key::UpdateStart), Action::Host(HostAction::InstallUpdate)).detail(strings::fill(t(Key::VersionOf), &[("version", version)])))
+                        rows.push(Entry::new(t(Key::UpdateStart), Action::Host(HostAction::InstallUpdate)).detail(strings::fill(t(Key::VersionOf), &[("version", version)])));
+                        rows.extend(self.changes_row());
                     }
                     Update::Working(percent) => rows.push(Entry::new(t(Key::UpdateStart), Action::None).value(format!("{percent}%"))),
                     _ => {}
@@ -3670,10 +3686,11 @@ impl App {
                 rows
             }
             Kind::UpdateOffer => match &self.update {
-                Update::Available(version) => vec![
-                    Entry::new(t(Key::UpdateStart), Action::UpdateNow).detail(strings::fill(t(Key::VersionOf), &[("version", version)])),
-                    Entry::new(t(Key::UpdateNotNow), Action::Cancel),
-                ],
+                Update::Available(version) => [Entry::new(t(Key::UpdateStart), Action::UpdateNow).detail(strings::fill(t(Key::VersionOf), &[("version", version)]))]
+                    .into_iter()
+                    .chain(self.changes_row())
+                    .chain([Entry::new(t(Key::UpdateNotNow), Action::Cancel)])
+                    .collect(),
                 // Chosen: how far it has come, until the app starts again.
                 Update::Working(percent) => vec![Entry { dim: true, ..Entry::new(t(Key::UpdateStart), Action::None).value(format!("{percent}%")) }],
                 Update::Failed(why) => vec![Entry::new(self.update_failure(why), Action::None).dim(), Entry::new(t(Key::Ok), Action::Cancel)],
@@ -3699,7 +3716,7 @@ impl App {
                 row(p.host.clone(), t(Key::Address));
                 rows
             }
-            Kind::About | Kind::AboutSonora | Kind::Licenses => Vec::new(),
+            Kind::About | Kind::AboutSonora | Kind::Licenses | Kind::UpdateChanges => Vec::new(),
             _ => Vec::new(),
         }
     }

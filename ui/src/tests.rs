@@ -2338,6 +2338,28 @@ fn a_new_version_is_offered_once_and_installed_only_when_asked() {
 }
 
 #[test]
+fn an_updates_changes_can_be_read_before_it_is_installed() {
+    let mut app = app();
+    app.set_update_changes("## 9.9.9\n\n- One `thing`.\n- Another.\n\n## 9.9.8\n\n- An older one.\n".into());
+    app.set_update(Update::Available("9.9.9".into()));
+    app.tick(0.0);
+    assert_eq!(list(&app).entries.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Update", "What's new?", "Not Now"]);
+    focus(&mut app, "What's new?");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::UpdateChanges);
+    assert_eq!(app.prose(list(&app)), "Version 9.9.9\n\u{2022} One thing.\n\u{2022} Another.\nVersion 9.9.8\n\u{2022} An older one.");
+    assert!(app.take_host_actions().is_empty(), "reading installs nothing");
+    // Back is the offer again, still to be answered.
+    keys(&mut app, &[Input::Back]);
+    assert_eq!(list(&app).kind, Kind::UpdateOffer);
+    // The Updates page has the same row.
+    keys(&mut app, &[Input::Back]);
+    let title = app.t(Key::OnlineUpdates).to_owned();
+    app.act(Action::Open(Kind::Updates, title), Kind::Rooms);
+    assert_eq!(list(&app).entries.iter().take(4).map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Sonora Pocket", "Update", "What's new?", "Check for Updates\u{2026}"]);
+}
+
+#[test]
 fn holding_the_power_key_asks_to_turn_off_or_restart_and_cancel_comes_first() {
     let mut app = app();
     keys(&mut app, &[Input::PowerHeld]);

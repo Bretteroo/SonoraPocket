@@ -58,6 +58,8 @@
 //!                     as the made-up household's own are. `state` is the
 //!                     household itself, and `file:PATH` as the answer for a
 //!                     picture is that picture
+//!   --update VERSION  a version found to offer, with the changelog's words
+//!                     for all it holds
 //!   --split-rings     S1 and S2 rooms on rings of their own
 
 mod cover;
@@ -326,6 +328,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("out") => host.app.set_headphones(Some(false)),
         Some(other) => return Err(format!("--headphones takes in or out, not {other}").into()),
         None => {}
+    }
+    if let Some(version) = value("--update") {
+        let log = include_str!("../../CHANGELOG.md");
+        host.app.set_update_changes(log.find("\n## ").map_or("", |at| &log[at + 1..]).to_owned());
+        host.app.set_update(sonora_ui::app::Update::Available(version.clone()));
     }
     if flag("--fm") || flag("--fm-slow") {
         host.app.set_local_player();

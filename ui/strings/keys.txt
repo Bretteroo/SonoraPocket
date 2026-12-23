@@ -394,6 +394,7 @@ UpdateAll = desk.update.all
 UpdateStarted = desk.update.started
 UpdateInterrupt = desk.update.interrupt
 UpdateNotNow = desk.update.notNow
+WhatsNew = about.whatsNew
 UpdateOne = desk.update.start
 SystemUpToDate = c3.set.upToDate
 UpdatesDue = c3.set.updatesDue

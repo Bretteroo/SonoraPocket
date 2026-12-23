@@ -55,6 +55,9 @@ pub const PROGRAM: &str = "sonora-pocket";
 const RELEASE_KEY: &str = include_str!("../release-key.pub");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MANIFEST_LIMIT: u64 = 64 * 1024;
+/// The changelog in a package, and how much of one is read.
+const CHANGES: &str = "CHANGELOG.md";
+const CHANGES_LIMIT: u64 = 64 * 1024;
 const PART_LIMIT: u64 = 400 * 1024 * 1024;
 /// Starts without a healthy run before the version before is put back.
 const START_LIMIT: u32 = 3;
@@ -76,6 +79,9 @@ impl System {
 }
 
 pub enum News {
+    /// What the version about to be offered changes, from its changelog;
+    /// nothing if its release has none.
+    Changes(String),
     State(Update),
     /// The place this player follows has a newer version, for `install_it`.
     Followed(Manifest),
@@ -257,6 +263,35 @@ fn package_manifest(url: &str, device: &str, key: &str, fetch: &dyn Fn(Stretch) 
         (part.url, part.at) = (url.to_owned(), Some(at));
     }
     Ok(manifest)
+}
+
+/// What the package's changelog says of the versions after `than`, up to
+/// `to`. It is words to read and no more: the release key signs only what
+/// is installed.
+fn package_changes(than: &str, to: &str, fetch: &dyn Fn(Stretch) -> Result<Vec<u8>, String>) -> Result<String, String> {
+    let members = package_members(fetch)?;
+    let member = members.iter().find(|m| m.name == CHANGES && m.stored && m.size > 0).ok_or("the package has no changelog")?;
+    let text = fetch(Stretch::From(member_start(member, fetch)?, member.size.min(CHANGES_LIMIT)))?;
+    Ok(changes_between(&String::from_utf8_lossy(&text), than, to))
+}
+
+/// The sections of a changelog (`## VERSION` and what follows it) for the
+/// versions after `than`, up to `to`.
+fn changes_between(changelog: &str, than: &str, to: &str) -> String {
+    let (than, to) = (version_key(than), version_key(to));
+    let mut wanted = false;
+    let mut out = String::new();
+    for line in changelog.lines() {
+        if let Some(version) = line.strip_prefix("## ") {
+            let version = version_key(version.trim());
+            wanted = version > than && version <= to;
+        }
+        if wanted {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// A stretch of what `url` names, over the network.
@@ -532,7 +567,8 @@ impl Updater {
         let (system, device) = (self.system.clone(), self.device.clone());
         let refused = fs::read_to_string(self.root.join("state/refused")).ok().map(|s| s.trim().to_owned());
         thread::spawn(move || {
-            let result = latest_package(RELEASES, &device).and_then(|url| fetch_manifest(&url, &device, RELEASE_KEY));
+            let package = latest_package(RELEASES, &device);
+            let result = package.clone().and_then(|url| fetch_manifest(&url, &device, RELEASE_KEY));
             let state = match result {
                 // A version that was installed and failed is not offered again.
                 Ok(manifest) if refused.as_deref() == Some(manifest.version.as_str()) => {
@@ -549,6 +585,13 @@ impl Updater {
                 }
                 Ok(manifest) if version_key(&manifest.version) > version_key(VERSION) => {
                     let version = manifest.version.clone();
+                    // A changelog that can't be read keeps no one from
+                    // the update.
+                    let changes = package.and_then(|url| package_changes(VERSION, &version, &|stretch| fetch_stretch(&url, stretch))).unwrap_or_else(|why| {
+                        eprintln!("update: no changes to show: {why}");
+                        String::new()
+                    });
+                    let _ = news.send(News::Changes(changes));
                     *found.lock().unwrap() = Some(manifest);
                     Update::Available(version)
                 }
@@ -757,6 +800,7 @@ mod tests {
             ("manifest-y2.json", TEST_MANIFEST.as_bytes()),
             (&runtime_name, &runtime),
             ("LICENSE", b"the license"),
+            (CHANGES, b"# Changelog\n\n## 9.9.9\n\n- New.\n\n## 9.9.8\n\n- Old.\n"),
         ];
         let zip = package(&files);
         let url = package_url("https://example.com/releases/", "v9.9.9", "y2").unwrap();
@@ -771,6 +815,10 @@ mod tests {
             let at = part.at.unwrap() as usize;
             assert_eq!(&zip[at..at + part.size as usize], data.as_slice());
         }
+        // Its changelog, only as far back as what this player has; a package
+        // with none says so.
+        assert_eq!(package_changes("9.9.8", "9.9.9", &|s| stretch_of(&zip, s)).unwrap(), "## 9.9.9\n\n- New.\n\n");
+        assert!(package_changes("9.9.8", "9.9.9", &|s| stretch_of(&package(&files[..4]), s)).is_err());
         // A package for another player, or one changed on the way, gives nothing.
         assert!(package_manifest(&url, "other", TEST_KEY, &|s| stretch_of(&zip, s)).is_err());
         let mut cut = zip.clone();
@@ -825,6 +873,22 @@ mod tests {
         assert!(parse_manifest(&changed, "https://example.com/m.json", TEST_KEY).is_err());
         let other_key = "00".repeat(32);
         assert!(parse_manifest(TEST_MANIFEST, "https://example.com/m.json", &other_key).is_err());
+    }
+
+    #[test]
+    fn changes_are_those_since_the_version_here() {
+        let log = "# Changelog\n\nWords.\n\n## 0.0.10\n- c\n## 0.0.9\n- b\n## 0.0.2\n- a\n";
+        assert_eq!(changes_between(log, "0.0.2+20261222204629", "0.0.9"), "## 0.0.9\n- b\n");
+        assert_eq!(changes_between(log, "0.0.2", "0.0.10"), "## 0.0.10\n- c\n## 0.0.9\n- b\n");
+        assert_eq!(changes_between(log, "0.0.10", "0.0.10"), "");
+    }
+
+    /// The changelog at the repository's top has a section for this version.
+    #[test]
+    fn the_changelog_reads_as_sections() {
+        let log = include_str!("../../CHANGELOG.md");
+        assert!(changes_between(log, "0.0.1", "0.0.2").starts_with("## 0.0.2\n"));
+        assert!(log.lines().any(|l| l.strip_prefix("## ") == Some(VERSION)), "no section for {VERSION}");
     }
 
     #[test]

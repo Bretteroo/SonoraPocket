@@ -2,6 +2,7 @@
 
 //! The licenses, for the screen: the third-party notices and the app's own
 //! license as plain paragraphs, from the two files at the repository's top.
+//! And an update's changes, from the changelog in its release.
 
 use std::sync::OnceLock;
 
@@ -34,6 +35,17 @@ fn plain(markdown: &str) -> String {
         }
     }
     out.join("\n")
+}
+
+/// A changelog's sections as plain lines: `version` words each heading,
+/// and each change has a dot before it.
+pub fn changes(markdown: &str, version: impl Fn(&str) -> String) -> String {
+    let line = |l: &str| match (l.strip_prefix("## "), l.strip_prefix("- ")) {
+        (Some(number), _) => version(number.trim()),
+        (_, Some(change)) => format!("\u{2022} {}", inline(change)),
+        _ => inline(l.trim_start_matches('#').trim()),
+    };
+    markdown.lines().map(str::trim).filter(|l| !l.is_empty()).map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// A line without code marks, its links written out.

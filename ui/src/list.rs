@@ -232,6 +232,8 @@ pub enum Kind {
     Updates,
     /// A new version found: install it now or not.
     UpdateOffer,
+    /// What the version found changes, a page of words.
+    UpdateChanges,
     /// The Wi-Fi connection in detail.
     WifiStatus,
     /// What can be done with a saved network: join it, change its

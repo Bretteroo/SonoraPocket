@@ -751,6 +751,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     app.set_update(state)
                 }
+                update::News::Changes(changes) => app.set_update_changes(changes),
                 update::News::Followed(manifest) => {
                     eprintln!("update: following, installing");
                     updater.install_it(manifest);
