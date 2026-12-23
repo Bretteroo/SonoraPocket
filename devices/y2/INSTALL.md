@@ -14,7 +14,10 @@ You don't need an SD card to install or use Sonora Pocket.  Sonora doesn't use e
 
 Note: The Y2 doesn't support 5 GHz or WPA3.
 
-Installation requires a Windows or Linux computer and a USB data cable.  Proceed at your own risk.
+Installation requires a USB data cable.  No SD card is required.  Proceed at your own risk.
+
+<details>
+<summary><b>Windows & Linux</b></summary>
 
 ## 1. Download three things
 
@@ -53,6 +56,14 @@ You're done!
 ## Congratulations!
 
 The installation process is now complete and you can begin using Sonora Pocket immediately.
+</details>
+
+<details>
+<summary><b>macOS</b></summary>
+
+Coming soon...
+
+</details>
 
 ## Updates
 
