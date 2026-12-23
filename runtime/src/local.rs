@@ -60,6 +60,9 @@ const TAKE_UP_MOST: u32 = 2;
 struct Shared {
     /// Seconds, when the audio says.
     length: f32,
+    /// The length is worked out from the stream's first seconds, and may
+    /// be some way off.
+    estimated: bool,
     /// The track is over: true if it never played.
     end: Option<bool>,
     /// The last seconds of a track that ended with crossfade on, for the
@@ -154,7 +157,8 @@ impl Player {
             LocalOut::Tune(khz) => self.tune(khz),
             LocalOut::Seek(up) => {
                 if let Some(radio) = self.radio.as_ref().filter(|_| self.tuned && self.playing()) {
-                    radio.seek(up, self.news.clone());
+                    let (current, generation) = (self.generation.clone(), self.generation.load(Ordering::SeqCst));
+                    radio.seek(up, move || current.load(Ordering::SeqCst) == generation, self.news.clone());
                 }
             }
             LocalOut::Pause => {
@@ -271,6 +275,7 @@ impl Player {
         {
             let mut shared = self.shared.lock().unwrap();
             shared.length = 0.0;
+            shared.estimated = false;
             shared.end = None;
         }
         self.url = if url.starts_with('/') { format!("{}{url}", self.base) } else { url.to_owned() };
@@ -317,10 +322,15 @@ impl Player {
                 }
                 // Stopped well short of its length, or failed once it had
                 // begun: taken up where it stopped, then from its start.
-                let length = f64::from(shared.lock().unwrap().length);
+                let (length, estimated) = {
+                    let shared = shared.lock().unwrap();
+                    (f64::from(shared.length), shared.estimated)
+                };
                 let began = heard.load(Ordering::SeqCst) || reached > from;
                 let cut_short = match &result {
-                    Ok(()) => reached < length - SHORT_BY,
+                    // Against a length only worked out, one more look from
+                    // there tells a broken stream from one that is over.
+                    Ok(()) => reached < length - SHORT_BY && !(estimated && short > 0),
                     Err(_) => began,
                 };
                 if length > 0.0 && cut_short && short < TAKE_UP_MOST {
@@ -569,6 +579,7 @@ fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBoo
                 let mut shared = shared.lock().unwrap();
                 if shared.length <= 0.0 {
                     shared.length = length;
+                    shared.estimated = true;
                 }
                 measure = None;
             }

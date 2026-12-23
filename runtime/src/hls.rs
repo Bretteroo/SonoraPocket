@@ -47,9 +47,14 @@ impl Kind {
     }
 }
 
+/// The part of a file a piece is, where it is not all of it: its first
+/// byte, and its length.
+type Range = (u64, u64);
+
 #[derive(Clone, Debug, PartialEq)]
 struct Piece {
     url: String,
+    range: Option<Range>,
     seq: u64,
     seconds: f32,
 }
@@ -61,7 +66,7 @@ struct Media {
     target: f32,
     ended: bool,
     /// The opening piece of fragmented MP4 (EXT-X-MAP).
-    init: Option<String>,
+    init: Option<(String, Option<Range>)>,
     encrypted: bool,
 }
 
@@ -107,10 +112,23 @@ fn attribute(list: &str, name: &str) -> Option<String> {
     None
 }
 
+/// A byte range as playlists write one, `LENGTH@START`; with no start, it
+/// follows on from `after`.
+fn byte_range(text: &str, after: u64) -> Option<Range> {
+    let (length, start) = match text.trim().split_once('@') {
+        Some((length, start)) => (length, start.trim().parse().ok()?),
+        None => (text.trim(), after),
+    };
+    Some((start, length.trim().parse().ok()?))
+}
+
 fn parse_media(text: &str, base: &str) -> Media {
     let mut media = Media::default();
     let mut seq = 0u64;
     let mut seconds = None;
+    let mut range: Option<String> = None;
+    // Where the last range ended, and in which file.
+    let mut ranged: (String, u64) = Default::default();
     for line in text.lines().map(str::trim) {
         if let Some(v) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
             media.target = v.trim().parse().unwrap_or(0.0);
@@ -121,11 +139,18 @@ fn parse_media(text: &str, base: &str) -> Media {
         } else if let Some(v) = line.strip_prefix("#EXTINF:") {
             seconds = Some(v.split(',').next().unwrap_or("").trim().parse().unwrap_or(0.0));
         } else if let Some(v) = line.strip_prefix("#EXT-X-MAP:") {
-            media.init = attribute(v, "URI").map(|u| join(base, &u));
+            media.init = attribute(v, "URI").map(|u| (join(base, &u), attribute(v, "BYTERANGE").and_then(|r| byte_range(&r, 0))));
+        } else if let Some(v) = line.strip_prefix("#EXT-X-BYTERANGE:") {
+            range = Some(v.to_owned());
         } else if let Some(v) = line.strip_prefix("#EXT-X-KEY:") {
             media.encrypted |= attribute(v, "METHOD").is_some_and(|m| m != "NONE");
         } else if !line.is_empty() && !line.starts_with('#') {
-            media.pieces.push(Piece { url: join(base, line), seq, seconds: seconds.take().unwrap_or(media.target) });
+            let url = join(base, line);
+            let range = range.take().and_then(|r| byte_range(&r, if ranged.0 == url { ranged.1 } else { 0 }));
+            if let Some((start, length)) = range {
+                ranged = (url.clone(), start.saturating_add(length));
+            }
+            media.pieces.push(Piece { url, range, seq, seconds: seconds.take().unwrap_or(media.target) });
             seq += 1;
         }
     }
@@ -383,11 +408,11 @@ impl Hls {
         let opening = queue.pop_front().ok_or("an empty playlist")?;
         let mut hls = Hls { agent, playlist: base, queue, next, live, target: media.target.max(1.0), read_at: Instant::now(), pieces: Pieces::Packed, buf: Vec::new(), at: 0, alive };
         // The first piece says what the audio is.
-        let bytes = hls.fetch(&opening.url)?;
+        let bytes = hls.fetch(&opening.url, opening.range)?;
         let (pieces, kind) = sniff(&bytes, media.init.is_some()).ok_or("pieces of no audio it can read")?;
         hls.pieces = pieces;
-        if let (Some(init), Kind::Mp4) = (&media.init, kind.unwrap_or(Kind::Adts)) {
-            let init = hls.fetch(init)?;
+        if let (Some((init, range)), Kind::Mp4) = (&media.init, kind.unwrap_or(Kind::Adts)) {
+            let init = hls.fetch(init, *range)?;
             hls.buf.extend(with_file_type(init));
         }
         hls.put(&bytes);
@@ -399,13 +424,24 @@ impl Hls {
         Ok((hls, kind.extension(), length, at))
     }
 
-    fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+    /// A piece: the file at `url`, or the `range` of it.
+    fn fetch(&self, url: &str, range: Option<Range>) -> Result<Vec<u8>, String> {
         let mut last = String::new();
         for _ in 0..PIECE_TRIES {
-            match self.agent.get(url).call() {
+            let mut request = self.agent.get(url);
+            if let Some((start, length)) = range {
+                request = request.set("Range", &format!("bytes={start}-{}", start.saturating_add(length.max(1)) - 1));
+            }
+            match request.call() {
                 Ok(response) => {
                     let mut bytes = Vec::new();
-                    match response.into_reader().take(PIECE_MOST).read_to_end(&mut bytes) {
+                    // A host that sends all of the file is read as far as
+                    // the range, what comes before it let go.
+                    let whole = response.status() != 206;
+                    let mut reader = response.into_reader();
+                    let (before, most) = range.map_or((0, PIECE_MOST), |(start, length)| (if whole { start } else { 0 }, length.min(PIECE_MOST)));
+                    let passed = std::io::copy(&mut reader.by_ref().take(before), &mut std::io::sink());
+                    match passed.and_then(|_| reader.take(most).read_to_end(&mut bytes)) {
                         Ok(_) => return Ok(bytes),
                         Err(e) => last = e.to_string(),
                     }
@@ -477,7 +513,7 @@ impl Read for Hls {
                 return Ok(0);
             }
             if let Some(piece) = self.queue.pop_front() {
-                match self.fetch(&piece.url) {
+                match self.fetch(&piece.url, piece.range) {
                     Ok(bytes) => self.put(&bytes),
                     // A live stream goes on past a piece it could not have.
                     Err(e) if self.live => eprintln!("player: HLS piece passed over: {e}"),
@@ -512,14 +548,23 @@ mod tests {
         let text = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:120\n#EXTINF:9.98,\nseg120.aac\n#EXTINF:10.0,title=\"x, y\"\nseg121.aac\n";
         let media = parse_media(text, "https://example.invalid/a/list.m3u8");
         assert_eq!(media.pieces.len(), 2);
-        assert_eq!(media.pieces[1], Piece { url: "https://example.invalid/a/seg121.aac".into(), seq: 121, seconds: 10.0 });
+        assert_eq!(media.pieces[1], Piece { url: "https://example.invalid/a/seg121.aac".into(), range: None, seq: 121, seconds: 10.0 });
         assert!(!media.ended && !media.encrypted && media.init.is_none());
         let text = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:6,\na.m4s\n#EXT-X-ENDLIST\n";
         let media = parse_media(text, "https://example.invalid/t/list.m3u8");
         assert!(media.ended && !media.encrypted);
-        assert_eq!(media.init.as_deref(), Some("https://example.invalid/t/init.mp4"));
+        assert_eq!(media.init, Some(("https://example.invalid/t/init.mp4".into(), None)));
         let media = parse_media("#EXT-X-KEY:METHOD=AES-128,URI=\"https://example.invalid/k\"\n#EXTINF:6,\na.ts\n", "https://example.invalid/");
         assert!(media.encrypted);
+    }
+
+    #[test]
+    fn pieces_that_are_parts_of_one_file_are_told_apart() {
+        let text = "#EXT-X-MAP:URI=\"a.mp4\",BYTERANGE=\"800@0\"\n#EXTINF:6,\n#EXT-X-BYTERANGE:1000@800\na.mp4\n#EXTINF:6,\n#EXT-X-BYTERANGE:500\na.mp4\n#EXTINF:6,\nb.mp4\n#EXTINF:6,\n#EXT-X-BYTERANGE:70\nb.mp4\n#EXT-X-ENDLIST\n";
+        let media = parse_media(text, "https://example.invalid/t/list.m3u8");
+        assert_eq!(media.init, Some(("https://example.invalid/t/a.mp4".into(), Some((0, 800)))));
+        assert_eq!(media.pieces.iter().map(|p| p.range).collect::<Vec<_>>(), [Some((800, 1000)), Some((1800, 500)), None, Some((0, 70))]);
+        assert_eq!(byte_range("x@1", 0), None);
     }
 
     #[test]

@@ -4,3 +4,5 @@ CLAUDE.local.md
 /dist/
 /ui/styles/
 CLAUDE.md
+__pycache__/
+.env

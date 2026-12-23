@@ -292,6 +292,7 @@ fn open_output(lib: &Alsa, card: &dyn SoundCard) -> Option<(Pcm, Option<Outlet>)
 
 fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
     let mut alsa = None;
+    let mut missing = false;
     let mut stream: Option<Arc<Stream>> = None;
     let mut cache: Vec<(Sound, Vec<i16>)> = Vec::new();
     let samples = |sound: Sound, cache: &mut Vec<(Sound, Vec<i16>)>| -> Vec<i16> {
@@ -333,13 +334,18 @@ fn run(rx: Receiver<Job>, card: Arc<dyn SoundCard>) {
                 Job::Reopen => continue,
             }
         }
-        if alsa.is_none() {
+        if alsa.is_none() && !missing {
             alsa = Alsa::load();
             if alsa.is_none() {
+                missing = true;
                 eprintln!("audio: no libasound; the controller's sounds are silent");
             }
         }
-        let Some(lib) = &alsa else { continue };
+        let Some(lib) = &alsa else {
+            // Nothing will play it: back to waiting for the next job.
+            stream = None;
+            continue;
+        };
         // A stream that plays on is not left silent because the output
         // could not be had this once: it is tried again shortly.
         let retry = |again: &mut bool| {

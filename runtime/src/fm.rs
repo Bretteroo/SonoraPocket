@@ -163,12 +163,13 @@ impl Radio {
     }
 
     /// Look for the next station up or down from where the tuner is, and
-    /// leave where it stopped in `news`.
-    pub fn seek(&self, up: bool, news: Arc<Mutex<Vec<News>>>) {
+    /// leave where it stopped in `news`, unless `alive` says another
+    /// station has been chosen meanwhile.
+    pub fn seek(&self, up: bool, alive: impl Fn() -> bool + Send + 'static, news: Arc<Mutex<Vec<News>>>) {
         let radio = self.clone();
         thread::spawn(move || {
             let Ok(_held) = radio.take() else { return };
-            if let Some(khz) = radio.tuner.seek(up) {
+            if let Some(khz) = radio.tuner.seek(up).filter(|_| alive()) {
                 news.lock().unwrap().push(News::Tuned(khz));
             }
         });

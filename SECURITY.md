@@ -2,7 +2,7 @@
 
 ## Your speakers
 
-Sonora Pocket controls your speakers the way Sonora does: directly, over your home network, with no Sonos account and no cloud service in between. Sonora's backend runs on the player and listens only on the player itself, so nothing else on your network can reach it through the player.
+Sonora Pocket controls your speakers the way Sonora does: directly, over your home network, with no Sonos account and no cloud service in between. Sonora's backend runs on the player, and its controls listen only on the player itself, so nothing else on your network can use them. One other port (50206) is open to your network, because your speakers send word of their changes to it. It takes no commands, but it doesn't check who is talking: something on your network could send it false news, and the player's screen would show it until the next update from the speakers.
 
 Like Sonos' own apps, Sonora Pocket has no login. Anyone holding the player can control your speakers, the same as anyone holding a phone with the Sonos app.
 

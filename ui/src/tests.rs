@@ -1034,6 +1034,10 @@ fn online_updates_checks_offers_and_installs() {
     app.tick(1.0);
     assert_eq!(list(&app).entries[0].detail, "Can't reach the update server");
     assert_eq!(list(&app).focused().unwrap().title, "Check for Updates\u{2026}");
+    app.set_update(Update::Failed(crate::app::NO_ROOM.into()));
+    assert_eq!(list(&app).entries[0].detail, "Not enough free space for the update");
+    app.set_update(Update::Failed("the manifest is not readable".into()));
+    assert_eq!(list(&app).entries[0].detail, "The update didn't work. Try again later.");
     app.set_update(Update::Available("9.9.9".into()));
     focus(&mut app, "Update");
     assert_eq!(list(&app).focused().unwrap().detail, "Version 9.9.9");

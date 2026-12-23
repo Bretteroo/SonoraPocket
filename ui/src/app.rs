@@ -297,6 +297,8 @@ const ART_KEPT: usize = 72;
 
 /// Why a look for updates failed, when nothing answered at all.
 pub const UNREACHED: &str = "unreached";
+/// Said the same way of an update there is no room to install.
+pub const NO_ROOM: &str = "no room";
 /// A look asked for by hand is shown for at least this long, in seconds,
 /// however soon its answer comes, so the press is seen to do something.
 const LOOK_SHOWN: f32 = 0.8;
@@ -2754,7 +2756,13 @@ impl App {
     }
 
     fn update_failure(&self, why: &str) -> String {
-        if why == UNREACHED { self.t(Key::UpdateUnreachedWords).to_owned() } else { why.to_owned() }
+        // Anything else is told in full only in the host's log.
+        self.t(match why {
+            UNREACHED => Key::UpdateUnreachedWords,
+            NO_ROOM => Key::UpdateNoRoomWords,
+            _ => Key::UpdateFailedWords,
+        })
+        .to_owned()
     }
 
     /// Put the offer of a new version on the screen once nothing would be

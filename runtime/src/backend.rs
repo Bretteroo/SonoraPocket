@@ -96,6 +96,11 @@ fn end(pid: i32) {
     unsafe {
         libc::kill(pid, libc::SIGKILL);
     }
+    // Gone a moment later, its port with it.
+    let until = Instant::now() + Duration::from_millis(2000);
+    while alive(pid) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Stop the recorded backend, if one runs. For when the player is handed
@@ -143,7 +148,14 @@ impl Backend {
                 backend.retry_at = None;
                 return Some(backend);
             }
-            Some((pid, _)) => end(pid),
+            Some((pid, _)) => {
+                end(pid);
+                // Its port may take a moment more to close.
+                let until = Instant::now() + Duration::from_millis(2000);
+                while already_running(port) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
             None => {}
         }
         let _ = fs::remove_file(root.join(RECORD));
@@ -184,10 +196,13 @@ impl Backend {
         let child = command.spawn()?;
         let record = format!("pid={}\nversion={}\nfingerprint={}\n", child.id(), self.version, self.fingerprint);
         let scratch = self.root.join(format!("{RECORD}.next"));
-        fs::write(&scratch, record)?;
-        fs::rename(scratch, self.root.join(RECORD))?;
+        // Running from here on, recorded or not: with no room left for the
+        // record it must still not be started twice.
         self.process = Process::Child(child);
         self.started = Instant::now();
+        if let Err(error) = fs::write(&scratch, record).and_then(|()| fs::rename(scratch, self.root.join(RECORD))) {
+            eprintln!("the backend's record was not written: {error}");
+        }
         Ok(())
     }
 

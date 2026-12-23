@@ -95,6 +95,10 @@ const FRAME: Duration = Duration::from_millis(12);
 /// How often to look for a new version, and how soon after starting.
 const UPDATE_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
 const UPDATE_FIRST: Duration = Duration::from_secs(90);
+/// How soon to look again after a look that got no answer: the network was
+/// not there, or the release could not be read.
+const UPDATE_AGAIN: Duration = Duration::from_secs(3600);
+const UPDATE_AGAIN_UNREAD: Duration = Duration::from_secs(24 * 3600);
 /// When the last look was made, in seconds since 1970, under the root.
 const UPDATE_CHECKED: &str = "state/update-checked";
 /// How often to look at the clock and the battery when nothing happens.
@@ -662,6 +666,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                     Ask::SleepRestore { dark } => {
                         // This can be asked twice for one sleep.
                         if screen.prepared.take().is_some() {
+                            // The press that woke the player does nothing
+                            // more when it is let go.
+                            keys.reset();
                             // The network is back shortly; the old event
                             // stream died with it.
                             if let Some(client) = &client {
@@ -684,6 +691,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // A sleep whose helper died without restoring us.
         if screen.prepared.is_some_and(|at| now - at > PREPARED_LIMIT) && !platform.as_ref().is_some_and(|p| p.sleep_in_progress()) {
             screen.prepared = None;
+            keys.reset();
             if let Some(client) = &client {
                 client.reconnect();
             }
@@ -740,6 +748,11 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                             let _ = std::fs::write(&checked_file, since.as_secs().to_string());
                         }
                         update_look = SystemTime::now() + UPDATE_EVERY;
+                    }
+                    if let sonora_ui::app::Update::Failed(why) = &state {
+                        eprintln!("update: {why}");
+                        let again = if why == sonora_ui::app::UNREACHED { UPDATE_AGAIN } else { UPDATE_AGAIN_UNREAD };
+                        update_look = update_look.min(SystemTime::now() + again);
                     }
                     if update_now {
                         eprintln!("update: {state:?}");
@@ -972,7 +985,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 _ => {}
             }
         }
-        app.set_dimmed(screen.dimmed);
+        // Dark, nothing moves either: a style's picture drawn for no one
+        // would keep the player from resting.
+        app.set_dimmed(screen.dimmed || !screen.lit);
 
         // Dark for long enough, the player itself sleeps. The system
         // refuses while a cable is in, so then it is not asked.
@@ -1124,6 +1139,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     }
     if let (Some(id), Some(platform)) = (shutdown, &platform) {
         platform.acknowledge_shutdown(&id);
+    }
+    // Ended in good order, however soon: not a start that failed.
+    if with_platform && !installed {
+        update::ended_well(&root);
     }
     if installed {
         // Anything but success, so the supervisor starts the app again:

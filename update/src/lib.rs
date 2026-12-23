@@ -499,7 +499,7 @@ fn install(root: &Path, manifest: &Manifest, mut progress: impl FnMut(u8)) -> Re
         make_room(root);
     }
     if free_bytes(root) < total * 5 {
-        return Err("there is not enough free space for the update".into());
+        return Err(sonora_ui::app::NO_ROOM.into());
     }
     let mut done = 0u64;
     if need_runtime {
@@ -743,6 +743,13 @@ pub fn guard_start(root: &Path, system: Option<&System>) -> Start {
     let _ = fs::create_dir_all(root.join("state"));
     let _ = fs::write(&marker, format!("{VERSION} {}", count + 1));
     Start::Go
+}
+
+/// The app ended in good order, told to: this start is not one that failed,
+/// however short it was. A player turned on and off a few times in a minute
+/// keeps its version.
+pub fn ended_well(root: &Path) {
+    let _ = fs::remove_file(root.join("state/starting"));
 }
 
 /// This version has run well on this system: forget the count of its
@@ -1032,6 +1039,17 @@ mod install_tests {
         assert_eq!(pointed(&root, "previous"), None);
         assert!(root.join("versions").join(VERSION).is_dir(), "what runs now stays");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn starts_that_end_in_good_order_are_not_counted() {
+        let root = installed("order", true);
+        for _ in 0..10 {
+            assert_eq!(guard_start(&root, None), Start::Go);
+            ended_well(&root);
+        }
+        assert_eq!(pointed(&root, "current").as_deref(), Some(VERSION));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
