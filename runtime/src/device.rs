@@ -100,6 +100,10 @@ pub trait Device: Send + Sync + 'static {
         None
     }
 
+    /// Called once the first frame is up, on a thread of its own: clear
+    /// away what the system under the app leaves for the owner to find.
+    fn tidy(&self) {}
+
     /// How many cores draw a style in motion, leaving the rest for the
     /// screen, the keys and the backend.
     fn motion_threads(&self) -> usize {

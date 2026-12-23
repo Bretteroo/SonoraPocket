@@ -23,6 +23,7 @@ mod panel;
 mod platform;
 mod radio;
 mod sound;
+mod storage;
 mod system;
 
 use std::path::Path;
@@ -125,6 +126,10 @@ impl Device for Y2 {
 
     fn splash(&self) -> Option<&'static str> {
         Some("/run/reborn-splash/control.sock")
+    }
+
+    fn tidy(&self) {
+        storage::tidy();
     }
 
     /// Three of the four cores, leaving one for the screen, the wheel and

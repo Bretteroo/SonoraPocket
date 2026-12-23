@@ -260,6 +260,7 @@ impl Screen {
 
 /// Run the app on `device`, with the command line's arguments.
 pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
+    let device = Arc::new(device);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
     let flag = |flag: &str| args.iter().any(|a| a == flag);
@@ -283,7 +284,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(at) = args.iter().position(|a| a == "--tuner") {
         let khz = args.get(at + 1).and_then(|v| v.parse().ok());
         let seconds = value("--seconds").and_then(|v| v.parse().ok()).unwrap_or(5.0);
-        return fm::check(&device, khz, seconds);
+        return fm::check(&*device, khz, seconds);
     }
     let profile = device.profile();
     let panel = device.panel();
@@ -528,6 +529,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let mut precise = false;
     let mut screen = Screen { lit: true, prepared: None, last_input: started, dimmed: false };
     let mut ready_written = false;
+    let mut untidy = Some(device.clone());
     let mut shutdown: Option<String> = None;
     let (mut frames, mut build_time, mut draw_time, mut present_time) = (0u32, Duration::ZERO, Duration::ZERO, Duration::ZERO);
     let (mut fps_count, mut fps_since) = (0u32, started);
@@ -1031,6 +1033,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 if let Err(error) = platform.ready() {
                     eprintln!("ready record: {error}");
                 }
+            }
+            if let Some(device) = untidy.take() {
+                std::thread::spawn(move || device.tidy());
             }
             if frame_times {
                 let gap = last_frame.map_or(0.0, |l| (t0 - l).as_secs_f32() * 1000.0);
