@@ -32,6 +32,65 @@ body:
     validations:
       required: true
   - type: dropdown
+    id: style
+    attributes:
+      label: Style
+      description: The style you were using when it happened, shown in Settings, Controller Settings.
+      options:
+        - Afterglow
+        - Aluminum
+        - Aurora
+        - Basic Black
+        - Blossom
+        - Blueprint
+        - Carbon
+        - Chalkboard
+        - City Lights
+        - Cumulus
+        - Deco
+        - Deep Field
+        - Denim
+        - Dragon Skin
+        - Dune
+        - Ember
+        - Falling Leaves
+        - First Snow
+        - Graph Paper
+        - Halftone
+        - Kaleidoscope
+        - Lava Lamp
+        - Linen
+        - Lissajous
+        - Long Play
+        - Midnight Blue
+        - Midnight Silk
+        - Mint
+        - Mobile
+        - Northern Lights
+        - Origami
+        - Paper White
+        - Pinstripe
+        - Pointillist
+        - Poolside
+        - Porcelain
+        - Racing Green
+        - Rain on Glass
+        - Ridgeline
+        - Running Neon
+        - Sheer Curtain
+        - Shoreline
+        - Sky
+        - Slate
+        - Soap Bubbles
+        - Stained Glass
+        - Terrazzo
+        - Tilework
+        - Warp
+        - Watercolor
+        - More than one
+    validations:
+      required: true
+  - type: dropdown
     id: system
     attributes:
       label: System

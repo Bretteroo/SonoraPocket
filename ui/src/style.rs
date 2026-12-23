@@ -194,6 +194,17 @@ mod tests {
     }
 
     #[test]
+    fn the_problem_form_offers_every_style() {
+        let form = include_str!("../../.github/ISSUE_TEMPLATE/bug_report.yml");
+        let field = form.split("    id: style\n").nth(1).unwrap().split("    validations:").next().unwrap();
+        let mut offered: Vec<&str> = field.lines().filter_map(|l| l.strip_prefix("        - ")).filter(|l| *l != "More than one").collect();
+        let mut names: Vec<&str> = ALL.iter().map(|s| s.name).collect();
+        offered.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(offered, names);
+    }
+
+    #[test]
     fn a_cover_lends_its_most_vivid_hue_made_to_read() {
         let cover = |r: u8, g: u8, b: u8| Image { w: 8, h: 8, rgba: [r, g, b, 255].repeat(64) };
         let dark = &ALL[BASIC_BLACK];
