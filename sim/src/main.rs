@@ -17,6 +17,8 @@
 //!   --read-only       with --backend: look, but send no commands
 //!   --no-wifi         start with no Wi-Fi connection and made-up networks;
 //!                     the made-up household is found once one is joined
+//!   --firmware STEP   the radio has no firmware yet: missing, arriving,
+//!                     installing, rejected or no-room
 //!   --headphones in|out  wired headphones are in the jack, or not (unsaid:
 //!                     a player that cannot tell)
 //!   --bluetooth none  Bluetooth is on with nothing connected, or with
@@ -49,7 +51,9 @@
 //!                     a second, instead of one. Keys before a `|` are
 //!                     pressed first and not filmed. After it, a key is
 //!                     pressed at once, `w1.5` films that many seconds,
-//!                     `boot` starts the screen coming on, and
+//!                     `boot` starts the screen coming on, `firmware`
+//!                     puts in what --firmware says is missing, `found`
+//!                     joins a network and finds the household, and
 //!                     `~zones.Study.volume=40` changes the made-up
 //!                     household (a JSON value; a list is entered by a
 //!                     number or by the `name` of one of its items)
@@ -308,8 +312,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if flag("--snapshot") {
         host.app.skip_boot();
     }
-    if flag("--no-wifi") {
-        let wifi = Wifi { needed: true, scanning: true, ..Default::default() };
+    if let Some(step) = value("--firmware") {
+        let step = match step.as_str() {
+            "missing" => wifi::Step::Missing,
+            "arriving" => wifi::Step::Arriving,
+            "installing" => wifi::Step::Installing,
+            "rejected" => wifi::Step::Rejected,
+            "no-room" => wifi::Step::NoRoom,
+            other => return Err(format!("no step {other}").into()),
+        };
+        let wifi = Wifi { firmware: Some(wifi::Firmware { step, file: "system.img".into(), folder: "Firmware".into() }), ..Default::default() };
+        host.app.set_wifi(wifi.clone());
+        host.wifi = Some(wifi);
+    } else if flag("--no-wifi") {
+        let wifi = Wifi { needed: true, fresh: true, scanning: true, ..Default::default() };
         host.app.set_wifi(wifi.clone());
         host.wifi = Some(wifi);
     } else {
@@ -479,7 +495,10 @@ fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::err
         Ok(())
     };
     host.app.event(Event::Online(true));
-    send(&mut host, &state)?;
+    // With no network the household is found later (`found`).
+    if host.wifi.is_none() {
+        send(&mut host, &state)?;
+    }
     host.app.set_time(21, 41);
     host.app.set_clock(1_797_198_090);
     let settle = |host: &mut Host| {
@@ -499,6 +518,14 @@ fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::err
             host.app.set_time(21, 41);
             host.app.set_clock(1_797_198_090);
             host.app.tick(0.0);
+        } else if step == "firmware" {
+            let wifi = Wifi { needed: true, fresh: true, ..Default::default() };
+            host.app.set_wifi(wifi.clone());
+            host.wifi = Some(wifi);
+        } else if step == "found" {
+            host.app.set_wifi(Wifi { connected: Some("Harbor House".into()), signal: 3, ..Default::default() });
+            host.wifi = None;
+            send(&mut host, &state)?;
         } else if step == "boot" {
             host.app.boot_at(0.0);
         } else if let Some(title) = step.strip_prefix('=') {

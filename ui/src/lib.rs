@@ -38,6 +38,7 @@ pub mod flag;
 pub mod fm;
 pub mod sample;
 pub mod slider;
+pub mod setup;
 pub mod splash;
 pub mod shape;
 pub mod strings;

@@ -17,6 +17,7 @@
 //!                     seconds
 
 mod bluetooth;
+mod firmware;
 mod fm;
 mod gesture;
 mod panel;
@@ -206,6 +207,10 @@ impl Network for Y2Network {
 
     fn switch_on(&self) {
         radio::ask_within(json!({"op": "wifi_power", "on": true, "persist": true}), Duration::from_secs(5));
+    }
+
+    fn firmware(&self) -> Option<sonora_ui::wifi::Firmware> {
+        firmware::wanted()
     }
 }
 

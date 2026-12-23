@@ -38,6 +38,13 @@ impl Boot {
         Boot { age: 0.0, rise: None }
     }
 
+    /// The wordmark on its way off the screen, for speakers found once the
+    /// screen has long been on.
+    pub fn leaving(images: &mut Images) -> Boot {
+        crate::splash::load(images);
+        Boot { age: HOLD + FADE, rise: Some(0.0) }
+    }
+
     /// Move on by `dt` seconds; `waiting` while the speakers are still
     /// being looked for, when the wordmark stays. False once it is over.
     pub fn tick(&mut self, dt: f32, waiting: bool) -> bool {
@@ -73,15 +80,20 @@ impl Boot {
         !self.settled()
     }
 
-    /// Over everything else.
-    pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts) {
+    /// How far the wordmark has gone, 0 to 1.
+    pub fn gone(&self) -> f32 {
+        self.rise.map_or(0.0, |r| crate::ease::ease_in_out((r / RISE).clamp(0.0, 1.0)))
+    }
+
+    /// Over everything else, the wordmark starting `lift` pixels up.
+    pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, lift: f32) {
         let extras = 1.0 - crate::ease::ease_in_out(part(self.age, HOLD, FADE));
-        let rise = self.rise.map_or(0.0, |r| crate::ease::ease_in_out((r / RISE).clamp(0.0, 1.0)));
+        let rise = self.gone();
         let mark = crate::splash::wordmark_rect();
         let frame = crate::splash::Frame {
             extras,
             ground: 1.0 - rise,
-            rise: rise * (mark.y + mark.h + 4.0),
+            rise: lift + rise * (mark.y + mark.h + 4.0 - lift),
             ..crate::splash::Frame::handed_over(env!("CARGO_PKG_VERSION"))
         };
         crate::splash::draw(list, fonts, &frame);

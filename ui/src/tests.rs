@@ -1172,6 +1172,44 @@ mod wifi {
     }
 
     #[test]
+    fn a_radio_without_firmware_shows_the_last_step_of_installing_then_the_networks() {
+        let mut app = App::new(Settings::default(), crate::device::TEST);
+        let firmware = crate::wifi::Firmware { step: crate::wifi::Step::Missing, file: "system.img".into(), folder: "Firmware".into() };
+        app.set_wifi(Wifi { needed: true, firmware: Some(firmware), ..Default::default() });
+        app.tick(0.1);
+        assert!(app.setup.is_none(), "the screen comes on first");
+        for _ in 0..60 {
+            app.tick(1.0 / 30.0);
+        }
+        assert!(app.setup.as_ref().is_some_and(|s| !s.moving()));
+        keys(&mut app, &[Input::Select]);
+        assert!(app.connecting_shown() && app.take_wifi_requests().is_empty(), "no networks to choose from");
+        app.set_wifi(Wifi { needed: true, ..Default::default() });
+        for _ in 0..120 {
+            app.tick(1.0 / 30.0);
+        }
+        assert!(app.setup.as_ref().is_some_and(|s| !s.moving()), "the sun is up");
+        keys(&mut app, &[Input::Select]);
+        assert_eq!(list(&app).kind, Kind::Wifi);
+        for _ in 0..60 {
+            app.tick(1.0 / 30.0);
+        }
+        // A network chosen, and the speakers found on it.
+        keys(&mut app, &[Input::Back]);
+        app.set_wifi(Wifi { joining: Some("Harbor House".into()), needed: true, ..Default::default() });
+        app.tick(0.1);
+        assert_eq!(app.connecting_words(), ("Connecting...", None));
+        app.set_wifi(Wifi { connected: Some("Harbor House".into()), ..Default::default() });
+        app.event(Event::Snapshot(Box::new(crate::sample::state())));
+        app.tick(0.1);
+        assert!(app.boot.as_ref().is_some_and(|b| b.rising()) && app.setup.is_some(), "they go together");
+        for _ in 0..60 {
+            app.tick(1.0 / 30.0);
+        }
+        assert!(app.boot.is_none() && app.setup.is_none());
+    }
+
+    #[test]
     fn before_any_speakers_the_networks_wait_for_ok_and_a_choice_goes_back_to_connecting() {
         let mut app = App::new(Settings::default(), crate::device::TEST);
         app.skip_boot();
@@ -2967,7 +3005,7 @@ fn forgetting_the_network_the_player_is_on_goes_back_to_where_a_new_player_start
     keys(&mut app, &[Input::Select, Input::Select]);
     assert_eq!(app.take_wifi_requests().last(), Some(&Request::Forget { name: "Harbor House".into() }));
     assert!(app.connecting_shown(), "the screen a new player starts on");
-    assert_eq!(app.connecting_words(), ("No known Wi-Fi network was found.", Some("Press OK to choose a network.")));
+    assert_eq!(app.connecting_words(), ("", Some("Press OK to choose a network.")));
     // The radio still says it is on it for a moment, and the backend still
     // has the speakers: neither brings the rooms back.
     app.set_wifi(on);

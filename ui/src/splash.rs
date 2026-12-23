@@ -74,7 +74,7 @@ pub const ADDRESS_BASELINE: f32 = 344.0;
 pub const FAILURE_BASELINES: [f32; 3] = [252.0, 280.0, 300.0];
 
 pub fn label_style() -> TextStyle {
-    TextStyle { size: 14.0, weight: 400, color: Color::rgb(LABEL_RGB) }
+    TextStyle { size: 16.0, weight: 400, color: Color::rgb(LABEL_RGB) }
 }
 
 pub fn small_style() -> TextStyle {

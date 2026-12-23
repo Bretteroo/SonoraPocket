@@ -166,6 +166,11 @@ impl Worker {
         let control = Control::open();
         let ask = |command: &str| control.as_ref().and_then(|c| c.ask(command));
         let mut state = self.state.clone();
+        state.firmware = network().firmware();
+        // A radio that has just been given its firmware is still starting.
+        if self.state.firmware.is_some() && state.firmware.is_none() {
+            self.offline_since = Instant::now();
+        }
         let saved = ask("LIST_NETWORKS").map(|t| parse_saved(&t)).unwrap_or_default();
         let status = ask("STATUS").unwrap_or_default();
         state.connected = parse_status(&status).filter(|_| online());
@@ -190,6 +195,7 @@ impl Worker {
         }
         // With nothing saved there is nothing to wait for.
         let nothing_saved = control.is_some() && saved.is_empty();
+        state.fresh = nothing_saved;
         state.needed = state.connected.is_none() && (nothing_saved || !switched_on() || self.offline_since.elapsed() >= NEEDED_AFTER);
         if self.watching && self.last_scan.is_none_or(|at| at.elapsed() >= SCAN_EVERY) {
             // A radio busy with a scan of its own answers FAIL-BUSY: ask

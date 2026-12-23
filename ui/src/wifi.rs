@@ -37,6 +37,33 @@ pub struct Wifi {
     /// There has been no connection for long enough that the owner
     /// should be shown the networks.
     pub needed: bool,
+    /// The player has never joined a network, or has forgotten them all.
+    pub fresh: bool,
+    /// The radio has no firmware yet, and the owner has to copy it.
+    pub firmware: Option<Firmware>,
+}
+
+/// Where the owner's copying of the radio's firmware stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Missing,
+    /// The file is being copied to the player.
+    Arriving,
+    Installing,
+    /// The file was not the right one, or could not be read.
+    Rejected,
+    /// The file did not fit.
+    NoRoom,
+}
+
+/// Firmware a player may not be given with the app: its owner copies a
+/// file to it from a computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Firmware {
+    pub step: Step,
+    /// The file's name, and the folder on the player it goes in.
+    pub file: String,
+    pub folder: String,
 }
 
 /// What the radio reports about the connection it has. A field the

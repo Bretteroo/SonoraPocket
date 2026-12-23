@@ -1038,6 +1038,10 @@ pub struct App {
     shown_second: i64,
     /// The screen coming on, while it plays.
     pub(crate) boot: Option<crate::boot::Boot>,
+    /// What is under the wordmark on a player with no network yet.
+    pub(crate) setup: Option<crate::setup::Setup>,
+    /// It is on its way off the screen with the wordmark.
+    setup_went: bool,
     /// The ring of rooms, between frames.
     pub(crate) home: crate::ring::Home,
     /// The rooms' pictures, in the colors they were last made in.
@@ -1305,6 +1309,8 @@ impl App {
             dirty: true,
             shown_second: -1,
             boot: None,
+            setup: None,
+            setup_went: false,
             home: crate::ring::Home::default(),
             room_icons: crate::room_icon::Tinted::default(),
             row_glyphs: crate::row_glyph::Tinted::default(),
@@ -2674,18 +2680,68 @@ impl App {
     }
 
     /// What that screen says: a line, and the line under it that offers
-    /// OK, if any.
+    /// OK, if any. With no network to join the offer stands alone: a new
+    /// player has none, and nothing is wrong.
     /// Two steps on a player that joins Wi-Fi itself: connecting, then
     /// looking for the speakers once it is on a network.
     pub(crate) fn connecting_words(&self) -> (&str, Option<&'static str>) {
         if (self.wifi_known || self.wifi_expected) && self.wifi.connected.is_none() {
-            if self.wifi_known && (self.wifi.needed || self.forgotten.is_some()) {
-                return (self.t(Key::NoNetworkWords), Some(self.t(Key::ChooseNetworkWords)));
+            if self.network_offered() {
+                return ("", Some(self.t(Key::ChooseNetworkWords)));
             }
             return (self.t(Key::Connecting), None);
         }
         let offer = (self.wifi_known && self.searching_for >= SEARCH_HINT_AFTER).then_some(self.t(Key::OtherNetworkWords));
         (self.t(Key::SearchingWords), offer)
+    }
+
+    /// There is no network to join until the owner chooses one.
+    fn network_offered(&self) -> bool {
+        self.wifi_known && self.wifi.connected.is_none() && self.wifi.joining.is_none() && (self.wifi.needed || self.forgotten.is_some())
+    }
+
+    /// What is shown under the wordmark while the radio has no firmware or
+    /// there is no network to join: it comes on once the screen has, and
+    /// stays until the speakers are found. True if it is to be drawn again.
+    fn tick_setup(&mut self, dt: f32) -> bool {
+        let front = self.connecting_shown();
+        let firmware = self.wifi.firmware.clone();
+        if self.setup.is_none() {
+            if !front || !self.boot.as_ref().is_none_or(|b| b.settled()) || !(firmware.is_some() || self.network_offered()) {
+                return false;
+            }
+            crate::setup::load(&mut self.images);
+            self.setup = Some(crate::setup::Setup::new(firmware.clone()));
+        }
+        if !self.connecting() {
+            // Speakers: it goes as the wordmark rises off the screen.
+            if self.boot.is_none() {
+                if self.setup_went || self.stack.len() > 1 {
+                    self.setup = None;
+                    self.setup_went = false;
+                    crate::setup::unload(&mut self.images);
+                } else {
+                    self.boot = Some(crate::boot::Boot::leaving(&mut self.images));
+                }
+            }
+            self.setup_went = self.setup.is_some();
+            return true;
+        }
+        if !front {
+            return false;
+        }
+        let (line, offer) = self.connecting_words();
+        let alone = self.wifi.connected.is_none() && self.wifi.joining.is_none();
+        let mut said = crate::setup::Said { ready: false, line: line.to_owned(), offer: offer.unwrap_or_default().to_owned() };
+        let Some(setup) = &mut self.setup else { return false };
+        if alone && (setup.had_bar() || self.wifi.fresh) {
+            said.ready = true;
+            said.line.clear();
+        }
+        let changed = setup.set(firmware.as_ref(), said);
+        let moving = setup.moving();
+        setup.tick(dt);
+        changed || moving
     }
 
     /// The host joins Wi-Fi itself and will say how that stands: until it
@@ -2698,7 +2754,7 @@ impl App {
     /// The keys while that screen is in front: OK opens the networks once
     /// they are offered; nothing else does anything.
     fn connecting_input(&mut self, input: Input) {
-        if input == Input::Select && self.connecting_words().1.is_some() {
+        if input == Input::Select && self.wifi.firmware.is_none() && self.connecting_words().1.is_some() {
             self.wifi_shown = Some(self.stack.len());
             self.open_wifi();
         }
@@ -9683,6 +9739,7 @@ impl App {
                 dirty = true;
             }
         }
+        dirty |= self.tick_setup(real_dt);
         self.wheel_run.2 += real_dt;
         self.uptime += real_dt;
         self.next_retry = (self.next_retry - real_dt).max(0.0);
@@ -10068,7 +10125,7 @@ impl App {
             return Some(if self.dirty { 0.0 } else { 0.01 });
         }
         let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || self.spin.is_some() || self.spin_dim > 0.0 || (self.say_on.0 != 0 && self.say_age < SAY_IN);
-        if self.dirty || moving || turning || (self.style().picture != Picture::None && !self.dimmed) || self.fading.is_some() || self.boot.is_some() {
+        if self.dirty || moving || turning || (self.style().picture != Picture::None && !self.dimmed) || self.fading.is_some() || self.boot.is_some() || self.setup.as_ref().is_some_and(|s| s.moving()) {
             return Some(0.0);
         }
         if self.ring_shown() {
