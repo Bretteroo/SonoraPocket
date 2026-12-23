@@ -9,7 +9,7 @@ members = ["ui", "client", "update", "sim", "runtime", "devices/y2", "devices/y2
 default-members = ["ui", "client", "update", "sim"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false

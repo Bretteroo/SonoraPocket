@@ -11,7 +11,7 @@ body:
     attributes:
       label: Sonora Pocket version
       description: Shown in Settings, About Sonora Pocket.
-      placeholder: e.g. 0.0.2
+      placeholder: e.g. 0.0.3
     validations:
       required: true
   - type: dropdown
