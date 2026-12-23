@@ -1037,7 +1037,10 @@ impl ListScreen {
             draw_side_words(list, fonts, style, prose, left, self.prose_drop.get(), h, 1.0);
         } else if !prose.is_empty() {
             let column = w;
-            let text = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.86) };
+            // What an update brings is there to be read through; the rest
+            // (licenses, a sign-in's steps) is set smaller, to fit.
+            let k = if self.kind == Kind::UpdateChanges { 17.0 / 13.0 } else { 1.0 };
+            let text = TextStyle { size: 13.0 * k, weight: 400, color: style.ink.alpha(0.86) };
             let bold = TextStyle { weight: 700, color: style.ink, ..text };
             // Each line with the space above it; the page scrolls a line
             // at a time from `scroll`.
@@ -1052,19 +1055,19 @@ impl ListScreen {
                 let mut lines: Vec<(String, f32, bool)> = Vec::new();
                 for para in prose.split('\n').filter(|p| !p.trim().is_empty()) {
                     let (para, heading) = para.trim().strip_prefix(HEADING_MARK).map_or((para.trim(), false), |words| (words, true));
-                    let above = if heading { 30.0 } else { 24.0 };
+                    let above = if heading { 30.0 } else { 24.0 } * k;
                     for (n, line) in fonts.wrap(para, if heading { bold } else { text }, column - 34.0, 40).into_iter().enumerate() {
-                        lines.push((line, if n == 0 && !lines.is_empty() { above } else { 17.0 }, heading));
+                        lines.push((line, if n == 0 && !lines.is_empty() { above } else { 17.0 * k }, heading));
                     }
                 }
                 *wrapped = (key, lines);
             }
             let lines = &wrapped.1;
             let first = self.scroll.min(lines.len().saturating_sub(1));
-            let mut baseline = top + 12.0 - 17.0 + self.prose_drop.get();
+            let mut baseline = top + (12.0 - 17.0) * k + self.prose_drop.get();
             let mut fit = 0;
             for (line, gap, heading) in &lines[first.min(lines.len())..] {
-                let next = baseline + if fit == 0 { 17.0 } else { *gap };
+                let next = baseline + if fit == 0 { 17.0 * k } else { *gap };
                 if next > h - 8.0 {
                     break;
                 }
