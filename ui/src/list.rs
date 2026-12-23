@@ -794,6 +794,9 @@ impl Entry {
     }
 }
 
+/// Before a line of a page of words that is a heading, drawn bold.
+pub const HEADING_MARK: char = '\u{2}';
+
 pub struct ListScreen {
     pub id: u64,
     pub kind: Kind,
@@ -818,7 +821,7 @@ pub struct ListScreen {
     pub lines: std::cell::Cell<(usize, usize)>,
     /// The words last drawn, broken into lines, by what they were and how
     /// wide: a long page is not broken again for every frame.
-    wrapped: std::cell::RefCell<(u64, Vec<(String, f32)>)>,
+    wrapped: std::cell::RefCell<(u64, Vec<(String, f32, bool)>)>,
     /// How far down the page's words begin, below a picture drawn over
     /// them (a service's logo on its sign-in pages).
     pub prose_drop: std::cell::Cell<f32>,
@@ -991,6 +994,7 @@ impl ListScreen {
             let column = if alone { w } else if left > 0.0 { left } else { (w * 0.6).round() };
             // (Beside a list it is as large as the column's other words.)
             let text = TextStyle { size: if alone || left <= 0.0 { 13.0 } else { 14.0 }, weight: 400, color: style.ink.alpha(0.86) };
+            let bold = TextStyle { weight: 700, color: style.ink, ..text };
             // Each line with the space above it; alone, the page scrolls
             // a line at a time from `scroll`.
             let key = {
@@ -1001,10 +1005,12 @@ impl ListScreen {
             };
             let mut wrapped = self.wrapped.borrow_mut();
             if wrapped.0 != key || wrapped.1.is_empty() {
-                let mut lines: Vec<(String, f32)> = Vec::new();
+                let mut lines: Vec<(String, f32, bool)> = Vec::new();
                 for para in prose.split('\n').filter(|p| !p.trim().is_empty()) {
-                    for (n, line) in fonts.wrap(para.trim(), text, column - 34.0, 40).into_iter().enumerate() {
-                        lines.push((line, if n == 0 && !lines.is_empty() { 24.0 } else { 17.0 }));
+                    let (para, heading) = para.trim().strip_prefix(HEADING_MARK).map_or((para.trim(), false), |words| (words, true));
+                    let above = if heading { 30.0 } else { 24.0 };
+                    for (n, line) in fonts.wrap(para, if heading { bold } else { text }, column - 34.0, 40).into_iter().enumerate() {
+                        lines.push((line, if n == 0 && !lines.is_empty() { above } else { 17.0 }, heading));
                     }
                 }
                 *wrapped = (key, lines);
@@ -1013,13 +1019,13 @@ impl ListScreen {
             let first = if alone { self.scroll.min(lines.len().saturating_sub(1)) } else { 0 };
             let mut baseline = top + 12.0 - 17.0 + self.prose_drop.get();
             let mut fit = 0;
-            for (line, gap) in &lines[first.min(lines.len())..] {
+            for (line, gap, heading) in &lines[first.min(lines.len())..] {
                 let next = baseline + if fit == 0 { 17.0 } else { *gap };
                 if next > h - 8.0 {
                     break;
                 }
                 baseline = next;
-                fonts.draw(list, line, 18.0, baseline, text);
+                fonts.draw(list, line, 18.0, baseline, if *heading { bold } else { text });
                 fit += 1;
             }
             self.lines.set((lines.len(), fit));

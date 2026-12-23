@@ -58,8 +58,9 @@
 //!                     as the made-up household's own are. `state` is the
 //!                     household itself, and `file:PATH` as the answer for a
 //!                     picture is that picture
-//!   --update VERSION  a version found to offer, with the changelog's words
-//!                     for all it holds
+//!   --update VERSION  a version found to offer, with made-up notes, or with
+//!                     --notes FILE those in the file (a `## VERSION`, then
+//!                     the release's own words)
 //!   --split-rings     S1 and S2 rooms on rings of their own
 
 mod cover;
@@ -330,8 +331,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => {}
     }
     if let Some(version) = value("--update") {
-        let log = include_str!("../../CHANGELOG.md");
-        host.app.set_update_changes(log.find("\n## ").map_or("", |at| &log[at + 1..]).to_owned());
+        host.app.set_update_changes(match value("--notes") {
+            Some(file) => std::fs::read_to_string(file)?,
+            None => format!("## {version}\n- Something new.\n- Something mended.\n"),
+        });
         host.app.set_update(sonora_ui::app::Update::Available(version.clone()));
     }
     if flag("--fm") || flag("--fm-slow") {

@@ -2347,7 +2347,7 @@ fn an_updates_changes_can_be_read_before_it_is_installed() {
     focus(&mut app, "What's new?");
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::UpdateChanges);
-    assert_eq!(app.prose(list(&app)), "Version 9.9.9\n\u{2022} One thing.\n\u{2022} Another.\nVersion 9.9.8\n\u{2022} An older one.");
+    assert_eq!(app.prose(list(&app)), "\u{2}Version 9.9.9\n\u{2022} One thing.\n\u{2022} Another.\n\u{2}Version 9.9.8\n\u{2022} An older one.");
     assert!(app.take_host_actions().is_empty(), "reading installs nothing");
     // Back is the offer again, still to be answered.
     keys(&mut app, &[Input::Back]);

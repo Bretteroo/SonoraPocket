@@ -55,9 +55,8 @@ pub const PROGRAM: &str = "sonora-pocket";
 const RELEASE_KEY: &str = include_str!("../release-key.pub");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MANIFEST_LIMIT: u64 = 64 * 1024;
-/// The changelog in a package, and how much of one is read.
-const CHANGES: &str = "CHANGELOG.md";
-const CHANGES_LIMIT: u64 = 64 * 1024;
+/// How much of the list of releases and their notes is read.
+const NOTES_LIMIT: u64 = 1024 * 1024;
 const PART_LIMIT: u64 = 400 * 1024 * 1024;
 /// Starts without a healthy run before the version before is put back.
 const START_LIMIT: u32 = 3;
@@ -79,8 +78,8 @@ impl System {
 }
 
 pub enum News {
-    /// What the version about to be offered changes, from its changelog;
-    /// nothing if its release has none.
+    /// What the version about to be offered changes, from the
+    /// releases' notes; nothing if there are none.
     Changes(String),
     State(Update),
     /// The place this player follows has a newer version, for `install_it`.
@@ -265,33 +264,59 @@ fn package_manifest(url: &str, device: &str, key: &str, fetch: &dyn Fn(Stretch) 
     Ok(manifest)
 }
 
-/// What the package's changelog says of the versions after `than`, up to
-/// `to`. It is words to read and no more: the release key signs only what
-/// is installed.
-fn package_changes(than: &str, to: &str, fetch: &dyn Fn(Stretch) -> Result<Vec<u8>, String>) -> Result<String, String> {
-    let members = package_members(fetch)?;
-    let member = members.iter().find(|m| m.name == CHANGES && m.stored && m.size > 0).ok_or("the package has no changelog")?;
-    let text = fetch(Stretch::From(member_start(member, fetch)?, member.size.min(CHANGES_LIMIT)))?;
-    Ok(changes_between(&String::from_utf8_lossy(&text), than, to))
+/// Where the releases at `releases` are listed with their notes, for a
+/// program to read: GitHub's API, or a GitHub of one's own's.
+fn notes_url(releases: &str) -> Option<String> {
+    let (scheme, rest) = releases.trim_end_matches('/').split_once("://")?;
+    let (host, project) = rest.split_once('/')?;
+    let api = if host == "github.com" { "api.github.com".to_owned() } else { format!("{host}/api/v3") };
+    Some(format!("{scheme}://{api}/repos/{project}?per_page=30"))
 }
 
-/// The sections of a changelog (`## VERSION` and what follows it) for the
-/// versions after `than`, up to `to`.
-fn changes_between(changelog: &str, than: &str, to: &str) -> String {
+/// The notes of the releases after `than`, up to `to`, as their pages have
+/// them. They are words to read and no more: the release key signs only
+/// what is installed.
+fn release_notes(releases: &str, than: &str, to: &str) -> Result<String, String> {
+    let url = notes_url(releases).ok_or("the releases have no notes")?;
+    let response = agent().get(&url).set("Accept", "application/vnd.github+json").call().map_err(short)?;
+    let mut text = Vec::new();
+    response.into_reader().take(NOTES_LIMIT).read_to_end(&mut text).map_err(|e| e.kind().to_string())?;
+    notes_between(&text, than, to)
+}
+
+/// The notes in a list of releases of the versions after `than`, up to
+/// `to`, newest first: `## VERSION`, then that release's own words, their
+/// headings one step down. The files a release lists are for whoever
+/// installs from a computer, and are left out.
+fn notes_between(listed: &[u8], than: &str, to: &str) -> Result<String, String> {
+    let listed: Vec<Value> = serde_json::from_slice(listed).map_err(|_| "the release notes are not readable".to_owned())?;
     let (than, to) = (version_key(than), version_key(to));
-    let mut wanted = false;
+    let mut wanted: Vec<(Vec<u64>, &str, &str)> = listed
+        .iter()
+        .filter(|r| !["draft", "prerelease"].iter().any(|k| r.get(k).and_then(Value::as_bool) == Some(true)))
+        .filter_map(|r| {
+            let version = r.get("tag_name")?.as_str()?.strip_prefix('v')?;
+            Some((version_key(version), version, r.get("body")?.as_str()?))
+        })
+        .filter(|(key, _, body)| *key > than && *key <= to && !body.trim().is_empty())
+        .collect();
+    wanted.sort_by(|a, b| b.0.cmp(&a.0));
     let mut out = String::new();
-    for line in changelog.lines() {
-        if let Some(version) = line.strip_prefix("## ") {
-            let version = version_key(version.trim());
-            wanted = version > than && version <= to;
-        }
-        if wanted {
-            out.push_str(line);
-            out.push('\n');
+    for (_, version, body) in wanted {
+        out.push_str(&format!("## {version}\n"));
+        let mut files = false;
+        for line in body.lines() {
+            if let Some(heading) = line.strip_prefix("## ") {
+                files = heading.trim() == "Files";
+            }
+            if !files {
+                out.push_str(if line.starts_with("## ") { "#" } else { "" });
+                out.push_str(line);
+                out.push('\n');
+            }
         }
     }
-    out
+    Ok(out)
 }
 
 /// A stretch of what `url` names, over the network.
@@ -567,8 +592,7 @@ impl Updater {
         let (system, device) = (self.system.clone(), self.device.clone());
         let refused = fs::read_to_string(self.root.join("state/refused")).ok().map(|s| s.trim().to_owned());
         thread::spawn(move || {
-            let package = latest_package(RELEASES, &device);
-            let result = package.clone().and_then(|url| fetch_manifest(&url, &device, RELEASE_KEY));
+            let result = latest_package(RELEASES, &device).and_then(|url| fetch_manifest(&url, &device, RELEASE_KEY));
             let state = match result {
                 // A version that was installed and failed is not offered again.
                 Ok(manifest) if refused.as_deref() == Some(manifest.version.as_str()) => {
@@ -585,9 +609,9 @@ impl Updater {
                 }
                 Ok(manifest) if version_key(&manifest.version) > version_key(VERSION) => {
                     let version = manifest.version.clone();
-                    // A changelog that can't be read keeps no one from
-                    // the update.
-                    let changes = package.and_then(|url| package_changes(VERSION, &version, &|stretch| fetch_stretch(&url, stretch))).unwrap_or_else(|why| {
+                    // Notes that can't be read keep no one from the
+                    // update.
+                    let changes = release_notes(RELEASES, VERSION, &version).unwrap_or_else(|why| {
                         eprintln!("update: no changes to show: {why}");
                         String::new()
                     });
@@ -800,7 +824,6 @@ mod tests {
             ("manifest-y2.json", TEST_MANIFEST.as_bytes()),
             (&runtime_name, &runtime),
             ("LICENSE", b"the license"),
-            (CHANGES, b"# Changelog\n\n## 9.9.9\n\n- New.\n\n## 9.9.8\n\n- Old.\n"),
         ];
         let zip = package(&files);
         let url = package_url("https://example.com/releases/", "v9.9.9", "y2").unwrap();
@@ -815,10 +838,6 @@ mod tests {
             let at = part.at.unwrap() as usize;
             assert_eq!(&zip[at..at + part.size as usize], data.as_slice());
         }
-        // Its changelog, only as far back as what this player has; a package
-        // with none says so.
-        assert_eq!(package_changes("9.9.8", "9.9.9", &|s| stretch_of(&zip, s)).unwrap(), "## 9.9.9\n\n- New.\n\n");
-        assert!(package_changes("9.9.8", "9.9.9", &|s| stretch_of(&package(&files[..4]), s)).is_err());
         // A package for another player, or one changed on the way, gives nothing.
         assert!(package_manifest(&url, "other", TEST_KEY, &|s| stretch_of(&zip, s)).is_err());
         let mut cut = zip.clone();
@@ -847,6 +866,7 @@ mod tests {
     fn the_newest_release_is_found() {
         let at = std::env::var("SONORA_POCKET_RELEASES_AT").expect("SONORA_POCKET_RELEASES_AT names a project's releases");
         println!("{:?}", latest_package(&at, "y2"));
+        println!("{}", release_notes(&at, "0", "9999").unwrap());
     }
 
     /// A release's package, before it is published: the update in it is
@@ -876,19 +896,22 @@ mod tests {
     }
 
     #[test]
-    fn changes_are_those_since_the_version_here() {
-        let log = "# Changelog\n\nWords.\n\n## 0.0.10\n- c\n## 0.0.9\n- b\n## 0.0.2\n- a\n";
-        assert_eq!(changes_between(log, "0.0.2+20261222204629", "0.0.9"), "## 0.0.9\n- b\n");
-        assert_eq!(changes_between(log, "0.0.2", "0.0.10"), "## 0.0.10\n- c\n## 0.0.9\n- b\n");
-        assert_eq!(changes_between(log, "0.0.10", "0.0.10"), "");
-    }
-
-    /// The changelog at the repository's top has a section for this version.
-    #[test]
-    fn the_changelog_reads_as_sections() {
-        let log = include_str!("../../CHANGELOG.md");
-        assert!(changes_between(log, "0.0.1", "0.0.2").starts_with("## 0.0.2\n"));
-        assert!(log.lines().any(|l| l.strip_prefix("## ") == Some(VERSION)), "no section for {VERSION}");
+    fn the_notes_are_those_of_the_releases_since_the_version_here() {
+        assert_eq!(notes_url("https://github.com/o/r/releases").unwrap(), "https://api.github.com/repos/o/r/releases?per_page=30");
+        assert_eq!(notes_url("http://localhost:1/o/r/releases/").unwrap(), "http://localhost:1/api/v3/repos/o/r/releases?per_page=30");
+        let listed = serde_json::json!([
+            { "tag_name": "v0.0.9", "body": "Words.\r\n\r\n## What's new\r\n- b\r\n\r\n## Files\r\n\r\n### A player\r\n- `a.zip`\r\n\r\n## Fixes\r\n- f" },
+            { "tag_name": "v0.0.10", "body": "- c", "draft": false, "prerelease": false },
+            { "tag_name": "v0.0.8", "body": "- early", "prerelease": true },
+            { "tag_name": "v0.0.7", "body": null },
+            { "tag_name": "v0.0.2", "body": "- a" },
+        ])
+        .to_string();
+        let nine = "## 0.0.9\nWords.\n\n### What's new\n- b\n\n### Fixes\n- f\n";
+        assert_eq!(notes_between(listed.as_bytes(), "0.0.2+20261222204629", "0.0.9").unwrap(), nine);
+        assert_eq!(notes_between(listed.as_bytes(), "0.0.2", "0.0.10").unwrap(), format!("## 0.0.10\n- c\n{nine}"));
+        assert_eq!(notes_between(listed.as_bytes(), "0.0.10", "0.0.10").unwrap(), "");
+        assert!(notes_between(b"{}", "0.0.2", "0.0.9").is_err());
     }
 
     #[test]

@@ -931,7 +931,7 @@ pub struct App {
     volume_local: Option<(i32, f32)>,
     pub(crate) toast: String,
     update: Update,
-    /// What the version found changes, as its changelog says it.
+    /// What the version found changes, as the releases' notes say it.
     update_changes: String,
     pub(crate) wifi: Wifi,
     /// The host has said something about Wi-Fi: it is the one that joins
@@ -2651,8 +2651,9 @@ impl App {
     }
 
 
-    /// What the version about to be offered changes: the changelog's own
-    /// sections, or nothing if the release has none. Told before the offer.
+    /// What the version about to be offered changes: the notes of each release
+    /// since this one under a `## VERSION`, or nothing if there are none.
+    /// Told before the offer.
     pub fn set_update_changes(&mut self, changes: String) {
         self.update_changes = changes;
     }

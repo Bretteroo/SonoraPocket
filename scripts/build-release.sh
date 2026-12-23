@@ -56,11 +56,6 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$top/Cargo.toml" | head -1)
 # the next real release: 0.1.0+20261213153000 comes after 0.1.0 and before
 # 0.1.1.
 [ -z "${DEV_BUILD:-}" ] || version="$version+$(date -u +%Y%m%d%H%M%S)"
-# What a release changes is offered to read before it is installed.
-if [ -z "${DEV_BUILD:-}" ] && ! grep -qxF "## $version" "$top/CHANGELOG.md"; then
-    echo "CHANGELOG.md has no section for $version" >&2
-    exit 1
-fi
 [ -d "$top/sonora-src/app/backend" ] || { echo "run scripts/fetch-sonora.sh first" >&2; exit 1; }
 [ -f "$key" ] || { echo "no release key at $key" >&2; exit 1; }
 have=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | xxd -p -c 64)
@@ -165,14 +160,13 @@ cat > "$dist/manifest-$device.json" <<JSON
 }
 JSON
 rm -rf "$work"
-# A release's update: the manifest, the two archives and the changelog, which
-# the updater shows from before it installs, in one zip, kept
+# A release's update: the manifest and the two archives in one zip, kept
 # as they are (not compressed), so the updater fetches each one by itself
 # as a stretch of the file. It is the file players update from; a build
 # sent to a player being worked on is read from dist/ as it lies.
 if [ -z "${DEV_BUILD:-}" ]; then
     update_zip="$dist/$name-update-$version.zip"
-    python3 -I - "$update_zip" "$dist/manifest-$device.json" "$dist/$app_file" "$dist/$runtime_file" "$top/CHANGELOG.md" <<'PY'
+    python3 -I - "$update_zip" "$dist/manifest-$device.json" "$dist/$app_file" "$dist/$runtime_file" <<'PY'
 import os, sys, zipfile
 out, *files = sys.argv[1:]
 with zipfile.ZipFile(out + ".part", "w", zipfile.ZIP_STORED) as z:
