@@ -360,6 +360,8 @@ pub struct Settings {
     /// On the ring, S1 rooms inside and S2 rooms on a ring of their own.
     pub split_rings: bool,
     pub invert_wheel: bool,
+    /// The most frames drawn in a second: 60, or 30 to save the battery.
+    pub frame_rate: u8,
     /// The frame rate is shown in the status line.
     pub debug: bool,
     /// Lyrics may be looked up (the owner has read what that sends).
@@ -432,6 +434,7 @@ impl Default for Settings {
             room_name: String::new(),
             split_rings: false,
             invert_wheel: false,
+            frame_rate: 60,
             debug: false,
             lyrics_agreed: false,
             sounds: "on".to_owned(),
@@ -1493,7 +1496,10 @@ impl App {
             // passed, so a quick picture does not keep the cores busy.
             let generation = self.motion_generation;
             let done = worker.take().filter(|(g, _)| *g == generation).map(|(_, image)| image);
-            if !worker.busy() && (done.is_some() || self.motion_run.since_offer >= MOTION_WORKER_GAP) {
+            // Saving the battery, it is always that long: the pictures are
+            // most of the work, and each still fades into the next.
+            let sparing = self.settings.frame_rate < 60;
+            if !worker.busy() && ((done.is_some() && !sparing) || self.motion_run.since_offer >= MOTION_WORKER_GAP) {
                 worker.offer(generation, engine, w, h, screen_w, screen_h, quiet);
                 self.motion_run.since_offer = 0.0;
             }
@@ -3624,6 +3630,7 @@ impl App {
                 Entry::opens(t(Key::ScreenOffWords), Kind::DisplaySleepPair).say(t(Key::SayDisplaySleep)),
                 Entry::opens(t(Key::KeepNowWords), Kind::KeepNowPair).say(t(Key::SayKeepNowWords)),
                 Entry::opens(t(Key::DeviceSleepWords), Kind::DeviceSleepChoices).value(sleep_label(self.locale(), self.settings.device_sleep)).say(t(Key::SayDeviceSleepWords)),
+                Entry::new(t(Key::FrameRateWords), Action::FrameRate).value(format!("{} fps", self.settings.frame_rate)).say(t(Key::SayFrameRateWords)),
             ]
             .into_iter()
             .filter(|e| self.can_sleep() || !matches!(&e.action, Action::Open(Kind::DeviceSleepChoices, _)))
@@ -9602,6 +9609,10 @@ impl App {
             }
             Action::InvertWheel => {
                 self.settings.invert_wheel = !self.settings.invert_wheel;
+                self.changed_settings();
+            }
+            Action::FrameRate => {
+                self.settings.frame_rate = if self.settings.frame_rate == 30 { 60 } else { 30 };
                 self.changed_settings();
             }
             Action::Debug => {

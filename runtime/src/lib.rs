@@ -88,10 +88,9 @@ use sonora_ui::text::Fonts;
 
 use device::{Ask, Device, Panel, Platform};
 
-/// The shortest gap from one frame's start to the next. The panel sets the
-/// pace (about 63 Hz; presenting waits for it), and this floor only guards
-/// against a flip that returns early.
-const FRAME: Duration = Duration::from_millis(12);
+/// A frame is drawn this much before it is due, since the wait for it is in
+/// whole milliseconds.
+const EARLY: Duration = Duration::from_millis(1);
 /// How often to look for a new version, and how soon after starting.
 const UPDATE_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
 const UPDATE_FIRST: Duration = Duration::from_secs(90);
@@ -523,6 +522,8 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
 
     let started = Instant::now();
     let mut last_tick = started;
+    let mut next_frame = started;
+    let mut last_rest = started;
     let mut last_look = started - LOOK_EVERY;
     let mut last_cable = started;
     let mut next_key = started + Duration::from_secs_f32(settle * 2.0);
@@ -995,7 +996,8 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // refuses while a cable is in, so then it is not asked.
         if let Some(platform) = platform.as_ref().filter(|_| !scripted && seconds.is_none()) {
             let free = !screen.lit && screen.prepared.is_none() && streaming.is_none() && !playing_here && !platform.on_cable();
-            if app.rest((now - last_tick).as_secs_f32(), free) {
+            let passed = std::mem::replace(&mut last_rest, now);
+            if app.rest((now - passed).as_secs_f32(), free) {
                 eprintln!("asking to sleep");
                 platform.awake("requested");
                 platform.request_sleep();
@@ -1008,10 +1010,20 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             fps_count = 0;
             fps_since = now;
         }
-        let dt = (now - last_tick).as_secs_f32();
-        last_tick = now;
-        app.set_clock(sonora_client::host::now_utc());
-        let draw = app.tick(dt);
+        // No more frames than the owner wants. The panel refreshes a little
+        // faster than 60 times a second, so without this it sets the pace.
+        // A frame's time is counted from when it was due, not from when it
+        // was drawn, or each would be a refresh late.
+        let due = now + EARLY >= next_frame;
+        let mut draw = false;
+        if due {
+            let step = Duration::from_secs(1) / u32::from(app.settings().frame_rate.clamp(10, 60));
+            next_frame = if now > next_frame + step { now + step } else { next_frame + step };
+            let dt = (now - last_tick).as_secs_f32();
+            last_tick = now;
+            app.set_clock(sonora_client::host::now_utc());
+            draw = app.tick(dt);
+        }
         // The tick may have asked for pictures or list pages.
         send(&mut app, &client, read_only, room_wanted.as_ref().map(|_| room_held.as_deref().unwrap_or("\u{0}")), &mut start_log);
         if draw && screen.lit {
@@ -1065,7 +1077,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         let wake = app.wake_in().filter(|_| screen.lit);
         let moving = wake.is_some_and(|w| w < 0.1);
         let mut wait = match wake {
-            Some(seconds) => Duration::from_secs_f32(seconds).max(FRAME.saturating_sub(now.elapsed())),
+            Some(seconds) => Duration::from_secs_f32(seconds).max(next_frame.saturating_duration_since(Instant::now())),
             None => IDLE_WAKE,
         };
         if let Some(timer) = key_timer {

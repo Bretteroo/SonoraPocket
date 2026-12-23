@@ -89,7 +89,9 @@
     "pocket.setupRejectedWords": "Copy the {file} named in the installation guide.",
     "pocket.setupNoRoom": "That file is too big",
     "pocket.setupNoRoomWords": "There isn't enough space for it. Use the {file} named in the installation guide.",
-    "pocket.setupReady": "Ready to go!"
+    "pocket.setupReady": "Ready to go!",
+    "pocket.frameRate": "Frame Rate",
+    "pocket.sayFrameRate": "How many times a second the screen is drawn. At 30 the battery lasts longer, and motion is less smooth."
   },
   "cs-CZ": {
     "pocket.thisDevice": "Toto zařízení",
@@ -181,7 +183,9 @@
     "pocket.setupRejectedWords": "Zkopírujte soubor {file} uvedený v pokynech.",
     "pocket.setupNoRoom": "Soubor je příliš velký",
     "pocket.setupNoRoomWords": "Není pro něj dost místa. Použijte soubor {file} uvedený v pokynech.",
-    "pocket.setupReady": "Vše je připraveno!"
+    "pocket.setupReady": "Vše je připraveno!",
+    "pocket.frameRate": "Snímková frekvence",
+    "pocket.sayFrameRate": "Kolikrát za sekundu se obrazovka vykreslí. Při 30 vydrží baterie déle a pohyb je méně plynulý."
   },
   "da-DK": {
     "pocket.thisDevice": "Denne enhed",
@@ -273,7 +277,9 @@
     "pocket.setupRejectedWords": "Kopiér den {file}, der er nævnt i vejledningen.",
     "pocket.setupNoRoom": "Filen er for stor",
     "pocket.setupNoRoomWords": "Der er ikke plads nok til den. Brug den {file}, der er nævnt i vejledningen.",
-    "pocket.setupReady": "Klar til brug!"
+    "pocket.setupReady": "Klar til brug!",
+    "pocket.frameRate": "Billedhastighed",
+    "pocket.sayFrameRate": "Hvor mange gange i sekundet skærmen tegnes. Ved 30 holder batteriet længere, og bevægelser er mindre jævne."
   },
   "de-DE": {
     "pocket.thisDevice": "Dieses Gerät",
@@ -365,7 +371,9 @@
     "pocket.setupRejectedWords": "Kopiere die in der Anleitung genannte Datei {file}.",
     "pocket.setupNoRoom": "Diese Datei ist zu groß",
     "pocket.setupNoRoomWords": "Dafür ist nicht genug Platz. Verwende die in der Anleitung genannte Datei {file}.",
-    "pocket.setupReady": "Alles bereit!"
+    "pocket.setupReady": "Alles bereit!",
+    "pocket.frameRate": "Bildrate",
+    "pocket.sayFrameRate": "Wie oft pro Sekunde der Bildschirm gezeichnet wird. Bei 30 hält der Akku länger, und Bewegungen sind weniger flüssig."
   },
   "es-ES": {
     "pocket.thisDevice": "Este dispositivo",
@@ -457,7 +465,9 @@
     "pocket.setupRejectedWords": "Copia el {file} que se indica en las instrucciones.",
     "pocket.setupNoRoom": "Ese archivo es demasiado grande",
     "pocket.setupNoRoomWords": "No hay espacio suficiente. Usa el {file} que se indica en las instrucciones.",
-    "pocket.setupReady": "¡Todo listo!"
+    "pocket.setupReady": "¡Todo listo!",
+    "pocket.frameRate": "Fotogramas por segundo",
+    "pocket.sayFrameRate": "Cuántas veces por segundo se dibuja la pantalla. Con 30, la batería dura más y el movimiento es menos fluido."
   },
   "fi-FI": {
     "pocket.thisDevice": "Tämä laite",
@@ -549,7 +559,9 @@
     "pocket.setupRejectedWords": "Kopioi ohjeissa mainittu {file}.",
     "pocket.setupNoRoom": "Tiedosto on liian suuri",
     "pocket.setupNoRoomWords": "Sille ei ole tarpeeksi tilaa. Käytä ohjeissa mainittua tiedostoa {file}.",
-    "pocket.setupReady": "Valmiina!"
+    "pocket.setupReady": "Valmiina!",
+    "pocket.frameRate": "Kuvataajuus",
+    "pocket.sayFrameRate": "Kuinka monta kertaa sekunnissa näyttö piirretään. Arvolla 30 akku kestää pidempään, mutta liike on vähemmän sulavaa."
   },
   "fr-FR": {
     "pocket.thisDevice": "Cet appareil",
@@ -641,7 +653,9 @@
     "pocket.setupRejectedWords": "Copiez le fichier {file} indiqué dans les instructions.",
     "pocket.setupNoRoom": "Ce fichier est trop volumineux",
     "pocket.setupNoRoomWords": "L'espace est insuffisant. Utilisez le fichier {file} indiqué dans les instructions.",
-    "pocket.setupReady": "Tout est prêt !"
+    "pocket.setupReady": "Tout est prêt !",
+    "pocket.frameRate": "Images par seconde",
+    "pocket.sayFrameRate": "Nombre de fois par seconde où l'écran est dessiné. À 30, la batterie dure plus longtemps et les mouvements sont moins fluides."
   },
   "hu-HU": {
     "pocket.thisDevice": "Ez az eszköz",
@@ -733,7 +747,9 @@
     "pocket.setupRejectedWords": "Másolja át az útmutatóban megnevezett {file} fájlt.",
     "pocket.setupNoRoom": "Ez a fájl túl nagy",
     "pocket.setupNoRoomWords": "Nincs elég hely a számára. Használja az útmutatóban megnevezett {file} fájlt.",
-    "pocket.setupReady": "Minden készen áll!"
+    "pocket.setupReady": "Minden készen áll!",
+    "pocket.frameRate": "Képkockasebesség",
+    "pocket.sayFrameRate": "Hányszor rajzolódik ki a képernyő másodpercenként. 30-nál tovább bírja az akkumulátor, de a mozgás kevésbé folyamatos."
   },
   "it-IT": {
     "pocket.thisDevice": "Questo dispositivo",
@@ -825,7 +841,9 @@
     "pocket.setupRejectedWords": "Copia il file {file} indicato nelle istruzioni.",
     "pocket.setupNoRoom": "Quel file è troppo grande",
     "pocket.setupNoRoomWords": "Non c'è abbastanza spazio. Usa il file {file} indicato nelle istruzioni.",
-    "pocket.setupReady": "Tutto pronto!"
+    "pocket.setupReady": "Tutto pronto!",
+    "pocket.frameRate": "Fotogrammi al secondo",
+    "pocket.sayFrameRate": "Quante volte al secondo viene disegnato lo schermo. A 30 la batteria dura di più e i movimenti sono meno fluidi."
   },
   "ja-JP": {
     "pocket.thisDevice": "このデバイス",
@@ -917,7 +935,9 @@
     "pocket.setupRejectedWords": "手順に記載されている{file}をコピーしてください。",
     "pocket.setupNoRoom": "ファイルが大きすぎます",
     "pocket.setupNoRoomWords": "空き容量が足りません。手順に記載されている{file}を使用してください。",
-    "pocket.setupReady": "準備ができました"
+    "pocket.setupReady": "準備ができました",
+    "pocket.frameRate": "フレームレート",
+    "pocket.sayFrameRate": "画面を1秒間に描画する回数です。30にするとバッテリーが長持ちしますが、動きの滑らかさは下がります。"
   },
   "ko-KR": {
     "pocket.thisDevice": "이 기기",
@@ -1009,7 +1029,9 @@
     "pocket.setupRejectedWords": "안내에 나온 {file} 파일을 복사하세요.",
     "pocket.setupNoRoom": "파일이 너무 큽니다",
     "pocket.setupNoRoomWords": "공간이 부족합니다. 안내에 나온 {file} 파일을 사용하세요.",
-    "pocket.setupReady": "준비 완료!"
+    "pocket.setupReady": "준비 완료!",
+    "pocket.frameRate": "프레임 속도",
+    "pocket.sayFrameRate": "화면을 1초에 그리는 횟수입니다. 30으로 설정하면 배터리가 더 오래가지만 움직임이 덜 부드럽습니다."
   },
   "nb-NO": {
     "pocket.thisDevice": "Denne enheten",
@@ -1101,7 +1123,9 @@
     "pocket.setupRejectedWords": "Kopier filen {file} som er nevnt i veiledningen.",
     "pocket.setupNoRoom": "Filen er for stor",
     "pocket.setupNoRoomWords": "Det er ikke nok plass til den. Bruk filen {file} som er nevnt i veiledningen.",
-    "pocket.setupReady": "Klar til bruk!"
+    "pocket.setupReady": "Klar til bruk!",
+    "pocket.frameRate": "Bildefrekvens",
+    "pocket.sayFrameRate": "Hvor mange ganger i sekundet skjermen tegnes. Ved 30 varer batteriet lenger, og bevegelser er mindre jevne."
   },
   "nl-NL": {
     "pocket.thisDevice": "Dit apparaat",
@@ -1193,7 +1217,9 @@
     "pocket.setupRejectedWords": "Kopieer het bestand {file} dat in de instructies staat.",
     "pocket.setupNoRoom": "Dat bestand is te groot",
     "pocket.setupNoRoomWords": "Er is niet genoeg ruimte voor. Gebruik het bestand {file} dat in de instructies staat.",
-    "pocket.setupReady": "Klaar voor gebruik!"
+    "pocket.setupReady": "Klaar voor gebruik!",
+    "pocket.frameRate": "Beeldsnelheid",
+    "pocket.sayFrameRate": "Hoe vaak per seconde het scherm wordt getekend. Bij 30 gaat de batterij langer mee en is beweging minder vloeiend."
   },
   "pl-PL": {
     "pocket.thisDevice": "To urządzenie",
@@ -1285,7 +1311,9 @@
     "pocket.setupRejectedWords": "Skopiuj plik {file} wskazany w instrukcjach.",
     "pocket.setupNoRoom": "Ten plik jest za duży",
     "pocket.setupNoRoomWords": "Brakuje na niego miejsca. Użyj pliku {file} wskazanego w instrukcjach.",
-    "pocket.setupReady": "Wszystko gotowe!"
+    "pocket.setupReady": "Wszystko gotowe!",
+    "pocket.frameRate": "Liczba klatek",
+    "pocket.sayFrameRate": "Ile razy na sekundę rysowany jest ekran. Przy 30 bateria działa dłużej, a ruch jest mniej płynny."
   },
   "pt-BR": {
     "pocket.thisDevice": "Este dispositivo",
@@ -1377,7 +1405,9 @@
     "pocket.setupRejectedWords": "Copie o arquivo {file} indicado nas instruções.",
     "pocket.setupNoRoom": "Esse arquivo é grande demais",
     "pocket.setupNoRoomWords": "Não há espaço suficiente. Use o arquivo {file} indicado nas instruções.",
-    "pocket.setupReady": "Tudo pronto!"
+    "pocket.setupReady": "Tudo pronto!",
+    "pocket.frameRate": "Quadros por segundo",
+    "pocket.sayFrameRate": "Quantas vezes por segundo a tela é desenhada. Com 30, a bateria dura mais e o movimento fica menos suave."
   },
   "pt-PT": {
     "pocket.thisDevice": "Este dispositivo",
@@ -1469,7 +1499,9 @@
     "pocket.setupRejectedWords": "Copie o ficheiro {file} indicado nas instruções.",
     "pocket.setupNoRoom": "Esse ficheiro é demasiado grande",
     "pocket.setupNoRoomWords": "Não há espaço suficiente. Utilize o ficheiro {file} indicado nas instruções.",
-    "pocket.setupReady": "Tudo pronto!"
+    "pocket.setupReady": "Tudo pronto!",
+    "pocket.frameRate": "Fotogramas por segundo",
+    "pocket.sayFrameRate": "Quantas vezes por segundo o ecrã é desenhado. Com 30, a bateria dura mais e o movimento é menos fluido."
   },
   "sv-SE": {
     "pocket.thisDevice": "Den här enheten",
@@ -1561,7 +1593,9 @@
     "pocket.setupRejectedWords": "Kopiera den {file} som anges i instruktionerna.",
     "pocket.setupNoRoom": "Filen är för stor",
     "pocket.setupNoRoomWords": "Det finns inte tillräckligt med plats. Använd den {file} som anges i instruktionerna.",
-    "pocket.setupReady": "Allt är klart!"
+    "pocket.setupReady": "Allt är klart!",
+    "pocket.frameRate": "Bildfrekvens",
+    "pocket.sayFrameRate": "Hur många gånger i sekunden skärmen ritas. Vid 30 räcker batteriet längre och rörelser blir mindre mjuka."
   },
   "uk-UA": {
     "pocket.thisDevice": "Цей пристрій",
@@ -1653,7 +1687,9 @@
     "pocket.setupRejectedWords": "Скопіюйте файл {file}, указаний в інструкціях.",
     "pocket.setupNoRoom": "Цей файл завеликий",
     "pocket.setupNoRoomWords": "Для нього недостатньо місця. Використайте файл {file}, указаний в інструкціях.",
-    "pocket.setupReady": "Усе готово!"
+    "pocket.setupReady": "Усе готово!",
+    "pocket.frameRate": "Частота кадрів",
+    "pocket.sayFrameRate": "Скільки разів на секунду малюється екран. При 30 батарея працює довше, але рух менш плавний."
   },
   "zh-CN": {
     "pocket.thisDevice": "本设备",
@@ -1745,7 +1781,9 @@
     "pocket.setupRejectedWords": "请拷贝说明中指定的 {file}。",
     "pocket.setupNoRoom": "该文件太大",
     "pocket.setupNoRoomWords": "空间不足。请使用说明中指定的 {file}。",
-    "pocket.setupReady": "准备就绪！"
+    "pocket.setupReady": "准备就绪！",
+    "pocket.frameRate": "帧率",
+    "pocket.sayFrameRate": "屏幕每秒绘制的次数。设为 30 时电池更耐用，但动画没有那么流畅。"
   },
   "zh-TW": {
     "pocket.thisDevice": "此裝置",
@@ -1837,6 +1875,8 @@
     "pocket.setupRejectedWords": "請拷貝說明中指定的 {file}。",
     "pocket.setupNoRoom": "這個檔案太大",
     "pocket.setupNoRoomWords": "空間不足。請使用說明中指定的 {file}。",
-    "pocket.setupReady": "準備就緒！"
+    "pocket.setupReady": "準備就緒！",
+    "pocket.frameRate": "畫面更新率",
+    "pocket.sayFrameRate": "螢幕每秒繪製的次數。設為 30 時電池更耐用，但動畫沒有那麼流暢。"
   }
 }

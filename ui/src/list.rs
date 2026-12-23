@@ -587,6 +587,8 @@ pub enum Action {
     AccountSignIn,
     AccountSignOut,
     InvertWheel,
+    /// Between the two frame rates.
+    FrameRate,
     /// Show the frames drawn each second, and a moving style's frame time.
     Debug,
     Alarm(String, bool),
