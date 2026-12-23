@@ -41,7 +41,7 @@ const RING_LIST_AT: f32 = 244.0;
 const SIDE_LIST_AT: f32 = 184.0;
 /// The words in the column at a list's left, against CR300's sizes (which
 /// everything else has at 0.8): larger, to be read on a small screen.
-const SIDE_TEXT: f32 = 1.1;
+pub(crate) const SIDE_TEXT: f32 = 1.1;
 mod now;
 
 impl App {
@@ -104,12 +104,7 @@ impl App {
                     screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
                     if let Some(say) = Some(words.as_str()).filter(|s| !s.is_empty()) {
                         let k = crate::ease::ease((self.say_age / crate::app::SAY_IN).min(1.0));
-                        let text = TextStyle { size: 14.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim * k) };
-                        let mut y = 122.0 * 0.8 + text.size;
-                        for line in fonts.wrap(say, text, SIDE_LIST_AT - 21.0 - 10.0, 12) {
-                            fonts.draw(list, &line, 21.0, y, text);
-                            y += text.size * 1.36;
-                        }
+                        let y = crate::list::draw_side_words(list, fonts, style, say, SIDE_LIST_AT, 0.0, screen_h(), k);
                         // Separate Rings shows Home's rings as it would
                         // leave them, under its words.
                         if screen.focused().is_some_and(|e| e.action == crate::list::Action::SplitRings) {
@@ -827,7 +822,7 @@ impl App {
             }
             // What to do, and what the rooms chosen will play.
             Kind::Grouping => {
-                let mut y = 122.0 * 0.8;
+                let mut y = 122.0 * 0.8 + dim.size;
                 for line in fonts.wrap(self.t(Key::ChooseRooms), dim, width, 2) {
                     fonts.draw(list, &line, left, y, dim);
                     y += 14.5 * SIDE_TEXT * 1.36;

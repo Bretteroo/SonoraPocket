@@ -19,7 +19,8 @@
 //!                     the made-up household is found once one is joined
 //!   --headphones in|out  wired headphones are in the jack, or not (unsaid:
 //!                     a player that cannot tell)
-//!   --bluetooth none  Bluetooth is on with nothing connected (unsaid:
+//!   --bluetooth none  Bluetooth is on with nothing connected, or with
+//!                     `empty` nothing paired either (unsaid:
 //!                     made-up headphones are connected)
 //!   --fm              the player has an FM tuner, and "This device" to
 //!                     play it in: a search finds made-up stations at once
@@ -321,7 +322,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bt = sonora_ui::bluetooth::Bluetooth {
         ready: true,
         powered: true,
-        devices: vec![sonora_ui::bluetooth::Device { address: "00:11:22:33:44:55".into(), name: "Field Cans".into(), paired: true, connected, audio: true, busy: false }],
+        devices: if value("--bluetooth").map(String::as_str) == Some("empty") { Vec::new() } else { vec![sonora_ui::bluetooth::Device { address: "00:11:22:33:44:55".into(), name: "Field Cans".into(), paired: true, connected, audio: true, busy: false }] },
         ..Default::default()
     };
     match value("--headphones").map(String::as_str) {

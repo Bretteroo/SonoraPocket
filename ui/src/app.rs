@@ -1647,7 +1647,7 @@ impl App {
     /// that of the row that opens it.
     fn page_words(&self, kind: &Kind) -> Option<String> {
         let key = match kind {
-            Kind::Scenes | Kind::SceneMenu(_) | Kind::SceneSystem(_) | Kind::SceneRooms(_) | Kind::SceneTones(_) | Kind::SceneTone(..) | Kind::SceneMusicKind(_) | Kind::SceneMusic(_) | Kind::SceneSource(_) | Kind::SceneMode(_) | Kind::SceneDelay(_) | Kind::SceneSleep(_) => Key::SayScenes,
+            Kind::Scenes | Kind::SceneMenu(_) | Kind::SceneEdit | Kind::SceneSystem(_) | Kind::SceneRooms(_) | Kind::SceneTones(_) | Kind::SceneTone(..) | Kind::SceneMusicKind(_) | Kind::SceneMusic(_) | Kind::SceneSource(_) | Kind::SceneMode(_) | Kind::SceneDelay(_) | Kind::SceneSleep(_) => Key::SayScenes,
             Kind::AlarmsTimers(_) | Kind::Alarms | Kind::Sleep | Kind::AlarmEdit | Kind::AlarmAdvanced | Kind::AlarmRoom | Kind::AlarmFrequency | Kind::AlarmLength | Kind::AlarmMusic => Key::SayAlarms,
             Kind::Controller => Key::SayController,
             Kind::SoundsPage => Key::SaySounds,

@@ -794,6 +794,48 @@ impl Entry {
     }
 }
 
+/// The words in the column at a list's left, `column` wide, over a screen
+/// `h` high, all pages alike: CR300's place and size for them. Words too
+/// long for that start higher, then are set smaller, until all of them
+/// fit. `under` keeps them clear of a picture that tall at the column's
+/// top. Returns where the next line would go.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_side_words(list: &mut DrawList, fonts: &mut Fonts, style: &Style, words: &str, column: f32, under: f32, h: f32, alpha: f32) -> f32 {
+    const PLACE: f32 = 122.0 * 0.8;
+    const LEADING: f32 = 1.36;
+    let highest = STATUS_H + HEADING_H + 4.0 + under;
+    let paras: Vec<&str> = words.split('\n').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let mut size = 14.5 * crate::view::SIDE_TEXT;
+    let (lines, tall, text) = loop {
+        let text = TextStyle { size, weight: 400, color: style.ink.alpha(style.dim * alpha) };
+        // Each line, and whether it starts a paragraph after the first.
+        let mut lines: Vec<(String, bool)> = Vec::new();
+        for para in &paras {
+            for (n, line) in fonts.wrap(para, text, column - 21.0 - 10.0, 40).into_iter().enumerate() {
+                lines.push((line, n == 0 && !lines.is_empty()));
+            }
+        }
+        let gaps = lines.iter().filter(|l| l.1).count() as f32 * 0.5;
+        let tall = (lines.len() as f32 + gaps) * size * LEADING;
+        if highest + tall <= h - 4.0 || size <= 11.5 {
+            break (lines, tall, text);
+        }
+        size -= 0.5;
+    };
+    let mut y = PLACE.max(highest).min(h - 4.0 - tall).max(highest) + size;
+    for (line, new) in &lines {
+        if *new {
+            y += size * LEADING * 0.5;
+        }
+        if y > h - 4.0 {
+            break;
+        }
+        fonts.draw(list, line, 21.0, y, text);
+        y += size * LEADING;
+    }
+    y
+}
+
 /// Before a line of a page of words that is a heading, drawn bold.
 pub const HEADING_MARK: char = '\u{2}';
 
@@ -987,16 +1029,16 @@ impl ListScreen {
             return;
         }
         let mut area = Rect::new(left, top, w - left, h - top);
-        if !prose.is_empty() {
-            // A page of words alone has the screen's width; one with
-            // choices keeps the right for their arc.
-            let alone = self.entries.is_empty() && !self.loading;
-            let column = if alone { w } else if left > 0.0 { left } else { (w * 0.6).round() };
-            // (Beside a list it is as large as the column's other words.)
-            let text = TextStyle { size: if alone || left <= 0.0 { 13.0 } else { 14.0 }, weight: 400, color: style.ink.alpha(0.86) };
+        // A page of words alone has the screen's width; one with choices
+        // keeps the right for their arc, and its words are the column's.
+        if !prose.is_empty() && !(self.entries.is_empty() && !self.loading) {
+            draw_side_words(list, fonts, style, prose, left, self.prose_drop.get(), h, 1.0);
+        } else if !prose.is_empty() {
+            let column = w;
+            let text = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.86) };
             let bold = TextStyle { weight: 700, color: style.ink, ..text };
-            // Each line with the space above it; alone, the page scrolls
-            // a line at a time from `scroll`.
+            // Each line with the space above it; the page scrolls a line
+            // at a time from `scroll`.
             let key = {
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1016,7 +1058,7 @@ impl ListScreen {
                 *wrapped = (key, lines);
             }
             let lines = &wrapped.1;
-            let first = if alone { self.scroll.min(lines.len().saturating_sub(1)) } else { 0 };
+            let first = self.scroll.min(lines.len().saturating_sub(1));
             let mut baseline = top + 12.0 - 17.0 + self.prose_drop.get();
             let mut fit = 0;
             for (line, gap, heading) in &lines[first.min(lines.len())..] {
@@ -1029,7 +1071,7 @@ impl ListScreen {
                 fit += 1;
             }
             self.lines.set((lines.len(), fit));
-            if alone && lines.len() > fit {
+            if lines.len() > fit {
                 // How far down the page is, as a thin bar at the right.
                 let track = h - top - 16.0;
                 let bar = (track * fit as f32 / lines.len() as f32).max(16.0);

@@ -31,6 +31,19 @@ fn walk(app: &mut App, fonts: &mut Fonts, path: &str, seen: &mut Vec<String>, ba
         if !words_at_left(app, fonts) {
             bare.push(format!("{path} [{title}] ({:?})", list(app).kind));
         }
+        // A new scene's page opens by an action of its own.
+        if title == "Add Scene" && !seen.contains(title) {
+            seen.push(title.clone());
+            keys(app, &[Input::Select]);
+            settle(app);
+            assert_eq!(list(app).kind, Kind::SceneEdit);
+            if !words_at_left(app, fonts) {
+                bare.push(format!("{path} > {title}"));
+            }
+            keys(app, &[Input::Back]);
+            settle(app);
+            assert_eq!(list(app).kind, Kind::Scenes);
+        }
         if let Action::Open(kind, title) = action {
             let name = format!("{kind:?}");
             let name = name.split(|c: char| !c.is_alphanumeric()).next().unwrap().to_owned();
