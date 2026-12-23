@@ -1643,6 +1643,71 @@ impl App {
         }
     }
 
+    /// What a page under Settings is for, for the column at its left and at
+    /// that of the row that opens it.
+    fn page_words(&self, kind: &Kind) -> Option<String> {
+        let key = match kind {
+            Kind::Scenes | Kind::SceneMenu(_) | Kind::SceneSystem(_) | Kind::SceneRooms(_) | Kind::SceneTones(_) | Kind::SceneTone(..) | Kind::SceneMusicKind(_) | Kind::SceneMusic(_) | Kind::SceneSource(_) | Kind::SceneMode(_) | Kind::SceneDelay(_) | Kind::SceneSleep(_) => Key::SayScenes,
+            Kind::AlarmsTimers(_) | Kind::Alarms | Kind::Sleep | Kind::AlarmEdit | Kind::AlarmAdvanced | Kind::AlarmRoom | Kind::AlarmFrequency | Kind::AlarmLength | Kind::AlarmMusic => Key::SayAlarms,
+            Kind::Controller => Key::SayController,
+            Kind::SoundsPage => Key::SaySounds,
+            Kind::PowerSettings => Key::SayPowerWords,
+            Kind::HapticsChoices => Key::SayHapticsWords,
+            Kind::Styles => Key::SayStyle,
+            Kind::ControllerAdvanced => Key::SayAdvanced,
+            Kind::Account => Key::AccountBlurb,
+            Kind::Languages => Key::SayLanguageWords,
+            Kind::PowerAsk(true) => Key::RestartText,
+            Kind::PowerAsk(false) => Key::TurnOffWords,
+            Kind::SourceSystems | Kind::Sources(_) => Key::SaySources,
+            Kind::Library(_) | Kind::Shares(_) => Key::SayLibraryWords,
+            Kind::Compilations(_) => Key::SayCompilations,
+            Kind::FolderSorts => Key::SaySortFoldersWords,
+            Kind::ServicesMenu(_) | Kind::MyServices(_) | Kind::AvailableServices(_) => Key::SayServicesWords,
+            Kind::RoomList(_) => Key::SayRooms,
+            Kind::RoomNames(_) => Key::SayRoomNameWords,
+            Kind::RoomIcons(_) => Key::SayRoomIconWords,
+            Kind::RoomEq(_) | Kind::RoomChoice(_, RoomField::SpeechLevel | RoomField::Eq(_)) => Key::SayEqWords,
+            Kind::RoomChoice(_, RoomField::LineInLevel) => Key::SayLineInWords,
+            Kind::RoomChoice(_, RoomField::AutoplayRoom) => Key::SayAutoplayWords,
+            Kind::PlayerColor(_) => Key::SayColorWords,
+            Kind::TimeSystems | Kind::SysTime(_) | Kind::SysZones(_) | Kind::SysDateFormat(_) | Kind::SysTimeFormat(_) | Kind::TimeZones => Key::SayTime,
+            Kind::Wifi | Kind::NetworkMenu(_) => Key::SayWifiWords,
+            Kind::Bluetooth | Kind::BtDevice(_) => Key::SayBluetoothWords,
+            Kind::Output => Key::SayOutput,
+            Kind::AboutSonora => Key::SayAboutPocketWords,
+            Kind::Licenses => Key::SayLicensesWords,
+            Kind::UpdateOffer => {
+                let Update::Available(version) = &self.update else { return None };
+                return Some(strings::fill(self.t(Key::AppUpdateWords), &[("version", version)]));
+            }
+            _ => return None,
+        };
+        Some(self.t(key).to_owned())
+    }
+
+    /// The words at a list's left about the row on the line: its own, else
+    /// what the page it opens is for, else what this page is for. Nothing
+    /// where the page has something else to show there.
+    pub(crate) fn side_words(&self, list: &ListScreen) -> String {
+        let row = list.focused();
+        if let Some(own) = row.map(|e| &e.say).filter(|s| !s.is_empty()) {
+            return own.clone();
+        }
+        // The networks page says it is looking; the languages have a flag,
+        // with these words under it.
+        if matches!(list.kind, Kind::Wifi | Kind::Languages) {
+            return String::new();
+        }
+        let opened = || match row.map(|e| &e.action) {
+            Some(Action::Open(kind, _)) => self.page_words(kind),
+            _ => None,
+        };
+        // (Settings itself has no words: its every row has.)
+        let Some(here) = self.page_words(&list.kind).or_else(|| (list.kind == Kind::Settings).then(String::new)) else { return String::new() };
+        if !self.prose(list).is_empty() { String::new() } else { opened().unwrap_or(here) }
+    }
+
     /// The paragraph a list shows beside its choices, if any.
     pub(crate) fn prose(&self, list: &ListScreen) -> String {
         if list.kind == Kind::Lyrics && !self.settings.lyrics_agreed {
@@ -3434,7 +3499,7 @@ impl App {
                 Entry::opens(t(Key::ThirdPartyLicenses), Kind::Licenses),
                 Entry::new(crate::doom::TITLE, Action::DoomOpen).say(t(Key::SayDoom)),
                 // A developer's switch, named as developers name it.
-                Entry::new("Debug", Action::Debug).value(self.on_off(self.settings.debug)),
+                Entry::new("Debug", Action::Debug).value(self.on_off(self.settings.debug)).say(t(Key::SayDebugWords)),
             ])
             .collect(),
             // CR300's Controller Settings, as far as this player has them.
@@ -6387,7 +6452,7 @@ impl App {
             Entry::new(t(Key::ScheduleIndex), Action::LibraryPatch { household: household.to_owned(), body: schedule, back: 0 }).value(self.on_off(!daily.is_empty())).lit(!daily.is_empty()),
             when,
             Entry::opens(t(Key::Compilations), Kind::Compilations(household.to_owned())).value(t(group)),
-            Entry::new(t(Key::ViewContributing), Action::ToggleContributing).value(self.on_off(self.settings.library_contributing)).lit(self.settings.library_contributing),
+            Entry::new(t(Key::ViewContributing), Action::ToggleContributing).value(self.on_off(self.settings.library_contributing)).lit(self.settings.library_contributing).say(t(Key::SayContributing)),
             Entry::opens(t(Key::SortFoldersBy), Kind::FolderSorts).value(t(folder_sort_key(&self.settings.folder_sort))),
         ]
     }
@@ -9626,7 +9691,16 @@ impl App {
         }
         // A setting's words come in when its row comes to the line.
         let on = match self.top() {
-            Screen::List(l) if l.focused().is_some_and(|e| !e.say.is_empty()) => (l.id, l.drum.focus()),
+            Screen::List(l) => match self.side_words(l) {
+                words if words.is_empty() => (0, 0),
+                // The same words stay as they are from row to row.
+                words => {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    words.hash(&mut hasher);
+                    (l.id, hasher.finish() as usize)
+                }
+            },
             _ => (0, 0),
         };
         if on != self.say_on {

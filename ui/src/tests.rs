@@ -15,6 +15,7 @@ use crate::text::Fonts;
 use crate::strings::Key;
 
 mod parity;
+mod side_words;
 
 fn app() -> App {
     // The motor's ticks are left out, so that a test sees only what the

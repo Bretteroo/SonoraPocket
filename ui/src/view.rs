@@ -89,6 +89,7 @@ impl App {
             Screen::Entry(entry) => entry.draw(list, fonts, style, screen_w(), screen_h()),
             Screen::List(screen) => {
                 let list_from = list.cmds.len();
+                let words = if self.ring_shown() { String::new() } else { self.side_words(screen) };
                 let id = |art: &str| App::art_id(&art_path(art, THUMB_ART));
                 if self.ring_shown() {
                     // The ring at the left, the rooms beside it.
@@ -97,11 +98,11 @@ impl App {
                     let cy = area_top + (screen_h() - area_top) / 2.0;
                     self.home.draw(list, &view, style, &self.images, RING_AT, cy, RING_LIST_AT + 12.0);
                     screen.draw_from(list, fonts, style, &self.images, id, RING_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
-                } else if screen.entries.iter().any(|e| !e.say.is_empty()) {
+                } else if !words.is_empty() || screen.entries.iter().any(|e| !e.say.is_empty()) {
                     // A page whose settings say what they do: the words of
                     // the one on the line at the left, the list beside them.
                     screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
-                    if let Some(say) = screen.focused().map(|e| e.say.as_str()).filter(|s| !s.is_empty()) {
+                    if let Some(say) = Some(words.as_str()).filter(|s| !s.is_empty()) {
                         let k = crate::ease::ease((self.say_age / crate::app::SAY_IN).min(1.0));
                         let text = TextStyle { size: 14.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim * k) };
                         let mut y = 122.0 * 0.8 + text.size;
@@ -770,6 +771,11 @@ impl App {
                     sx += step;
                 }
                 list.stroke(cloth, 2.0, 1.0, style.ink.alpha(0.14));
+                let mut y = top + 190.0 * 0.8 + 10.0 + dim.size;
+                for line in fonts.wrap(self.t(Key::SayLanguageWords), dim, width, 4) {
+                    fonts.draw(list, &line, left, y, dim);
+                    y += dim.size * 1.36;
+                }
                 return;
             }
             // A style: its name, its ground, ink and highlight, and a line
