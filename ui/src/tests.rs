@@ -925,6 +925,7 @@ fn the_clock_follows_the_locale() {
 #[test]
 fn now_playing_wakes_once_a_second_and_lists_sleep() {
     let mut app = app();
+    app.settings.style = crate::style::BASIC_BLACK;
     app.tick(0.1);
     keys(&mut app, &[Input::Select]);
     // Its lines come in first, a frame at a time.
@@ -1334,6 +1335,7 @@ mod wifi {
 fn the_playing_bars_move_while_shown_and_rest_otherwise() {
     use crate::drum::playing_bars;
     let mut app = app();
+    app.settings.style = crate::style::BASIC_BLACK;
     // A list with a room that plays: the queue, in edit mode's absence.
     assert!(list(&app).entries.iter().any(|e| e.mark == Mark::Playing));
     let asked = open_queue(&mut app);

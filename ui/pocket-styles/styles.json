@@ -1,0 +1,81 @@
+{
+ "styles": [
+  {
+   "id": "afterglow",
+   "name": "Afterglow",
+   "light": false,
+   "ink": "#fff3ea",
+   "accent": "#f7a54a",
+   "from_cover": false,
+   "dim": 0.74,
+   "faint": 0.52,
+   "ground": "#0a0408",
+   "band_fill": [
+    0,
+    0,
+    0,
+    0.36
+   ],
+   "band_line": [
+    247,
+    165,
+    74,
+    0.26
+   ],
+   "base": null,
+   "art": null,
+   "still": null,
+   "photo": "afterglow.jpg",
+   "motion": null
+  },
+  {
+   "id": "running-neon",
+   "name": "Running Neon",
+   "light": false,
+   "ink": "#fff3ea",
+   "accent": "#f7a54a",
+   "from_cover": false,
+   "dim": 0.74,
+   "faint": 0.52,
+   "ground": "#0a0408",
+   "band_fill": [
+    0,
+    0,
+    0,
+    0.36
+   ],
+   "band_line": [
+    247,
+    165,
+    74,
+    0.26
+   ],
+   "base": null,
+   "art": null,
+   "still": [
+    "#0a0408",
+    "#1c0814"
+   ],
+   "photo": null,
+   "motion": {
+    "picture": "trails",
+    "peak": 0.1,
+    "rings": 0,
+    "colors": [
+     "#f7a54a",
+     "#e85a2a",
+     "#f03cd8",
+     "#5c1a3e",
+     "#7a2cf0",
+     "#8c1f4a"
+    ],
+    "rim": [
+     "#f7a54a",
+     0.45
+    ],
+    "cover": null,
+    "image": null
+   }
+  }
+ ]
+}

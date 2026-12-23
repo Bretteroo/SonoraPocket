@@ -426,7 +426,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            style: 0,
+            style: style::RUNNING_NEON,
             locale: "en-US".into(),
             room: String::new(),
             room_name: String::new(),

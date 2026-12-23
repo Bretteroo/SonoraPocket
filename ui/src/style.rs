@@ -6,7 +6,9 @@
 //!
 //! They are Sonora's, read out of its sources when this is built
 //! (scripts/make-styles.mjs, build_styles.rs), and drawn again for this
-//! screen.
+//! screen; and two that began here (pocket-styles/), in the colors of
+//! Sonora Pocket's wordmark: Afterglow, which stands still, and Running
+//! Neon, which moves and is what a new player starts in.
 
 use crate::color::Color;
 use crate::image::{Image, ImageId};
@@ -175,7 +177,7 @@ mod tests {
 
     #[test]
     fn every_style_is_whole() {
-        assert_eq!(ALL.len(), 48);
+        assert_eq!(ALL.len(), 50);
         assert_eq!(ALL[BASIC_BLACK].id, "basic-black");
         assert_eq!(ALL[CITY_LIGHTS].picture, Picture::Moving);
         for style in &ALL {
@@ -188,7 +190,7 @@ mod tests {
                 assert_eq!((image.w, image.h), (480, 360), "{}", style.id);
             }
         }
-        assert_eq!(ALL.iter().filter(|s| s.wall.is_some()).count(), 23);
+        assert_eq!(ALL.iter().filter(|s| s.wall.is_some()).count(), 24);
     }
 
     #[test]

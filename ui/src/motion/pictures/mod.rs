@@ -31,6 +31,8 @@ mod pointillist;
 mod curtain;
 mod scales;
 mod rain;
+// Sonora Pocket's own.
+mod trails;
 
 /// Every picture of Sonora's, by its name there.
 pub const NAMES: &[&str] = &[
@@ -65,6 +67,7 @@ pub fn get(name: &str) -> Option<(PictureFn, bool, Option<PrepareFn>)> {
         "curtain" => (curtain::picture as PictureFn, true),
         "scales" => (scales::picture as PictureFn, true),
         "rain" => (rain::picture as PictureFn, true),
+        "trails" => (trails::picture as PictureFn, true),
         _ => return None,
     };
     let prepare: Option<PrepareFn> = match name {
@@ -92,6 +95,7 @@ pub fn get(name: &str) -> Option<(PictureFn, bool, Option<PrepareFn>)> {
         "curtain" => curtain::PREPARE,
         "scales" => scales::PREPARE,
         "rain" => rain::PREPARE,
+        "trails" => trails::PREPARE,
         _ => None,
     };
     Some((picture, fine, prepare))

@@ -79,16 +79,25 @@ fn save(pixmap: &Pixmap, to: &Path) {
     fs::write(to, out).unwrap();
 }
 
-pub fn build(dir: &Path, out: &Path) {
+/// `own` holds the styles that are Sonora Pocket's alone, in the same
+/// form. They come first, at the head of their lists.
+pub fn build(dir: &Path, own: &Path, out: &Path) {
     let list = dir.join("styles.json");
     println!("cargo:rerun-if-changed={}", list.display());
     let text = fs::read_to_string(&list).unwrap_or_else(|_| panic!("no styles at {}. Run: node scripts/make-styles.mjs", list.display()));
     let json: Value = serde_json::from_str(&text).expect("styles.json");
-    let styles = json["styles"].as_array().expect("a list of styles");
+    println!("cargo:rerun-if-changed={}", own.display());
+    let own_list = own.join("styles.json");
+    let own_json: Value = serde_json::from_str(&fs::read_to_string(&own_list).unwrap_or_else(|e| panic!("{}: {e}", own_list.display()))).expect("the styles of Sonora Pocket's own");
+    let of = |json: &Value, dir: &Path| -> Vec<(Value, std::path::PathBuf)> { json["styles"].as_array().expect("a list of styles").iter().map(|s| (s.clone(), dir.to_owned())).collect() };
+    // Sonora may have the same ones, fitted to its own wider screen.
+    let mut styles = of(&own_json, own);
+    let own_ids: Vec<Value> = styles.iter().map(|(s, _)| s["id"].clone()).collect();
+    styles.extend(of(&json, dir).into_iter().filter(|(s, _)| !own_ids.contains(&s["id"])));
 
-    let mut code = String::from("// Made by build_styles.rs from the pinned Sonora sources.\n\n");
+    let mut code = String::from("// Made by build_styles.rs from the pinned Sonora sources and pocket-styles/.\n\n");
     let mut rows = String::new();
-    for style in styles {
+    for (style, dir) in &styles {
         let text = |key: &str| style[key].as_str();
         let id = text("id").unwrap();
         let ground = hex(text("ground").unwrap());
@@ -98,9 +107,16 @@ pub fn build(dir: &Path, out: &Path) {
         let mut canvas = Pixmap::new(W, H).unwrap();
         let ground_color = Color::from_rgba8((ground >> 16) as u8, (ground >> 8) as u8, ground as u8, 255);
         canvas.fill(ground_color);
+        // A photograph already the size of the screen is taken as it is: to
+        // compress it again would take the grain out of a dark one and leave
+        // steps of color.
+        let mut whole = None;
         let drawn = if let Some(photo) = text("photo") {
             let file = dir.join(photo);
             let picture = image::open(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).to_rgb8();
+            if picture.dimensions() == (W, H) && photo.ends_with(".jpg") {
+                whole = Some(file);
+            }
             place(&mut canvas, &picture);
             true
         } else if let Some(base) = text("base") {
@@ -111,7 +127,10 @@ pub fn build(dir: &Path, out: &Path) {
         };
         if drawn {
             let calm = out.join(format!("style-{id}-calm.jpg"));
-            save(&canvas, &calm);
+            match &whole {
+                Some(file) => drop(fs::copy(file, &calm).unwrap()),
+                None => save(&canvas, &calm),
+            }
             let include = |file: &Path| format!("Some(include_bytes!({:?}))", file.display().to_string());
             pictures.1 = include(&calm);
             pictures.0 = match text("art") {

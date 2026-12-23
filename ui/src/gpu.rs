@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn a_second_frame_uploads_nothing_new() {
-        let app = sample_app(0);
+        let app = sample_app(crate::style::BASIC_BLACK);
         let mut fonts = Fonts::new();
         let mut list = DrawList::default();
         app.draw(&mut list, &mut fonts);
@@ -480,7 +480,7 @@ mod tests {
     fn a_full_atlas_starts_over_and_still_draws_the_frame() {
         let mut shelves = Shelves::new();
         while shelves.take(100, 100).is_some() {}
-        let app = sample_app(0);
+        let app = sample_app(crate::style::BASIC_BLACK);
         let mut fonts = Fonts::new();
         let mut list = DrawList::default();
         app.draw(&mut list, &mut fonts);
