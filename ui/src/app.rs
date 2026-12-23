@@ -3427,7 +3427,7 @@ impl App {
             ]
             .into_iter()
             .chain(self.has_bluetooth().then(|| Entry::opens(t(Key::BluetoothWords), Kind::Bluetooth).value(self.bluetooth_label())))
-            .chain(self.has_outputs().then(|| Entry::opens(t(Key::OutputWords), Kind::Output).value(self.output_label())))
+            .chain(self.has_outputs().then(|| Entry::opens(t(Key::OutputWords), Kind::Output).value(self.output_label()).say(t(Key::SayOutput))))
             .chain([
                 Entry::opens(t(Key::AboutSystem), Kind::About).say(t(Key::SayAbout)),
                 Entry::opens(t(Key::AboutPocket), Kind::AboutSonora),
@@ -3472,10 +3472,15 @@ impl App {
             .collect(),
             Kind::SoundsPage => {
                 let now = Wanted::from_setting(&self.settings.sounds);
-                let rows: Vec<Entry> = [(Wanted::On, Key::On), (Wanted::KeyboardOnly, Key::KeyboardOnly), (Wanted::Off, Key::Off)]
+                let mut rows: Vec<Entry> = [(Wanted::On, Key::On), (Wanted::KeyboardOnly, Key::KeyboardOnly), (Wanted::Off, Key::Off)]
                     .into_iter()
                     .map(|(w, k)| Entry::new(t(k), Action::SetSounds(w.setting().to_owned())).check(w == now))
                     .collect();
+                // How loud they are: Sonora Pocket's own, since a browser's
+                // sounds have the computer's volume.
+                if now != Wanted::Off {
+                    rows.push(slide_row(t(Key::Volume), Slide::SoundVolume, self.settings.sounds_volume.to_string()));
+                }
                 rows
             }
             Kind::LocationHow => vec![Entry::new(t(Key::EnterZip), Action::ChangeLocation), Entry::opens(t(Key::PickCity), Kind::PickCity("r0".to_owned()))],

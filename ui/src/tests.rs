@@ -1929,11 +1929,19 @@ fn the_controllers_sounds_are_chosen() {
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Controller Sounds");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(titles(&app), ["On", "Keyboard Only", "Off"], "CR300's three choices, with no level of their own");
+    assert_eq!(titles(&app), ["On", "Keyboard Only", "Off", "Volume"], "CR300's three choices, and how loud");
     assert_eq!(app.sound_gain(), 1.0);
+    // Each step is heard as it is turned to, and kept.
+    focus(&mut app, "Volume");
+    keys(&mut app, &[Input::Select, Input::WheelCounterclockwise, Input::WheelCounterclockwise]);
+    assert!((app.sound_gain() - 0.64).abs() < 0.001, "{}", app.sound_gain());
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.settings().sounds_volume, 8);
+    assert_eq!(list(&app).focused().unwrap().value, "8");
     focus(&mut app, "Off");
     keys(&mut app, &[Input::Select]);
     assert_eq!(app.settings().sounds, "off");
+    assert_eq!(titles(&app), ["On", "Keyboard Only", "Off"], "nothing to set the volume of");
     app.take_sounds();
     keys(&mut app, &[Input::WheelClockwise]);
     assert!(app.take_sounds().is_empty(), "off is silent");

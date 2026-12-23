@@ -762,6 +762,7 @@ BluetoothPairCode = pocket.bluetoothPairCode
 BluetoothFailed = pocket.bluetoothFailed
 BluetoothForgetAsk = pocket.bluetoothForgetAsk
 OutputWords = pocket.output
+SayOutput = pocket.outputSay
 HeadphoneJack = pocket.headphoneJack
 SpeakerWords = pocket.speaker
 FmRadio = pocket.fmRadio
