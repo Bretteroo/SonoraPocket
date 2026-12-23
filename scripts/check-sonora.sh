@@ -14,7 +14,9 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=${1:?usage: check-sonora.sh SONORA_CHECKOUT [NEW_REF]}
-old=$(sed 's/[+ ].*//' "$here/../sonora-src/PIN")
+# A pin is a commit, or the name asked for with its commit after it:
+# "v1.2.0 (0123abcd)". The commit is what counts, since a name can move.
+old=$(sed -e 's/.*(\([0-9a-f]*\)).*/\1/' -e 's/[+ ].*//' "$here/../sonora-src/PIN")
 new=${2:-HEAD}
 git -C "$repo" cat-file -e "$old^{commit}" 2>/dev/null || { echo "the checkout lacks $old" >&2; exit 2; }
 git -C "$repo" cat-file -e "$new^{commit}" 2>/dev/null || { echo "the checkout lacks $new" >&2; exit 2; }
