@@ -78,6 +78,8 @@ pub fn to_sonora(x: f32, y: f32) -> V2 {
 
 /// The names the frames of a picture are kept under, in turn.
 pub const FRAME_ID: u64 = 0x4d4f_5449_4f4e_0000;
+/// The light on the arc's rim (`Engine::glint`).
+pub const GLINT_ID: u64 = FRAME_ID + 8;
 
 const SIDE: usize = 32;
 const FINE: usize = 128;
@@ -149,8 +151,6 @@ pub struct Stage<'a> {
     /// The bound, the rings' strength, how far a record is out of its sleeve, light (1) or dark (0).
     pub look: [f32; 4],
     pub rim: [f32; 4],
-    /// The middle of the lens, in Sonora's points.
-    pub lens_at: V2,
     pub ground: V3,
     pub c: [V3; 6],
     /// The cover as a soft field of color, 32 points a side.
@@ -230,28 +230,12 @@ impl Stage<'_> {
     }
 
     /// The finished color of one point (pictures.js, FOOT): the picture,
-    /// the light on the rim, the rings, and the bound. `spacing` is how far
-    /// apart the points are drawn, so the rim's fine line still shows.
-    fn finish(&self, picture: PictureFn, p: V2, spacing: f32) -> V3 {
+    /// the rings, and the bound. The light on the lens's rim, which is
+    /// there too in Sonora, goes with the arc instead (`Engine::glint`).
+    fn finish(&self, picture: PictureFn, p: V2) -> V3 {
         let (col, spark) = picture(self, p);
         let mut col = col.maxs(0.0);
         let rim = v3(self.rim[0], self.rim[1], self.rim[2]);
-        // The light on the lens's rim, only where it is more than a ten
-        // thousandth: near the rim, and on its inner side.
-        let lens = self.rim[3] * self.page[0];
-        if lens > 1e-4 {
-            let soft = (spacing / 2.0).max(1.0);
-            let (mid, arc) = (self.lens_at, crate::drum::RAIL_R / scale());
-            let d = (p.distance(mid) - arc) / soft;
-            if d < 7.0 && d > -90.0 {
-                let up = atan2(p.y - mid.y, mid.x - p.x);
-                let at = 0.3 * (self.time * 0.043).fsin() + 0.06 * (self.time * 0.117).fsin();
-                let along = (up - at) / 0.085;
-                if along.abs() < 3.5 {
-                    col += rim * (lens * (-along * along).fexp() * ((-d * d / 5.0).fexp() + 0.3 * (-d.abs() / 9.0).fexp() * step(d, 0.0)));
-                }
-            }
-        }
         // The rings, where a cover is there to send them out.
         let strength = self.look[1] * self.page[2];
         if strength > 1e-4 {
@@ -264,23 +248,29 @@ impl Stage<'_> {
             }
             col += rim * (strength * rings);
         }
+        let col = self.bound(col);
+        if self.look[3] < 0.5 { col + spark } else { (col + spark).mins(1.0) }
+    }
+
+    /// The bound of lightness: no lighter than the style's most on a dark
+    /// screen, no darker than its least on a light one.
+    fn bound(&self, col: V3) -> V3 {
         let l = luma(col);
         if self.look[3] < 0.5 {
             let most = self.look[0];
             let knee = 0.55 * most;
             if l > knee {
-                col = col * ((knee + (most - knee) * (1.0 - (-(l - knee) / (most - knee)).fexp())) / l);
+                return col * ((knee + (most - knee) * (1.0 - (-(l - knee) / (most - knee)).fexp())) / l);
             }
-            col + spark
         } else {
             let m = 1.0 - l;
             let most = 1.0 - self.look[0];
             let knee = 0.55 * most;
             if m > knee {
-                col = s3(1.0) - (s3(1.0) - col) * ((knee + (most - knee) * (1.0 - (-(m - knee) / (most - knee)).fexp())) / m);
+                return s3(1.0) - (s3(1.0) - col) * ((knee + (most - knee) * (1.0 - (-(m - knee) / (most - knee)).fexp())) / m);
             }
-            (col + spark).mins(1.0)
         }
+        col
     }
 }
 
@@ -321,9 +311,6 @@ fn shown(v: f32) -> u8 {
 pub struct Want {
     /// A list on the lens.
     pub lens: bool,
-    /// Where the lens's arc is, in the player's own pixels: its leftmost
-    /// point. The light on its rim goes along it.
-    pub arc: Option<(f32, f32)>,
     /// A page of words (typing).
     pub quiet: bool,
     pub depth: f32,
@@ -514,7 +501,6 @@ pub struct Engine {
     light: bool,
     ground: V3,
     rim: [f32; 4],
-    lens_at: V2,
     clock: f32,
     spin: f32,
     seed: f32,
@@ -570,9 +556,73 @@ impl Engine {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn lens_middle(&self) -> (f32, f32) {
-        (self.lens_at.x * scale(), self.lens_at.y * scale())
+    /// How much of the light on the lens's rim shows: whole on a list, none
+    /// elsewhere.
+    pub fn glint_shown(&self) -> f32 {
+        self.lens
+    }
+
+    /// The light on the lens's rim, going slowly up it and down again as if
+    /// the glass were turned (pictures.js, FOOT), as a picture to lay over
+    /// the arc, and where its top left corner goes from the arc's leftmost
+    /// point. It is apart from the style's picture so that it moves with
+    /// the arc: frames of the picture come some tenths of a second late.
+    /// `under` is what the picture shows `x`, `y` pixels from that point.
+    pub fn glint(&self, under: impl Fn(f32, f32) -> [u8; 3]) -> Option<(Image, f32, f32)> {
+        /// Pixels of the screen to one of this picture.
+        const FINE: f32 = 2.0;
+        /// How far the light goes along the arc either way, as an angle.
+        const REACH: f32 = 3.0 * 0.085;
+        if self.rim[3] <= 0.0 {
+            return None;
+        }
+        let stage = self.stage(false);
+        let rim = v3(self.rim[0], self.rim[1], self.rim[2]);
+        // As wide as it was among the picture's points.
+        let soft = ((if self.fine { 2.0 } else { 3.0 }) / scale() / 2.0).max(1.0) * scale();
+        let radius = crate::drum::RAIL_R;
+        let at = 0.3 * (self.clock * 0.043).fsin() + 0.06 * (self.clock * 0.117).fsin();
+        let (low, high) = (at - REACH, at + REACH);
+        let nearest = if low < 0.0 && high > 0.0 { 0.0 } else { low.abs().min(high.abs()) };
+        let across = |angle: f32| radius * (1.0 - angle.cos());
+        let (left, right) = ((across(nearest) - 5.0 * soft).floor(), across(low.abs().max(high.abs())) + 36.0 * soft);
+        let (top, bottom) = ((radius * low.sin() - 5.0 * soft).floor(), radius * high.sin() + 5.0 * soft);
+        let (w, h) = (((right - left) / FINE).ceil() as u32, ((bottom - top) / FINE).ceil() as u32);
+        // Where it shows nothing it keeps its color, so that its edge does
+        // not darken where the screen smooths the picture.
+        let mut rgba = [shown(rim.x), shown(rim.y), shown(rim.z), 0].repeat((w * h) as usize);
+        for (i, px) in rgba.chunks_mut(4).enumerate() {
+            let x = left + ((i as u32 % w) as f32 + 0.5) * FINE;
+            let y = top + ((i as u32 / w) as f32 + 0.5) * FINE;
+            let d = (v2(radius - x, y).length() - radius) / soft;
+            if !(-36.0..=5.0).contains(&d) {
+                continue;
+            }
+            let along = (atan2(y, radius - x) - at) / 0.085;
+            let light = self.rim[3] * (-along * along).fexp() * ((-d * d / 5.0).fexp() + 0.3 * (-d.abs() / 9.0).fexp() * step(d, 0.0));
+            if light < 2e-3 {
+                continue;
+            }
+            let was = under(x, y);
+            let ground = light_of(u32::from_be_bytes([0, was[0], was[1], was[2]]));
+            let lit = ground + stage.bound(ground + rim * light) - stage.bound(ground);
+            let lit = [shown(lit.x), shown(lit.y), shown(lit.z)];
+            // The thinnest color that makes the one of the other, so that
+            // over a ground a little changed it still adds light to it.
+            let part = |n: usize| {
+                let (from, to) = (was[n] as f32, lit[n] as f32);
+                if to >= from { (to - from) / (255.0 - from).max(1.0) } else { (from - to) / from.max(1.0) }
+            };
+            let alpha = part(0).max(part(1)).max(part(2)).min(1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            for n in 0..3 {
+                px[n] = (was[n] as f32 + (lit[n] as f32 - was[n] as f32) / alpha + 0.5).clamp(0.0, 255.0) as u8;
+            }
+            px[3] = (alpha * 255.0 + 0.5) as u8;
+        }
+        Some((Image { w, h, rgba }, left, top))
     }
 
     /// Go on from where another style's picture had got to, as Sonora's
@@ -607,7 +657,6 @@ impl Engine {
             light,
             ground: light_of(ground),
             rim: [rim.x, rim.y, rim.z, motion.rim.1],
-            lens_at: v2(W / 2.0, WY),
             clock: 60.0,
             spin: 0.0,
             seed,
@@ -714,10 +763,7 @@ impl Engine {
 
     /// Go on by `dt` seconds toward what is wanted.
     pub fn step(&mut self, dt: f32, want: &Want) {
-        if let Some((x, y)) = want.arc {
-            self.lens_at = to_sonora(x + crate::drum::RAIL_R, y);
-        }
-        self.lens = ease(self.lens, (want.lens && want.arc.is_some()) as u8 as f32, dt, 0.09);
+        self.lens = ease(self.lens, want.lens as u8 as f32, dt, 0.09);
         self.playing = ease(self.playing, want.playing as u8 as f32, dt, 0.7);
         let art = want.art.map(|(x, y, r)| {
             let at = to_sonora(x, y);
@@ -778,7 +824,6 @@ impl Engine {
             tune: [self.tune.0 as f32, self.tune.1 as f32, self.tune.2, 0.0],
             look: [self.motion.peak, self.motion.rings, self.out, self.light as u8 as f32],
             rim: self.rim,
-            lens_at: self.lens_at,
             ground: self.ground,
             c: self.shown_colors,
             cover: &self.cover,
@@ -851,7 +896,6 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     fn draw_rows(&self, stage: &Stage, rgba: &mut [u8], y0: u32, w: u32, h: u32, screen_w: f32, screen_h: f32, threads: usize) {
         let picture = self.picture;
-        let spacing = screen_w / w as f32 / scale();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let lanes_n = threads.min(cores).max(1);
         // Rows dealt out in turn, so a picture busier in one part than
@@ -865,7 +909,7 @@ impl Engine {
                 let y = (y0 as usize + i) as f32;
                 for (x, px) in row.chunks_mut(4).enumerate() {
                     let p = to_sonora((x as f32 + 0.5) / w as f32 * screen_w, (y + 0.5) / h as f32 * screen_h);
-                    let c = stage.finish(picture, p, spacing);
+                    let c = stage.finish(picture, p);
                     px[0] = shown(c.x);
                     px[1] = shown(c.y);
                     px[2] = shown(c.z);
@@ -942,7 +986,7 @@ mod tests {
         for style in crate::style::ALL.iter() {
             let Some(motion) = style.motion else { continue };
             let Some(mut engine) = Engine::new(motion, style.light, 0x000000, "2026-12-13") else { continue };
-            let want = Want { lens: true, arc: Some((190.0, 210.0)), depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
+            let want = Want { lens: true, depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
             engine.step(0.1, &want);
             let (w, h) = engine.size(480, 360);
             let mut stage = engine.stage(false);
@@ -978,7 +1022,7 @@ mod tests {
             let Some(motion) = style.motion else { continue };
             let Some(mut engine) = Engine::new(motion, style.light, 0x000000, "2026-12-13") else { continue };
             for (n, (lens, art)) in [(true, None), (false, Some((120.0, 150.0, 90.0))), (true, None)].into_iter().enumerate() {
-                let want = Want { lens, arc: Some((190.0, 210.0)), depth: 1.0, place: 0.3, playing: true, art, song: Some((0.4, 0.004)), ..Want::default() };
+                let want = Want { lens, depth: 1.0, place: 0.3, playing: true, art, song: Some((0.4, 0.004)), ..Want::default() };
                 for _ in 0..(1 + n * 37) {
                     engine.step(0.1 + n as f32 * 0.9, &want);
                 }
@@ -1023,7 +1067,7 @@ mod tests {
         for style in crate::style::ALL.iter() {
             let Some(motion) = style.motion else { continue };
             let Some(mut engine) = Engine::new(motion, style.light, 0x000000, "2026-12-13") else { continue };
-            let want = Want { lens: true, arc: Some((190.0, 210.0)), depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
+            let want = Want { lens: true, depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
             engine.step(0.1, &want);
             let a = engine.render(48, 36, 480.0, 360.0, false);
             for _ in 0..20 {

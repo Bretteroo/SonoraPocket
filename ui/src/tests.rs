@@ -3520,24 +3520,67 @@ fn a_turning_page_leaves_the_ground_alone() {
     assert!(app.ghost.borrow().is_some() && frame.cmds.len() > still, "both pages are there");
 }
 
+/// Every arc in the frame, with the light laid under it: where each is
+/// across, and how much of the light shows.
+fn lit_arcs(app: &App, fonts: &mut Fonts) -> Vec<(f32, Option<(f32, f32)>)> {
+    let mut frame = DrawList::default();
+    app.draw(&mut frame, fonts);
+    (0..frame.cmds.len())
+        .filter_map(|i| {
+            let (x, ..) = crate::drum::arc_of(&frame.cmds[i])?;
+            let light = i.checked_sub(1).and_then(|b| match frame.cmds[b] {
+                crate::draw::Cmd::Image { rect, id: crate::motion::GLINT_ID, alpha } => Some((rect.x, alpha)),
+                _ => None,
+            });
+            Some((x, light))
+        })
+        .collect()
+}
+
 #[test]
-fn the_arc_the_light_goes_along_is_the_one_drawn() {
+fn the_light_on_an_arc_goes_wherever_the_arc_does() {
     let mut app = app();
     app.settings.style = crate::style::index_of("shoreline").unwrap();
     let mut fonts = Fonts::new();
-    let mut frame = DrawList::default();
-    let mut place = |app: &mut App| {
-        app.tick(1.0);
-        app.draw(&mut frame, &mut fonts);
-        app.tick(0.1);
-        app.motion_lens().unwrap()
-    };
-    let home = place(&mut app);
-    focus(&mut app, "Settings");
+    for _ in 0..4 {
+        lit_arcs(&app, &mut fonts);
+        app.tick(0.5);
+    }
+    let home = lit_arcs(&app, &mut fonts);
+    assert!(matches!(home[..], [(_, Some(_))]), "one arc, with its light: {home:?}");
+    // Now Playing's menu: its arc slides in from the screen's edge, and the
+    // light is on it all the way, and still there at rest.
     keys(&mut app, &[Input::Select]);
-    let menu = place(&mut app);
-    // Home's list starts 60 pixels further right than a menu's.
-    assert!((home.0 - menu.0 - 60.0).abs() < 0.5, "{home:?} {menu:?}");
+    for _ in 0..4 {
+        app.tick(0.5);
+    }
+    assert!(matches!(app.top(), Screen::Now));
+    app.input(Input::Select);
+    let (mut places, mut lit) = (Vec::new(), 0);
+    for _ in 0..60 {
+        for (x, light) in lit_arcs(&app, &mut fonts) {
+            if places.last() != Some(&x) {
+                places.push(x);
+            }
+            if let Some((at, _)) = light {
+                assert!((at - x - app.glint().unwrap().0.0).abs() < 0.01, "the light at {at}, the arc at {x}");
+                lit += 1;
+            }
+        }
+        app.tick(1.0 / 60.0);
+    }
+    assert!(places.len() > 5, "the arc slides: {places:?}");
+    assert!(lit > 40, "lit in {lit} frames");
+    let rest = lit_arcs(&app, &mut fonts);
+    assert!(rest.iter().all(|(_, light)| light.is_some_and(|(_, shown)| shown > 0.9)), "{rest:?}");
+}
+
+#[test]
+fn a_still_style_has_no_light_on_its_arc() {
+    let mut app = app();
+    app.settings.style = crate::style::index_of("basic-black").unwrap();
+    app.tick(0.5);
+    assert!(lit_arcs(&app, &mut Fonts::new()).iter().all(|(_, light)| light.is_none()));
 }
 
 #[test]

@@ -990,6 +990,9 @@ pub struct App {
     /// its sleeve while Now Playing moves, and the frames drawn before
     /// then still show it out.
     motion_veil: f32,
+    /// Where the light on the arc goes from the arc's leftmost point, and
+    /// its size.
+    glint_at: (f32, f32, f32, f32),
     veil_until: Option<u64>,
     /// The clock the playing bars move to, running while any are shown.
     pub(crate) beat: f32,
@@ -1279,6 +1282,7 @@ impl App {
             motion_worker: None,
             motion_generation: 0,
             motion_veil: 1.0,
+            glint_at: (0.0, 0.0, 0.0, 0.0),
             veil_until: None,
             beat: 0.0,
             glint: 0.0,
@@ -1461,12 +1465,7 @@ impl App {
         // While a record is in its sleeve for the move, its cover is
         // already where it is going; it comes out once the cover is there.
         let art = if self.veil_until.is_some() && self.motion.as_ref().is_some_and(|e| e.sleeves()) { self.now_cover_goal() } else { self.now_cover_place() };
-        // The arc as the last frame had it.
-        let arc = self.last_frame.borrow().cmds.iter().find_map(|c| match c {
-            crate::draw::Cmd::Stroke { rect, radius, .. } if *radius == crate::drum::RAIL_R => Some((rect.x, rect.y + crate::drum::RAIL_R)),
-            _ => None,
-        });
-        let want = motion::Want { lens, arc, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song };
+        let want = motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song };
         // Less time for the picture while the list glides, so its frames come on time.
         let budget = if self.gliding() { MOTION_BUDGET_GLIDING_MS } else { MOTION_BUDGET_MS };
         let images = &self.images;
@@ -1517,13 +1516,43 @@ impl App {
         self.motion_frame += 1;
         self.images.insert(motion::FRAME_ID + self.motion_frame % 3, frame);
         self.images.remove(motion::FRAME_ID + (self.motion_frame + 1) % 3);
+        self.make_glint();
     }
 
-    /// Where the picture in motion has the middle of the lens, in pixels
-    /// across and down from the screen's own.
-    #[cfg(test)]
-    pub(crate) fn motion_lens(&self) -> Option<(f32, f32)> {
-        self.motion.as_ref().map(|m| m.lens_middle())
+    /// The light on the arc made again, for where it has got to and the
+    /// picture it now lies over.
+    fn make_glint(&mut self) {
+        let arc = self.arc_drawn();
+        let Some(engine) = &self.motion else { return };
+        let frame = self.images.get(motion::FRAME_ID + self.motion_frame % 3);
+        let (x0, y0) = arc.unwrap_or((crate::view::screen_w() / 2.0, crate::view::screen_h() / 2.0));
+        let made = engine.glint(|x, y| {
+            let Some(frame) = frame else { return [0; 3] };
+            let at = |v: f32, whole: f32, n: u32| ((v / whole * n as f32).max(0.0) as u32).min(n - 1);
+            let i = ((at(y0 + y, crate::view::screen_h(), frame.h) * frame.w + at(x0 + x, crate::view::screen_w(), frame.w)) * 4) as usize;
+            [frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2]]
+        });
+        match made {
+            Some((image, x, y)) => {
+                self.glint_at = (x, y, image.w as f32 * 2.0, image.h as f32 * 2.0);
+                self.images.insert(motion::GLINT_ID, image);
+            }
+            None => {
+                self.images.remove(motion::GLINT_ID);
+            }
+        }
+    }
+
+    /// The arc's leftmost point, as the last frame had it.
+    fn arc_drawn(&self) -> Option<(f32, f32)> {
+        self.last_frame.borrow().cmds.iter().find_map(crate::drum::arc_of).map(|(x, y, _)| (x, y))
+    }
+
+    /// The light on the arc, if there is any to draw: where it goes from
+    /// the arc's leftmost point, its size, and how much of it shows.
+    pub(crate) fn glint(&self) -> Option<((f32, f32, f32, f32), f32)> {
+        let shown = self.motion.as_ref()?.glint_shown() * self.motion_veil;
+        (shown > 0.004 && self.images.contains(motion::GLINT_ID)).then_some((self.glint_at, shown))
     }
 
     /// Draw the frames of a style in motion on a thread of their own,
@@ -2528,7 +2557,7 @@ impl App {
             if let (Some(now), Some(was)) = (&mut self.motion, &was) {
                 now.go_on_from(was);
             }
-            for id in [motion::FRAME_ID, motion::FRAME_ID + 1, motion::FRAME_ID + 2] {
+            for id in [motion::FRAME_ID, motion::FRAME_ID + 1, motion::FRAME_ID + 2, motion::GLINT_ID] {
                 self.images.remove(id);
             }
             self.motion_frame = 0;

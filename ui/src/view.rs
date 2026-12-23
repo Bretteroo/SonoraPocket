@@ -178,6 +178,7 @@ impl App {
             }
         }
         self.turn_page(list, ground);
+        self.light_arcs(list, ground.0);
         self.draw_status(list, fonts, style);
 
         if !self.connecting_shown() {
@@ -528,6 +529,20 @@ impl App {
             if let Some(was) = self.ghost_ground.get().filter(|was| backdrop.is_some_and(|now| now != *was)) {
                 list.cmds.insert(content, crate::draw::Cmd::Image { rect: Rect::new(0.0, 0.0, screen_w(), screen_h()), id: was, alpha: k });
             }
+        }
+    }
+
+    /// Lay a moving style's light on every arc drawn since `from`, so that
+    /// it goes wherever the arc goes, and comes and goes with its page.
+    fn light_arcs(&self, list: &mut DrawList, from: usize) {
+        let Some(((x, y, w, h), shown)) = self.glint() else { return };
+        let mut i = from;
+        while i < list.cmds.len() {
+            if let Some((ax, ay, there)) = crate::drum::arc_of(&list.cmds[i]) {
+                list.cmds.insert(i, crate::draw::Cmd::Image { rect: Rect::new(ax + x, ay + y, w, h), id: crate::motion::GLINT_ID, alpha: shown * there });
+                i += 1;
+            }
+            i += 1;
         }
     }
 

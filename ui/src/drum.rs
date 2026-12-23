@@ -31,9 +31,21 @@ pub(crate) const RAIL_X: f32 = 5.0;
 /// The rail: its arc, whose leftmost point is at (`x`, `line_y`), and the
 /// mark there.
 pub(crate) fn draw_rail(list: &mut DrawList, style: &Style, x: f32, line_y: f32, mark: bool) {
-    list.stroke(Rect::new(x, line_y - RAIL_R, RAIL_R * 2.0, RAIL_R * 2.0), RAIL_R, 1.0, style.ink.alpha(0.11));
+    list.stroke(Rect::new(x, line_y - RAIL_R, RAIL_R * 2.0, RAIL_R * 2.0), RAIL_R, 1.0, style.ink.alpha(RAIL_INK));
     if mark {
         list.fill(Rect::new(x - 1.5, line_y - MARK_H / 2.0, 3.0, MARK_H), 1.5, style.accent);
+    }
+}
+
+/// How strong the arc is drawn.
+const RAIL_INK: f32 = 0.11;
+
+/// The leftmost point of the arc a command draws, and how much of it shows
+/// (a page coming or going fades it), if it draws one.
+pub(crate) fn arc_of(cmd: &crate::draw::Cmd) -> Option<(f32, f32, f32)> {
+    match cmd {
+        crate::draw::Cmd::Stroke { rect, radius, color, .. } if *radius == RAIL_R => Some((rect.x, rect.y + RAIL_R, (color.a / RAIL_INK).min(1.0))),
+        _ => None,
     }
 }
 
