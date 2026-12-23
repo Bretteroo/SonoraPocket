@@ -223,6 +223,11 @@ impl EntryScreen {
         }
     }
 
+    /// Which key the wheel is on, or which of a letter's forms.
+    pub fn turned_to(&self) -> i64 {
+        self.hover.as_ref().map_or(self.focus as i64, |(_, at)| -1 - *at as i64)
+    }
+
     /// Go to the first key of the next row, or of this or the last one.
     pub fn skip(&mut self, forward: bool) {
         if self.hover.is_some() {

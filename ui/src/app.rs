@@ -8149,11 +8149,37 @@ impl App {
         }
         self.key_click = false;
         self.menu_idle = 0.0;
+        // A detent ticks only where it turns something: not at the end of a
+        // list or a slider, nor on a page with nothing to turn.
+        let turned = matches!(input, Input::WheelClockwise | Input::WheelCounterclockwise).then(|| (self.wheel_mark(), self.wheel_run.2 < 0.045));
         self.input_here(input);
+        if let Some((_, soft)) = turned.filter(|(was, _)| *was != self.wheel_mark()) {
+            self.sound(Sound::Detent { soft });
+        }
         if std::mem::take(&mut self.key_click) {
             self.sound(Sound::Key);
         }
         self.note_top();
+    }
+
+    /// Where the wheel stands: whatever a detent can change on the page in
+    /// front, so that two of these differ if one did something.
+    fn wheel_mark(&self) -> (usize, i64, String) {
+        let depth = self.stack.len();
+        match self.top() {
+            Screen::List(list) => {
+                // A fast turn goes by letters, and a volume in hand turns
+                // while the row stays.
+                let letter = self.spin.as_ref().map(|(letter, ..)| format!("{letter:?}")).unwrap_or_default();
+                let held = self.mixer_held.as_ref().and_then(|(uuid, group)| self.zone(uuid).map(|z| if *group { z.group_volume } else { z.volume }));
+                (depth, list.drum.focus() as i64, format!("{}|{letter}|{held:?}", list.scroll))
+            }
+            Screen::Slider(slider) => (depth, slider.value, String::new()),
+            Screen::Entry(entry) => (depth, entry.turned_to(), String::new()),
+            Screen::Picker(picker) => (depth, 0, picker.value()),
+            Screen::Clock => (depth, self.clock_chip as i64, String::new()),
+            Screen::Now | Screen::Game => (depth, 0, String::new()),
+        }
     }
 
     /// A volume key held down, repeating: heard as a press, but it does
@@ -8247,8 +8273,7 @@ impl App {
             Input::WheelCounterclockwise if self.settings.invert_wheel => Input::WheelClockwise,
             other => other,
         };
-        // Every detent ticks, whether or not anything moves for it; every
-        // key but the power key clicks, as CR300's case keys do: once as it
+        // Every key but the power key clicks, as CR300's case keys do: once as it
         // goes down, not as it repeats held, and not at all where it does
         // nothing (Next with no next song, the volume with no room).
         // Whether the play and volume keys do anything is known once they
@@ -8256,7 +8281,6 @@ impl App {
         match input {
             Input::VolumeUp | Input::VolumeDown | Input::PlayPause | Input::Next | Input::Previous => self.key_click = !self.key_repeat,
             Input::WheelClockwise | Input::WheelCounterclockwise => {
-                self.sound(Sound::Detent { soft: self.wheel_run.2 < 0.045 });
                 if let Some(engine) = &mut self.motion {
                     engine.turn(if input == Input::WheelClockwise { 1 } else { -1 });
                 }

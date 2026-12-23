@@ -795,6 +795,59 @@ fn a_case_key_clicks_only_where_it_does_something() {
 }
 
 #[test]
+fn the_wheel_ticks_only_where_it_turns_something() {
+    let mut app = app();
+    let ticks = |app: &mut App, input: Input, times: usize| {
+        app.take_sounds();
+        keys(app, &vec![input; times]);
+        app.take_sounds().iter().filter(|s| matches!(s, crate::sound::Sound::Detent { .. })).count()
+    };
+    // Down the menu to its end, a tick a row, then no more; and back up.
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    let rows = list(&app).entries.len();
+    assert_eq!(ticks(&mut app, Input::WheelCounterclockwise, 3), 0, "already at the top");
+    assert_eq!(ticks(&mut app, Input::WheelClockwise, rows + 6), rows - 1);
+    assert_eq!(ticks(&mut app, Input::WheelCounterclockwise, 2), 2);
+    // A slider: to its end and no further.
+    focus(&mut app, "Controller Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Brightness");
+    keys(&mut app, &[Input::Select]);
+    let Screen::Slider(slider) = app.top() else { panic!("a slider") };
+    let left = (slider.max - slider.value) as usize;
+    assert_eq!(ticks(&mut app, Input::WheelClockwise, left + 5), left);
+    // A page of words, down to its last line.
+    keys(&mut app, &[Input::Home]);
+    let title = app.t(Key::ThirdPartyLicenses).to_owned();
+    app.act(Action::Open(Kind::Licenses, title), Kind::Rooms);
+    app.draw(&mut DrawList::default(), &mut Fonts::new());
+    assert_eq!(ticks(&mut app, Input::WheelCounterclockwise, 2), 0);
+    assert_eq!(ticks(&mut app, Input::WheelClockwise, 4), 4);
+    // Now Playing has nothing for the wheel.
+    keys(&mut app, &[Input::Home]);
+    focus(&mut app, "Study");
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Now));
+    assert_eq!(ticks(&mut app, Input::WheelClockwise, 3), 0);
+}
+
+#[test]
+fn a_volume_in_hand_ticks_until_it_is_all_the_way_up() {
+    let mut app = app();
+    app.act(Action::Open(Kind::Mixer, "Volume".into()), Kind::NowMenu);
+    keys(&mut app, &[Input::Select]);
+    assert!(app.mixer_held.is_some(), "the bar is in hand");
+    let (uuid, group) = app.mixer_held.clone().unwrap();
+    let level = |app: &App| app.zone(&uuid).map(|z| if group { z.group_volume } else { z.volume }).unwrap();
+    let steps = (100 - level(&app) + 1) / 2;
+    app.take_sounds();
+    keys(&mut app, &vec![Input::WheelClockwise; steps as usize + 5]);
+    assert_eq!(level(&app), 100);
+    assert_eq!(app.take_sounds().iter().filter(|s| matches!(s, crate::sound::Sound::Detent { .. })).count(), steps as usize);
+}
+
+#[test]
 fn repeat_goes_from_all_to_off_on_a_speaker_that_will_not_take_repeat_one() {
     let mut app = app();
     let mut state = sample::state();
