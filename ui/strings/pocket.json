@@ -91,7 +91,9 @@
     "pocket.setupNoRoomWords": "There isn't enough space for it. Use the {file} named in the installation guide.",
     "pocket.setupReady": "Ready to go!",
     "pocket.frameRate": "Frame Rate",
-    "pocket.sayFrameRate": "How many times a second the screen is drawn. At 30 the battery lasts longer, and motion is less smooth."
+    "pocket.sayFrameRate": "How many times a second the screen is drawn. At 30 the battery lasts longer, and motion is less smooth.",
+    "pocket.batteryPercent": "Battery Percentage",
+    "pocket.sayBatteryPercent": "Shows how much charge is left as a number beside the battery at the top of the screen."
   },
   "cs-CZ": {
     "pocket.thisDevice": "Toto zařízení",
@@ -185,7 +187,9 @@
     "pocket.setupNoRoomWords": "Není pro něj dost místa. Použijte soubor {file} uvedený v pokynech.",
     "pocket.setupReady": "Vše je připraveno!",
     "pocket.frameRate": "Snímková frekvence",
-    "pocket.sayFrameRate": "Kolikrát za sekundu se obrazovka vykreslí. Při 30 vydrží baterie déle a pohyb je méně plynulý."
+    "pocket.sayFrameRate": "Kolikrát za sekundu se obrazovka vykreslí. Při 30 vydrží baterie déle a pohyb je méně plynulý.",
+    "pocket.batteryPercent": "Procento baterie",
+    "pocket.sayBatteryPercent": "Zobrazí zbývající nabití jako číslo vedle baterie v horní části obrazovky."
   },
   "da-DK": {
     "pocket.thisDevice": "Denne enhed",
@@ -279,7 +283,9 @@
     "pocket.setupNoRoomWords": "Der er ikke plads nok til den. Brug den {file}, der er nævnt i vejledningen.",
     "pocket.setupReady": "Klar til brug!",
     "pocket.frameRate": "Billedhastighed",
-    "pocket.sayFrameRate": "Hvor mange gange i sekundet skærmen tegnes. Ved 30 holder batteriet længere, og bevægelser er mindre jævne."
+    "pocket.sayFrameRate": "Hvor mange gange i sekundet skærmen tegnes. Ved 30 holder batteriet længere, og bevægelser er mindre jævne.",
+    "pocket.batteryPercent": "Batteriprocent",
+    "pocket.sayBatteryPercent": "Viser den resterende opladning som et tal ved siden af batteriet øverst på skærmen."
   },
   "de-DE": {
     "pocket.thisDevice": "Dieses Gerät",
@@ -373,7 +379,9 @@
     "pocket.setupNoRoomWords": "Dafür ist nicht genug Platz. Verwende die in der Anleitung genannte Datei {file}.",
     "pocket.setupReady": "Alles bereit!",
     "pocket.frameRate": "Bildrate",
-    "pocket.sayFrameRate": "Wie oft pro Sekunde der Bildschirm gezeichnet wird. Bei 30 hält der Akku länger, und Bewegungen sind weniger flüssig."
+    "pocket.sayFrameRate": "Wie oft pro Sekunde der Bildschirm gezeichnet wird. Bei 30 hält der Akku länger, und Bewegungen sind weniger flüssig.",
+    "pocket.batteryPercent": "Akkustand in Prozent",
+    "pocket.sayBatteryPercent": "Zeigt die verbleibende Ladung als Zahl neben dem Akku oben auf dem Bildschirm."
   },
   "es-ES": {
     "pocket.thisDevice": "Este dispositivo",
@@ -467,7 +475,9 @@
     "pocket.setupNoRoomWords": "No hay espacio suficiente. Usa el {file} que se indica en las instrucciones.",
     "pocket.setupReady": "¡Todo listo!",
     "pocket.frameRate": "Fotogramas por segundo",
-    "pocket.sayFrameRate": "Cuántas veces por segundo se dibuja la pantalla. Con 30, la batería dura más y el movimiento es menos fluido."
+    "pocket.sayFrameRate": "Cuántas veces por segundo se dibuja la pantalla. Con 30, la batería dura más y el movimiento es menos fluido.",
+    "pocket.batteryPercent": "Porcentaje de batería",
+    "pocket.sayBatteryPercent": "Muestra la carga restante como un número junto a la batería en la parte superior de la pantalla."
   },
   "fi-FI": {
     "pocket.thisDevice": "Tämä laite",
@@ -561,7 +571,9 @@
     "pocket.setupNoRoomWords": "Sille ei ole tarpeeksi tilaa. Käytä ohjeissa mainittua tiedostoa {file}.",
     "pocket.setupReady": "Valmiina!",
     "pocket.frameRate": "Kuvataajuus",
-    "pocket.sayFrameRate": "Kuinka monta kertaa sekunnissa näyttö piirretään. Arvolla 30 akku kestää pidempään, mutta liike on vähemmän sulavaa."
+    "pocket.sayFrameRate": "Kuinka monta kertaa sekunnissa näyttö piirretään. Arvolla 30 akku kestää pidempään, mutta liike on vähemmän sulavaa.",
+    "pocket.batteryPercent": "Akun varausprosentti",
+    "pocket.sayBatteryPercent": "Näyttää jäljellä olevan varauksen lukuna akun vieressä näytön yläreunassa."
   },
   "fr-FR": {
     "pocket.thisDevice": "Cet appareil",
@@ -655,7 +667,9 @@
     "pocket.setupNoRoomWords": "L'espace est insuffisant. Utilisez le fichier {file} indiqué dans les instructions.",
     "pocket.setupReady": "Tout est prêt !",
     "pocket.frameRate": "Images par seconde",
-    "pocket.sayFrameRate": "Nombre de fois par seconde où l'écran est dessiné. À 30, la batterie dure plus longtemps et les mouvements sont moins fluides."
+    "pocket.sayFrameRate": "Nombre de fois par seconde où l'écran est dessiné. À 30, la batterie dure plus longtemps et les mouvements sont moins fluides.",
+    "pocket.batteryPercent": "Pourcentage de batterie",
+    "pocket.sayBatteryPercent": "Affiche la charge restante sous forme de nombre à côté de la batterie, en haut de l'écran."
   },
   "hu-HU": {
     "pocket.thisDevice": "Ez az eszköz",
@@ -749,7 +763,9 @@
     "pocket.setupNoRoomWords": "Nincs elég hely a számára. Használja az útmutatóban megnevezett {file} fájlt.",
     "pocket.setupReady": "Minden készen áll!",
     "pocket.frameRate": "Képkockasebesség",
-    "pocket.sayFrameRate": "Hányszor rajzolódik ki a képernyő másodpercenként. 30-nál tovább bírja az akkumulátor, de a mozgás kevésbé folyamatos."
+    "pocket.sayFrameRate": "Hányszor rajzolódik ki a képernyő másodpercenként. 30-nál tovább bírja az akkumulátor, de a mozgás kevésbé folyamatos.",
+    "pocket.batteryPercent": "Akkumulátor százaléka",
+    "pocket.sayBatteryPercent": "A hátralévő töltöttséget számként mutatja az akkumulátor mellett a képernyő tetején."
   },
   "it-IT": {
     "pocket.thisDevice": "Questo dispositivo",
@@ -843,7 +859,9 @@
     "pocket.setupNoRoomWords": "Non c'è abbastanza spazio. Usa il file {file} indicato nelle istruzioni.",
     "pocket.setupReady": "Tutto pronto!",
     "pocket.frameRate": "Fotogrammi al secondo",
-    "pocket.sayFrameRate": "Quante volte al secondo viene disegnato lo schermo. A 30 la batteria dura di più e i movimenti sono meno fluidi."
+    "pocket.sayFrameRate": "Quante volte al secondo viene disegnato lo schermo. A 30 la batteria dura di più e i movimenti sono meno fluidi.",
+    "pocket.batteryPercent": "Percentuale batteria",
+    "pocket.sayBatteryPercent": "Mostra la carica residua come numero accanto alla batteria nella parte superiore dello schermo."
   },
   "ja-JP": {
     "pocket.thisDevice": "このデバイス",
@@ -937,7 +955,9 @@
     "pocket.setupNoRoomWords": "空き容量が足りません。手順に記載されている{file}を使用してください。",
     "pocket.setupReady": "準備ができました",
     "pocket.frameRate": "フレームレート",
-    "pocket.sayFrameRate": "画面を1秒間に描画する回数です。30にするとバッテリーが長持ちしますが、動きの滑らかさは下がります。"
+    "pocket.sayFrameRate": "画面を1秒間に描画する回数です。30にするとバッテリーが長持ちしますが、動きの滑らかさは下がります。",
+    "pocket.batteryPercent": "バッテリー残量の表示",
+    "pocket.sayBatteryPercent": "画面上部のバッテリーの横に、残量をパーセントで表示します。"
   },
   "ko-KR": {
     "pocket.thisDevice": "이 기기",
@@ -1031,7 +1051,9 @@
     "pocket.setupNoRoomWords": "공간이 부족합니다. 안내에 나온 {file} 파일을 사용하세요.",
     "pocket.setupReady": "준비 완료!",
     "pocket.frameRate": "프레임 속도",
-    "pocket.sayFrameRate": "화면을 1초에 그리는 횟수입니다. 30으로 설정하면 배터리가 더 오래가지만 움직임이 덜 부드럽습니다."
+    "pocket.sayFrameRate": "화면을 1초에 그리는 횟수입니다. 30으로 설정하면 배터리가 더 오래가지만 움직임이 덜 부드럽습니다.",
+    "pocket.batteryPercent": "배터리 잔량 표시",
+    "pocket.sayBatteryPercent": "화면 상단의 배터리 옆에 남은 충전량을 숫자로 표시합니다."
   },
   "nb-NO": {
     "pocket.thisDevice": "Denne enheten",
@@ -1125,7 +1147,9 @@
     "pocket.setupNoRoomWords": "Det er ikke nok plass til den. Bruk filen {file} som er nevnt i veiledningen.",
     "pocket.setupReady": "Klar til bruk!",
     "pocket.frameRate": "Bildefrekvens",
-    "pocket.sayFrameRate": "Hvor mange ganger i sekundet skjermen tegnes. Ved 30 varer batteriet lenger, og bevegelser er mindre jevne."
+    "pocket.sayFrameRate": "Hvor mange ganger i sekundet skjermen tegnes. Ved 30 varer batteriet lenger, og bevegelser er mindre jevne.",
+    "pocket.batteryPercent": "Batteriprosent",
+    "pocket.sayBatteryPercent": "Viser gjenværende lading som et tall ved siden av batteriet øverst på skjermen."
   },
   "nl-NL": {
     "pocket.thisDevice": "Dit apparaat",
@@ -1219,7 +1243,9 @@
     "pocket.setupNoRoomWords": "Er is niet genoeg ruimte voor. Gebruik het bestand {file} dat in de instructies staat.",
     "pocket.setupReady": "Klaar voor gebruik!",
     "pocket.frameRate": "Beeldsnelheid",
-    "pocket.sayFrameRate": "Hoe vaak per seconde het scherm wordt getekend. Bij 30 gaat de batterij langer mee en is beweging minder vloeiend."
+    "pocket.sayFrameRate": "Hoe vaak per seconde het scherm wordt getekend. Bij 30 gaat de batterij langer mee en is beweging minder vloeiend.",
+    "pocket.batteryPercent": "Batterijpercentage",
+    "pocket.sayBatteryPercent": "Toont de resterende lading als getal naast de batterij boven aan het scherm."
   },
   "pl-PL": {
     "pocket.thisDevice": "To urządzenie",
@@ -1313,7 +1339,9 @@
     "pocket.setupNoRoomWords": "Brakuje na niego miejsca. Użyj pliku {file} wskazanego w instrukcjach.",
     "pocket.setupReady": "Wszystko gotowe!",
     "pocket.frameRate": "Liczba klatek",
-    "pocket.sayFrameRate": "Ile razy na sekundę rysowany jest ekran. Przy 30 bateria działa dłużej, a ruch jest mniej płynny."
+    "pocket.sayFrameRate": "Ile razy na sekundę rysowany jest ekran. Przy 30 bateria działa dłużej, a ruch jest mniej płynny.",
+    "pocket.batteryPercent": "Procent baterii",
+    "pocket.sayBatteryPercent": "Pokazuje pozostały poziom naładowania jako liczbę obok baterii u góry ekranu."
   },
   "pt-BR": {
     "pocket.thisDevice": "Este dispositivo",
@@ -1407,7 +1435,9 @@
     "pocket.setupNoRoomWords": "Não há espaço suficiente. Use o arquivo {file} indicado nas instruções.",
     "pocket.setupReady": "Tudo pronto!",
     "pocket.frameRate": "Quadros por segundo",
-    "pocket.sayFrameRate": "Quantas vezes por segundo a tela é desenhada. Com 30, a bateria dura mais e o movimento fica menos suave."
+    "pocket.sayFrameRate": "Quantas vezes por segundo a tela é desenhada. Com 30, a bateria dura mais e o movimento fica menos suave.",
+    "pocket.batteryPercent": "Porcentagem da bateria",
+    "pocket.sayBatteryPercent": "Mostra a carga restante como um número ao lado da bateria na parte superior da tela."
   },
   "pt-PT": {
     "pocket.thisDevice": "Este dispositivo",
@@ -1501,7 +1531,9 @@
     "pocket.setupNoRoomWords": "Não há espaço suficiente. Utilize o ficheiro {file} indicado nas instruções.",
     "pocket.setupReady": "Tudo pronto!",
     "pocket.frameRate": "Fotogramas por segundo",
-    "pocket.sayFrameRate": "Quantas vezes por segundo o ecrã é desenhado. Com 30, a bateria dura mais e o movimento é menos fluido."
+    "pocket.sayFrameRate": "Quantas vezes por segundo o ecrã é desenhado. Com 30, a bateria dura mais e o movimento é menos fluido.",
+    "pocket.batteryPercent": "Percentagem da bateria",
+    "pocket.sayBatteryPercent": "Mostra a carga restante como um número ao lado da bateria na parte superior do ecrã."
   },
   "sv-SE": {
     "pocket.thisDevice": "Den här enheten",
@@ -1595,7 +1627,9 @@
     "pocket.setupNoRoomWords": "Det finns inte tillräckligt med plats. Använd den {file} som anges i instruktionerna.",
     "pocket.setupReady": "Allt är klart!",
     "pocket.frameRate": "Bildfrekvens",
-    "pocket.sayFrameRate": "Hur många gånger i sekunden skärmen ritas. Vid 30 räcker batteriet längre och rörelser blir mindre mjuka."
+    "pocket.sayFrameRate": "Hur många gånger i sekunden skärmen ritas. Vid 30 räcker batteriet längre och rörelser blir mindre mjuka.",
+    "pocket.batteryPercent": "Batteriprocent",
+    "pocket.sayBatteryPercent": "Visar återstående laddning som en siffra bredvid batteriet högst upp på skärmen."
   },
   "uk-UA": {
     "pocket.thisDevice": "Цей пристрій",
@@ -1689,7 +1723,9 @@
     "pocket.setupNoRoomWords": "Для нього недостатньо місця. Використайте файл {file}, указаний в інструкціях.",
     "pocket.setupReady": "Усе готово!",
     "pocket.frameRate": "Частота кадрів",
-    "pocket.sayFrameRate": "Скільки разів на секунду малюється екран. При 30 батарея працює довше, але рух менш плавний."
+    "pocket.sayFrameRate": "Скільки разів на секунду малюється екран. При 30 батарея працює довше, але рух менш плавний.",
+    "pocket.batteryPercent": "Відсоток заряду",
+    "pocket.sayBatteryPercent": "Показує залишок заряду числом поруч із батареєю вгорі екрана."
   },
   "zh-CN": {
     "pocket.thisDevice": "本设备",
@@ -1783,7 +1819,9 @@
     "pocket.setupNoRoomWords": "空间不足。请使用说明中指定的 {file}。",
     "pocket.setupReady": "准备就绪！",
     "pocket.frameRate": "帧率",
-    "pocket.sayFrameRate": "屏幕每秒绘制的次数。设为 30 时电池更耐用，但动画没有那么流畅。"
+    "pocket.sayFrameRate": "屏幕每秒绘制的次数。设为 30 时电池更耐用，但动画没有那么流畅。",
+    "pocket.batteryPercent": "电池百分比",
+    "pocket.sayBatteryPercent": "在屏幕顶部的电池图标旁以数字显示剩余电量。"
   },
   "zh-TW": {
     "pocket.thisDevice": "此裝置",
@@ -1877,6 +1915,8 @@
     "pocket.setupNoRoomWords": "空間不足。請使用說明中指定的 {file}。",
     "pocket.setupReady": "準備就緒！",
     "pocket.frameRate": "畫面更新率",
-    "pocket.sayFrameRate": "螢幕每秒繪製的次數。設為 30 時電池更耐用，但動畫沒有那麼流暢。"
+    "pocket.sayFrameRate": "螢幕每秒繪製的次數。設為 30 時電池更耐用，但動畫沒有那麼流暢。",
+    "pocket.batteryPercent": "電池百分比",
+    "pocket.sayBatteryPercent": "在螢幕頂端的電池圖示旁以數字顯示剩餘電量。"
   }
 }

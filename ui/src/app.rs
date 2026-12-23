@@ -194,6 +194,8 @@ const SEARCH_HINT_AFTER: f32 = 30.0;
 const LOOKING_STEPS: f32 = 12.0;
 /// How long the volume bar takes to rise into view, and to sink away.
 const VOLUME_RISE: f32 = 0.25;
+/// How long the battery's percentage takes to come or go.
+const PERCENT_OPEN: f32 = 0.35;
 /// How long a line of the words pressed is held on the line while the song
 /// gets there.
 const LYRICS_JUMP: f32 = 3.0;
@@ -362,6 +364,8 @@ pub struct Settings {
     pub invert_wheel: bool,
     /// The most frames drawn in a second: 60, or 30 to save the battery.
     pub frame_rate: u8,
+    /// The charge is written beside the battery in the status line.
+    pub battery_percent: bool,
     /// The frame rate is shown in the status line.
     pub debug: bool,
     /// Lyrics may be looked up (the owner has read what that sends).
@@ -435,6 +439,7 @@ impl Default for Settings {
             split_rings: false,
             invert_wheel: false,
             frame_rate: 60,
+            battery_percent: false,
             debug: false,
             lyrics_agreed: false,
             sounds: "on".to_owned(),
@@ -933,6 +938,8 @@ pub struct App {
     pub(crate) volume_shown: f32,
     /// How far the volume bar has risen into view, 0 to 1.
     pub(crate) volume_rise: f32,
+    /// How far the battery's percentage has come in, 0 to 1.
+    pub(crate) percent_open: f32,
     volume_local: Option<(i32, f32)>,
     pub(crate) toast: String,
     update: Update,
@@ -1099,6 +1106,7 @@ impl App {
         let speaker_offset = settings.speaker_offset;
         let mut app = App {
             device,
+            percent_open: if settings.battery_percent { 1.0 } else { 0.0 },
             settings,
             settings_dirty: false,
             state: State::default(),
@@ -3636,6 +3644,10 @@ impl App {
                 Entry::opens(t(Key::KeepNowWords), Kind::KeepNowPair).say(t(Key::SayKeepNowWords)),
                 Entry::opens(t(Key::DeviceSleepWords), Kind::DeviceSleepChoices).value(sleep_label(self.locale(), self.settings.device_sleep)).say(t(Key::SayDeviceSleepWords)),
                 Entry::new(t(Key::FrameRateWords), Action::FrameRate).value(format!("{} fps", self.settings.frame_rate)).say(t(Key::SayFrameRateWords)),
+                Entry::new(t(Key::BatteryPercentWords), Action::BatteryPercent)
+                    .value(self.on_off(self.settings.battery_percent))
+                    .lit(self.settings.battery_percent)
+                    .say(t(Key::SayBatteryPercentWords)),
             ]
             .into_iter()
             .filter(|e| self.can_sleep() || !matches!(&e.action, Action::Open(Kind::DeviceSleepChoices, _)))
@@ -9620,6 +9632,10 @@ impl App {
                 self.settings.frame_rate = if self.settings.frame_rate == 30 { 60 } else { 30 };
                 self.changed_settings();
             }
+            Action::BatteryPercent => {
+                self.settings.battery_percent = !self.settings.battery_percent;
+                self.changed_settings();
+            }
             Action::Debug => {
                 self.settings.debug = !self.settings.debug;
                 self.changed_settings();
@@ -9930,6 +9946,14 @@ impl App {
             self.volume_rise = if want > self.volume_rise { (self.volume_rise + step).min(1.0) } else { (self.volume_rise - step).max(0.0) };
             dirty = true;
         }
+        // The battery's percentage comes and goes as it is turned on and off.
+        let want = if self.settings.battery_percent { 1.0 } else { 0.0 };
+        if self.percent_open != want {
+            // The first step may hold a wait: it moves no more than the rest.
+            let step = real_dt.min(0.05) / PERCENT_OPEN;
+            self.percent_open = if want > self.percent_open { (self.percent_open + step).min(1.0) } else { (self.percent_open - step).max(0.0) };
+            dirty = true;
+        }
         // The audio's tags open and close over 300 ms.
         let tags = self.controlled().is_some_and(|z| now_lines::format_tags(&z.transport).is_some());
         let want = if tags { 1.0 } else { 0.0 };
@@ -10123,7 +10147,7 @@ impl App {
         // a message coming or going, the audio's tags opening: all drawn at
         // the glide's pace.
         let toast_moving = self.toast_left > TOAST_SHOWN - TOAST_IN || self.toast_leaving.is_some();
-        let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || toast_moving || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || self.spin.is_some() || (self.spin_dim > 0.0 && self.spin_dim < 1.0);
+        let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || toast_moving || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || (self.spin_dim > 0.0 && self.spin_dim < 1.0);
         moving || turning || self.fading.is_some()
     }
 
@@ -10140,7 +10164,7 @@ impl App {
         if matches!(self.top(), Screen::Game) {
             return Some(if self.dirty { 0.0 } else { 0.01 });
         }
-        let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || self.spin.is_some() || self.spin_dim > 0.0 || (self.say_on.0 != 0 && self.say_age < SAY_IN);
+        let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || self.spin_dim > 0.0 || (self.say_on.0 != 0 && self.say_age < SAY_IN);
         if self.dirty || moving || turning || (self.style().picture != Picture::None && !self.dimmed) || self.fading.is_some() || self.boot.is_some() || self.setup.as_ref().is_some_and(|s| s.moving()) {
             return Some(0.0);
         }

@@ -350,9 +350,15 @@ impl App {
             if self.charging {
                 bolt(list, x + 10.0, y + 5.5, style.ground_top, style.accent);
             }
-            // The charge as a number, before the picture of it.
-            let percent = format!("{:.0}%", (level.clamp(0.0, 1.0) * 100.0).round());
-            right -= fonts.draw_right(list, &percent, x - 5.0, STATUS_BASELINE, text) + 3.0;
+            // The charge as a number, before the picture of it, if wanted.
+            // Turned on, the marks before it move over and it fades in in
+            // their place; turned off, the other way around.
+            if self.percent_open > 0.0 {
+                let open = crate::ease::ease_in_out(self.percent_open);
+                let seen = TextStyle { color: text.color.alpha(text.color.a * ((open - 0.75) / 0.25).clamp(0.0, 1.0)), ..text };
+                let percent = format!("{:.0}%", (level.clamp(0.0, 1.0) * 100.0).round());
+                right -= (fonts.draw_right(list, &percent, x - 5.0, STATUS_BASELINE, seen) + 3.0) * open;
+            }
         }
         // CR300's marks, before the battery: a moon while the sleep timer
         // runs, a bell while an alarm is set, a padlock while locked, and a

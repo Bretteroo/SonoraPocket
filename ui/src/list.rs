@@ -589,6 +589,7 @@ pub enum Action {
     InvertWheel,
     /// Between the two frame rates.
     FrameRate,
+    BatteryPercent,
     /// Show the frames drawn each second, and a moving style's frame time.
     Debug,
     Alarm(String, bool),

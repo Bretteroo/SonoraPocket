@@ -935,6 +935,18 @@ fn power_settings_switch_the_frame_rate_between_sixty_and_thirty() {
         assert_eq!((app.settings.frame_rate, list(&app).focused().unwrap().value.as_str()), (rate, value));
         keys(&mut app, &[Input::Select]);
     }
+    focus(&mut app, "Battery Percentage");
+    for (shown, value) in [(false, "Off"), (true, "On"), (false, "Off")] {
+        assert_eq!((app.settings.battery_percent, list(&app).focused().unwrap().value.as_str()), (shown, value));
+        assert_eq!(app.percent_open, if shown { 1.0 } else { 0.0 });
+        app.input(Input::Select);
+        // It comes and goes in steps, even after a long wait.
+        app.tick(1.0);
+        assert!(app.percent_open > 0.0 && app.percent_open < 1.0);
+        for _ in 0..30 {
+            app.tick(1.0 / 60.0);
+        }
+    }
 }
 
 #[test]
