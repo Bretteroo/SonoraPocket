@@ -293,6 +293,30 @@ fn a_favorite_offers_the_ways_to_play_and_a_whole_one_goes_on_to_now_playing() {
 }
 
 #[test]
+fn a_favorite_album_of_a_service_opens_with_the_row_that_plays_the_whole_of_it() {
+    let mut app = app();
+    open_music(&mut app);
+    focus(&mut app, "Sonos Favorites");
+    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    let favorite: crate::model::Item = serde_json::from_value(serde_json::json!({
+        "id": "FV:2/9", "title": "Glass Harbor", "kind": "favorite", "uri": "x-rincon-cpcontainer:a1?sid=77", "description": "Album by The Low Tides",
+        "metadata": "<upnp:class>object.container.album.musicAlbum</upnp:class>", "service_id": 77, "browse_id": "a1", "available": true
+    }))
+    .unwrap();
+    app.act(Action::Item(Box::new(favorite), None), Kind::Favorites);
+    let token = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.contains("/api/services/77/browse") => Some(token), _ => None }).expect("the album is read");
+    app.event(Event::Reply { token, result: Ok(r#"{"items": [{"id": "t1", "title": "Undertow", "item_type": "track", "uri": "x-sample:t1"}, {"id": "t2", "title": "Pier", "item_type": "track", "uri": "x-sample:t2"}], "total": 2}"#.into()) });
+    assert_eq!(titles(&app), ["Complete Album (2 songs)", "Undertow", "Pier"]);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app)[..4], ["Play Now", "Play Next", "Add to Queue", "Replace Queue"]);
+    keys(&mut app, &[Input::Select]);
+    let sent = posts(&mut app);
+    assert!(sent[0].0.ends_with("/source") && sent[0].1.contains(r#""uri":"x-rincon-cpcontainer:a1?sid=77""#), "{sent:?}");
+    assert!(matches!(app.top(), Screen::Now));
+}
+
+#[test]
 fn library_albums_open_and_their_tracks_offer_the_ways_to_play() {
     let mut app = app();
     keys(&mut app, &[Input::Select, Input::Select]);

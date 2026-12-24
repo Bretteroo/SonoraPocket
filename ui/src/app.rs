@@ -8904,7 +8904,13 @@ impl App {
                 }
                 if from == Kind::Favorites && !item.browse_id.is_empty() {
                     if let Some(sid) = item.service_id {
-                        return self.push(Kind::Service { sid, item: item.browse_id.clone() }, item.title.clone(), None);
+                        // The page is an album's or a playlist's, so it
+                        // begins with the row that plays the whole of it.
+                        // The metadata's class says which in any language
+                        // (Sonora's favoriteTarget).
+                        let album = item.metadata.contains("<upnp:class>object.container.album") || item.description.to_lowercase().contains("album");
+                        let page = Item { id: item.browse_id.clone(), kind: String::new(), item_type: if album { "album" } else { "playlist" }.to_owned(), is_container: true, ..(*item).clone() };
+                        return self.push(Kind::Service { sid, item: item.browse_id.clone() }, item.title.clone(), Some(Box::new(page)));
                     }
                 }
                 // A station or program plays where it is pressed; only a
