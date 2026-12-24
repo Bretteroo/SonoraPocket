@@ -1300,6 +1300,45 @@ mod wifi {
     }
 
     #[test]
+    fn a_network_with_no_sonos_devices_is_said_to_have_none_until_one_is_found() {
+        let mut app = App::new(Settings::default(), crate::device::TEST);
+        app.set_wifi(Wifi { connected: Some("Lighthouse".into()), ..Default::default() });
+        let pass = |app: &mut App, seconds: usize| {
+            for _ in 0..seconds * 10 {
+                app.tick(0.1);
+            }
+        };
+        pass(&mut app, 60);
+        assert!(app.setup.is_none(), "a backend that has not answered proves nothing");
+        app.event(Event::Online(true));
+        app.event(Event::Snapshot(Box::default()));
+        pass(&mut app, 25);
+        assert!(app.setup.is_none());
+        let looks = |app: &mut App| app.take_requests().into_iter().filter(|r| matches!(r, crate::model::Request::PostFor { path, .. } if path == "/api/refresh")).count();
+        looks(&mut app);
+        pass(&mut app, 10);
+        assert!(app.setup.as_ref().is_some_and(|s| s.dark()));
+        pass(&mut app, 90);
+        assert!((2..=4).contains(&looks(&mut app)), "it goes on looking");
+        // The sun comes up, and then Home.
+        app.event(Event::Snapshot(Box::new(crate::sample::state())));
+        app.tick(0.1);
+        assert!(app.connecting_shown());
+        keys(&mut app, &[Input::Select]);
+        assert_eq!(app.stack.len(), 1, "there is nothing to choose now");
+        pass(&mut app, 5);
+        assert!(!app.connecting_shown() && app.setup.is_none() && app.boot.is_none());
+        // OK is the way to another network.
+        let mut app = App::new(Settings::default(), crate::device::TEST);
+        app.set_wifi(Wifi { connected: Some("Lighthouse".into()), ..Default::default() });
+        app.event(Event::Online(true));
+        app.event(Event::Snapshot(Box::default()));
+        pass(&mut app, 40);
+        keys(&mut app, &[Input::Select]);
+        assert_eq!(list(&app).kind, Kind::Wifi);
+    }
+
+    #[test]
     fn before_any_speakers_the_networks_wait_for_ok_and_a_choice_goes_back_to_connecting() {
         let mut app = App::new(Settings::default(), crate::device::TEST);
         app.skip_boot();

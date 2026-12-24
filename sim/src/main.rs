@@ -53,7 +53,8 @@
 //!                     pressed at once, `w1.5` films that many seconds,
 //!                     `boot` starts the screen coming on, `firmware`
 //!                     puts in what --firmware says is missing, `found`
-//!                     joins a network and finds the household, and
+//!                     joins a network and finds the household, `empty`
+//!                     joins one with no Sonos devices, and
 //!                     `~zones.Study.volume=40` changes the made-up
 //!                     household (a JSON value; a list is entered by a
 //!                     number or by the `name` of one of its items)
@@ -528,6 +529,15 @@ fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::err
             let wifi = Wifi { needed: true, fresh: true, ..Default::default() };
             host.app.set_wifi(wifi.clone());
             host.wifi = Some(wifi);
+        } else if step == "empty" {
+            // On a network with no Sonos devices, long enough to say so.
+            host.app.set_wifi(Wifi { connected: Some("Harbor House".into()), signal: 3, ..Default::default() });
+            host.wifi = None;
+            host.app.event(Event::Online(true));
+            host.app.event(Event::Snapshot(Box::default()));
+            for _ in 0..28 * 30 {
+                host.app.tick(1.0 / 30.0);
+            }
         } else if step == "found" {
             host.app.set_wifi(Wifi { connected: Some("Harbor House".into()), signal: 3, ..Default::default() });
             host.wifi = None;
