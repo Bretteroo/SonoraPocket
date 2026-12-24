@@ -947,15 +947,15 @@ fn the_clock_follows_the_locale() {
 }
 
 #[test]
-fn power_settings_switch_the_frame_rate_between_sixty_and_thirty() {
+fn power_settings_take_the_frame_rate_from_sixty_to_thirty_to_fifteen_and_back() {
     let mut app = app();
-    for (row, sub) in [("Settings", "Controller Settings"), ("Controller Settings", "Power Settings"), ("Power Settings", "Frame Rate")] {
+    for (row, sub) in [("Settings", "Controller Settings"), ("Controller Settings", "Power Settings"), ("Power Settings", "Maximum Frame Rate")] {
         focus(&mut app, row);
         keys(&mut app, &[Input::Select]);
         assert!(titles(&app).contains(&sub), "{sub}: {:?}", titles(&app));
     }
-    focus(&mut app, "Frame Rate");
-    for (rate, value) in [(60, "60 fps"), (30, "30 fps"), (60, "60 fps")] {
+    focus(&mut app, "Maximum Frame Rate");
+    for (rate, value) in [(60, "60 fps"), (30, "30 fps"), (15, "15 fps"), (60, "60 fps")] {
         assert_eq!((app.settings.frame_rate, list(&app).focused().unwrap().value.as_str()), (rate, value));
         keys(&mut app, &[Input::Select]);
     }

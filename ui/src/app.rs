@@ -239,6 +239,8 @@ const MOTION_BUDGET_MS: f32 = 7.0;
 const MOTION_BUDGET_GLIDING_MS: f32 = 2.5;
 /// The least time between frames drawn on their own thread, in seconds.
 const MOTION_WORKER_GAP: f32 = 1.0 / 12.0;
+/// The same at the lowest frame rate, which a shorter wait would save little.
+const MOTION_WORKER_GAP_LOW: f32 = 1.0 / 6.0;
 
 /// How the picture in motion is coming along.
 struct MotionRun {
@@ -386,7 +388,7 @@ pub struct Settings {
     /// On the ring, S1 rooms inside and S2 rooms on a ring of their own.
     pub split_rings: bool,
     pub invert_wheel: bool,
-    /// The most frames drawn in a second: 60, or 30 to save the battery.
+    /// The most frames drawn in a second: 60, or 30 or 15 to save the battery.
     pub frame_rate: u8,
     /// The charge is written beside the battery in the status line.
     pub battery_percent: bool,
@@ -1540,7 +1542,8 @@ impl App {
             // Saving the battery, it is always that long: the pictures are
             // most of the work, and each still fades into the next.
             let sparing = self.settings.frame_rate < 60;
-            if !worker.busy() && ((done.is_some() && !sparing) || self.motion_run.since_offer >= MOTION_WORKER_GAP) {
+            let gap = if self.settings.frame_rate < 30 { MOTION_WORKER_GAP_LOW } else { MOTION_WORKER_GAP };
+            if !worker.busy() && ((done.is_some() && !sparing) || self.motion_run.since_offer >= gap) {
                 worker.offer(generation, engine, w, h, screen_w, screen_h, quiet);
                 self.motion_run.since_offer = 0.0;
             }
@@ -9734,7 +9737,11 @@ impl App {
                 self.changed_settings();
             }
             Action::FrameRate => {
-                self.settings.frame_rate = if self.settings.frame_rate == 30 { 60 } else { 30 };
+                self.settings.frame_rate = match self.settings.frame_rate {
+                    60 => 30,
+                    30 => 15,
+                    _ => 60,
+                };
                 self.changed_settings();
             }
             Action::BatteryPercent => {

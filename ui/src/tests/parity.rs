@@ -18,10 +18,10 @@ fn display_sleep_offers_cr300s_lengths_in_its_words() {
     open_controller(&mut app);
     focus(&mut app, "Power Settings");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(titles(&app), ["Turn Screen Off", "Keep Now Playing On", "Frame Rate", "Battery Percentage"]);
+    assert_eq!(titles(&app), ["Turn Screen Off", "Keep Now Playing On", "Maximum Frame Rate", "Battery Percentage"]);
     app.set_can_sleep(true);
     keys(&mut app, &[Input::Back, Input::Select]);
-    assert_eq!(titles(&app), ["Turn Screen Off", "Keep Now Playing On", "Player Sleep", "Frame Rate", "Battery Percentage"]);
+    assert_eq!(titles(&app), ["Turn Screen Off", "Keep Now Playing On", "Player Sleep", "Maximum Frame Rate", "Battery Percentage"]);
     keys(&mut app, &[Input::Select]);
     assert_eq!(titles(&app), ["Undocked", "Docked"]);
     assert_eq!(list(&app).focused().unwrap().value, "1 minute");
