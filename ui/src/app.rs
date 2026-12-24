@@ -8276,10 +8276,19 @@ impl App {
         self.note_top();
     }
 
+    /// The volume bar is up, so the wheel is for it. Not on the page of every
+    /// room's volume, whose rows the wheel walks, nor for a game's volume.
+    fn wheel_has_volume(&self) -> bool {
+        self.volume_shown > 0.0 && !self.doom_running() && !matches!(self.top(), Screen::List(l) if l.kind == Kind::Mixer)
+    }
+
     /// Where the wheel stands: whatever a detent can change on the page in
     /// front, so that two of these differ if one did something.
     fn wheel_mark(&self) -> (usize, i64, String) {
         let depth = self.stack.len();
+        if self.wheel_has_volume() {
+            return (depth, self.volume().map_or(0, |(level, _)| level as i64), String::new());
+        }
         match self.top() {
             Screen::List(list) => {
                 // A fast turn goes by letters, and a volume in hand turns
@@ -8412,6 +8421,14 @@ impl App {
         }
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Mixer) && self.mixer_input(input) {
             return;
+        }
+        // While the volume shows, the wheel turns it, whatever page is under
+        // the bar, and the bar stays for as long as it is being turned.
+        // Clockwise is louder, whichever way the wheel walks a list.
+        if matches!(input, Input::WheelClockwise | Input::WheelCounterclockwise) && self.wheel_has_volume() {
+            self.wheel_run.2 = 0.0;
+            let up = (input == Input::WheelClockwise) != self.settings.invert_wheel;
+            return self.change_volume(if up { KEY_VOLUME_STEP } else { -KEY_VOLUME_STEP });
         }
         // While a group's volume shows, OK puts the bar away and opens every
         // room's volume, as CR300's does; the group is muted from the Mute

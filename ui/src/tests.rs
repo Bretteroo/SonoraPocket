@@ -3353,6 +3353,39 @@ fn ok_while_the_volume_shows_mutes_and_unmutes_a_room_alone() {
 }
 
 #[test]
+fn the_wheel_turns_the_volume_while_the_bar_shows() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    assert_eq!(list(&app).kind, Kind::NowMenu);
+    let row = list(&app).drum.focus();
+    keys(&mut app, &[Input::VolumeUp]);
+    let (level, _) = app.volume().unwrap();
+    posts(&mut app);
+    keys(&mut app, &[Input::WheelClockwise, Input::WheelClockwise, Input::WheelCounterclockwise]);
+    assert_eq!(app.volume().unwrap().0, level + 2);
+    assert_eq!(posts(&mut app).last().unwrap().0, format!("{STUDY}/volume"));
+    assert_eq!(list(&app).drum.focus(), row, "the row under the bar stays");
+    // Turning keeps the bar up.
+    app.tick(1.5);
+    keys(&mut app, &[Input::WheelCounterclockwise]);
+    app.tick(1.5);
+    assert!(app.volume_shown > 0.0);
+    // Louder is clockwise with the wheel inverted too.
+    app.settings.invert_wheel = true;
+    let (level, _) = app.volume().unwrap();
+    keys(&mut app, &[Input::WheelClockwise]);
+    assert_eq!(app.volume().unwrap().0, level + 2);
+    app.settings.invert_wheel = false;
+    // Once the bar has gone, the wheel is the list's again.
+    app.tick(2.0);
+    app.tick(2.0);
+    posts(&mut app);
+    keys(&mut app, &[Input::WheelClockwise]);
+    assert_ne!(list(&app).drum.focus(), row);
+    assert_eq!(posts(&mut app), []);
+}
+
+#[test]
 fn ok_while_a_groups_volume_shows_opens_every_rooms_volume_as_in_cr300() {
     let mut app = app();
     focus(&mut app, "Gym + Loft");
