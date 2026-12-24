@@ -120,6 +120,9 @@ echo "   waiting for the player (awake, on Wi-Fi, set up with --setup) to take i
 
 # Done once the app archive has been fetched in full and nothing more has
 # been asked for in a while (the runtime archive comes after it when new).
+# The log has a line as a download starts, not as it ends, so on slow Wi-Fi
+# one is still going for as long as its connection is open.
+sending() { ss -Htn state established "sport = :$port" 2>/dev/null | grep -q .; }
 deadline=$(( $(date +%s) + ${WAIT:-1800} ))
 taken=0
 while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -129,7 +132,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
         taken=$(date +%s)
         echo "== the player is fetching $app"
     fi
-    if [ "$taken" != 0 ] && [ $(( $(date +%s) - $(stat -c %Y "$log") )) -ge 30 ]; then
+    if [ "$taken" != 0 ] && [ $(( $(date +%s) - $(stat -c %Y "$log") )) -ge 30 ] && ! sending; then
         echo "== taken; the player installs it and restarts"
         exit 0
     fi
