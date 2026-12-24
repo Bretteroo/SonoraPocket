@@ -64,6 +64,8 @@ const RIGHT_PAD: f32 = 30.0 * SCALE;
 const ART: f32 = 40.0 * SCALE;
 const GAP: f32 = 14.0 * SCALE;
 const TITLE: f32 = 23.0 * SCALE;
+/// The sizes tried for a title too long for its row, on up to two lines.
+const TITLE_LONG: [f32; 3] = [19.0 * SCALE, 17.5 * SCALE, 16.0 * SCALE];
 const DETAIL: f32 = 13.5 * SCALE;
 const TRAIL: f32 = 15.0 * SCALE;
 const MARK_SIZE: f32 = 14.0;
@@ -325,6 +327,19 @@ struct Place {
     near: bool,
 }
 
+/// The largest size at which all of a long title fits its row, and its
+/// lines; cut short at the smallest if none will do.
+fn long_title(fonts: &mut Fonts, title: &str, style: TextStyle, width: f32) -> (f32, Vec<String>) {
+    let mut tried = (0.0, Vec::new());
+    for size in TITLE_LONG {
+        tried = (size, fonts.wrap(title, TextStyle { size, ..style }, width, 2));
+        if !tried.1.iter().any(|line| line.ends_with('\u{2026}')) {
+            break;
+        }
+    }
+    tried
+}
+
 fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, row: &Row, at: Place, beat: f32) {
     let s = at.scale;
     let fade = at.alpha;
@@ -509,6 +524,21 @@ fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, row: &Row, at
     let block = if has_detail { title_line + detail_line } else { title_line };
     let top = at.cy - block / 2.0;
 
+    // A title too long for its row, with nothing under it, is drawn a little
+    // smaller, on two lines if it takes them. Where it breaks is worked out for the row as it is on
+    // the line, so that it stays the same as the row goes by.
+    let here = TextStyle { size: TITLE, weight: 540, ..title };
+    if !has_detail && !row.carry && fonts.width(row.title, here) > right - left {
+        let (size, lines) = long_title(fonts, row.title, here, right - left);
+        let small = TextStyle { size: size * s, ..title };
+        let step = small.size * 1.14;
+        let top = at.cy - step * lines.len() as f32 / 2.0;
+        for (n, line) in lines.iter().enumerate() {
+            let text = fonts.fit(line, small, max + 1.0);
+            fonts.draw(list, &text, x(left), top + step * (n as f32 + 0.5) + small.size * BASELINE_SHIFT, small);
+        }
+        return;
+    }
     let text = fonts.fit(row.title, title, max);
     fonts.draw(list, &text, x(left), top + title_line / 2.0 + title.size * BASELINE_SHIFT, title);
     if has_detail {
@@ -528,6 +558,35 @@ mod tests {
         assert!((at(0.45)[0] - 1.0).abs() < 1e-3);
         assert!((at(0.9)[0] - 0.3).abs() < 1e-3);
         assert!((at(0.0)[1] - at(0.3)[0]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_rows_that_add_to_favorites_and_playlists_fit_in_every_language() {
+        use crate::strings::{text, Key, LOCALES};
+        let mut fonts = Fonts::new();
+        let style = TextStyle { size: TITLE, weight: 540, color: crate::color::Color::WHITE };
+        // Beside a list's left column, with a glyph before it and a chevron
+        // after it.
+        let width = 480.0 - 187.0 - LEFT_PAD - RIGHT_PAD - ART - GAP - MARK_SIZE - 8.0 * SCALE;
+        for locale in 0..LOCALES.len() {
+            for key in [
+                Key::RemoveFavorite,
+                Key::AddStationFavorite,
+                Key::AddAlbumFavorite,
+                Key::AddBookFavorite,
+                Key::AddEpisodeFavorite,
+                Key::AddSongFavorite,
+                Key::AddSongPlaylist,
+                Key::AddAlbumPlaylist,
+                Key::AddEpisodePlaylist,
+                Key::AddMyStations,
+                Key::AddMyShows,
+            ] {
+                let title = text(locale, key);
+                let (_, lines) = long_title(&mut fonts, title, style, width);
+                assert!(!lines.iter().any(|line| line.ends_with('\u{2026}')), "{} {title}: {lines:?}", LOCALES[locale]);
+            }
+        }
     }
 
     #[test]
