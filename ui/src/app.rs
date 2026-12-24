@@ -2283,7 +2283,7 @@ impl App {
         }
         self.place_local();
         self.local_resume();
-        self.keep_picked();
+        self.keep_picked(None);
         self.keep_levels(None);
         self.have_state = true;
         self.settle_room();
@@ -2316,7 +2316,7 @@ impl App {
             Some(slot) => *slot = *zone,
             None => self.state.zones.push(*zone),
         }
-        self.keep_picked();
+        self.keep_picked(Some(&uuid));
         self.keep_levels(Some(&uuid));
         if is_lead {
             self.sync_position();
@@ -2327,8 +2327,10 @@ impl App {
 
     /// A song chosen in the queue stays shown over what the room says
     /// until the room is on it; the room's own word is kept under it.
-    fn keep_picked(&mut self) {
-        let Some(picked) = &mut self.picked else { return };
+    /// `of` is the room whose word has come in, or none for all of them:
+    /// another room's says nothing of this one.
+    fn keep_picked(&mut self, of: Option<&str>) {
+        let Some(picked) = self.picked.as_mut().filter(|p| of.is_none_or(|uuid| p.uuid == uuid)) else { return };
         let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == picked.uuid) else { return };
         if zone.transport.track_number == picked.number {
             self.picked = None;

@@ -354,6 +354,11 @@ fn a_song_chosen_in_the_queue_shows_at_once_until_the_room_is_on_it_or_four_seco
     let mut zone = sample::state().zones.into_iter().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap();
     app.event(Event::Zone(Box::new(zone.clone())));
     assert_eq!(app.controlled().unwrap().transport.title, "Salt and Static");
+    // News of another room in between makes no difference.
+    let other = sample::state().zones.into_iter().find(|z| z.name == "Gym").unwrap();
+    app.event(Event::Zone(Box::new(other)));
+    app.event(Event::Zone(Box::new(zone.clone())));
+    assert_eq!(app.controlled().unwrap().transport.title, "Salt and Static");
     app.tick(2.0);
     app.tick(2.1);
     assert_eq!(app.controlled().unwrap().transport.title, "Window Seat", "the room's own word after four seconds");
