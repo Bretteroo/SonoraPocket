@@ -116,6 +116,12 @@ fn sleep_in_progress() -> bool {
     Path::new(SUSPEND_LOCK).exists() && linux::shared_lock(SUSPEND_LOCK, false).is_none()
 }
 
+/// A computer is talking to the player over USB (files or SSH), which the
+/// platform does not sleep through.
+fn usb_in_use() -> bool {
+    fs::read_dir("/sys/class/udc").is_ok_and(|all| all.flatten().any(|c| fs::read_to_string(c.path().join("state")).is_ok_and(|s| s.trim() == "configured")))
+}
+
 fn request_shutdown(restart: bool) {
     let action = if restart { "reboot" } else { "poweroff" };
     let _ = Command::new(PLATFORM).args(["shutdown", action, "--reason", "user"]).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
@@ -162,9 +168,11 @@ impl Platform for Y2Linux {
     fn sleep_in_progress(&self) -> bool {
         sleep_in_progress()
     }
-    /// The platform refuses to sleep while a cable is in.
+    /// The platform refuses to sleep while a cable is in. The exception is
+    /// a charger that has given up (see `stall.rs`), unless a computer at
+    /// the other end is using the player.
     fn on_cable(&self) -> bool {
-        panel::on_cable(crate::panel::BATTERY)
+        panel::on_cable(crate::panel::BATTERY) && !(crate::panel::stalled() && !usb_in_use())
     }
     fn request_sleep(&self) {
         request_sleep()

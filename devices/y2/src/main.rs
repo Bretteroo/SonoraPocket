@@ -24,6 +24,7 @@ mod panel;
 mod platform;
 mod radio;
 mod sound;
+mod stall;
 mod storage;
 mod system;
 
