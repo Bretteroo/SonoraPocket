@@ -3293,7 +3293,7 @@ fn the_volume_page_has_a_bar_a_room_held_with_ok_and_turned_by_the_wheel_as_in_c
     for e in &list(&app).entries {
         assert!(e.bar.is_some() && e.glyph.is_some(), "{} has its bar and its glyph", e.title);
     }
-    assert_eq!(app.prose(list(&app)), "Gym + Loft");
+    assert_eq!(app.prose(list(&app)), "Gym + Loft\nPlay/Pause: Mute");
     // OK takes hold of Loft's bar; the wheel turns it two at a step and
     // stays on the row.
     focus(&mut app, "Loft");
@@ -3310,6 +3310,19 @@ fn the_volume_page_has_a_bar_a_room_held_with_ok_and_turned_by_the_wheel_as_in_c
     keys(&mut app, &[Input::PlayPause]);
     assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE03/mute".to_owned(), "{\"muted\":true,\"group\":false}".to_owned())]);
     assert_eq!(list(&app).entries[2].glyph, crate::row_glyph::find("Muted", crate::row_glyph::LIST));
+    // The words beside the rows say what it does on the one the wheel is on.
+    assert_eq!(app.prose(list(&app)), "Gym + Loft\nPlay/Pause: Unmute");
+    focus(&mut app, "Gym");
+    assert_eq!(app.prose(list(&app)), "Gym + Loft\nPlay/Pause: Mute");
+    focus(&mut app, "Loft");
+    keys(&mut app, &[Input::PlayPause]);
+    assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE03/mute".to_owned(), "{\"muted\":false,\"group\":false}".to_owned())]);
+    assert_eq!(app.prose(list(&app)), "Gym + Loft\nPlay/Pause: Mute");
+    // On the group's own row, it is every room's.
+    focus(&mut app, "Group");
+    keys(&mut app, &[Input::PlayPause]);
+    assert_eq!(posts(&mut app), [("/api/zones/RINCON_SAMPLE02/mute".to_owned(), "{\"muted\":true,\"group\":true}".to_owned())]);
+    assert_eq!(app.prose(list(&app)), "Gym + Loft\nPlay/Pause: Unmute");
 }
 
 #[test]

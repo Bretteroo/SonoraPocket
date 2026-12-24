@@ -1812,8 +1812,7 @@ impl App {
             Kind::SceneMusic(_) if !list.loading && list.entries.is_empty() => return self.t(Key::SceneNoMusic).to_owned(),
             // No scenes yet: CR300's notice, over the row that adds one.
             Kind::Scenes if !list.loading && list.entries.len() == 1 => return format!("{}\n{}", self.t(Key::ScenesNone), self.t(Key::ScenesNoneBody)),
-            // Under the page's name, the group it is the volume of.
-            Kind::Mixer => return self.controlled().map(|z| self.group_name(z)).unwrap_or_default(),
+            Kind::Mixer => return self.mixer_prose(list),
             Kind::Account => {
                 let signed = match &self.account {
                     Some((true, email)) if self.account_token.is_none() => strings::fill(self.t(Key::SignedInAs), &[("email", email)]),
@@ -5411,6 +5410,20 @@ impl App {
         self.hold_level(&uuid, grouped, level);
         let body = if grouped { format!("{{\"level\":{level},\"group\":true}}") } else { format!("{{\"level\":{level}}}") };
         self.zone_post("volume", body);
+    }
+
+    /// Beside a group's volumes: which group it is, and what Play/Pause does
+    /// on the row the wheel is on, which nothing else on the page would say.
+    fn mixer_prose(&self, list: &ListScreen) -> String {
+        let name = self.controlled().map(|z| self.group_name(z)).unwrap_or_default();
+        let muted = match list.focused().map(|e| &e.action) {
+            Some(Action::HoldVolume(uuid, group)) => self.zone(uuid).map(|z| if *group { z.group_muted } else { z.muted }),
+            _ => None,
+        };
+        match muted {
+            Some(muted) => format!("{name}\n{}: {}", self.t(Key::PlayPause), self.t(if muted { Key::Unmute } else { Key::Mute })),
+            None => name,
+        }
     }
 
     /// The keys on the volume page, as CR300 has them: with hold of a

@@ -46,6 +46,7 @@ On = desk.prefs.on
 Off = desk.sleep.off
 Mute = common.mute
 Unmute = common.unmute
+PlayPause = desk.shortcuts.playPause
 
 Favorites = desk.browse.favorites
 Playlists = desk.browse.playlists
