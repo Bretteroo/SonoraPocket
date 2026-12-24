@@ -3,7 +3,7 @@
 //! The app: its state, what input and backend events do to it, and what it
 //! asks of the backend in return.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -192,6 +192,9 @@ const SLEEP_READ_EVERY: f32 = 30.0;
 const SEARCH_HINT_AFTER: f32 = 30.0;
 /// How many times a second the looking dots move.
 const LOOKING_STEPS: f32 = 12.0;
+/// Online Updates shows each look for at least this long, once around for
+/// its dots: the speakers' answer is mostly there before a frame is drawn.
+const UPDATES_LOOK_SHOWN: f32 = 1.0;
 /// How long the volume bar takes to rise into view, and to sink away.
 const VOLUME_RISE: f32 = 0.25;
 /// How long the battery's percentage takes to come or go.
@@ -301,9 +304,7 @@ const ART_KEPT: usize = 72;
 pub const UNREACHED: &str = "unreached";
 /// Said the same way of an update there is no room to install.
 pub const NO_ROOM: &str = "no room";
-/// A look asked for by hand is shown for at least this long, in seconds,
-/// however soon its answer comes, so the press is seen to do something.
-const LOOK_SHOWN: f32 = 0.8;
+
 
 /// Where the host stands with updating the app.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -317,6 +318,18 @@ pub enum Update {
     /// Downloading and installing, with percent done.
     Working(u8),
     Failed(String),
+}
+
+/// How a line at the left of Online Updates stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Being asked about.
+    Looking,
+    UpToDate,
+    /// An update is waiting or going in.
+    Due,
+    /// The look got no answer.
+    Unknown,
 }
 
 /// A style in a settings file: its id. A number, from before styles had
@@ -835,10 +848,7 @@ pub struct App {
     pub(crate) dimmed: bool,
     /// The wait before the player itself sleeps.
     rest: rest::Rest,
-    /// How long the look for updates still has to show, and the answer
-    /// that waits for it.
-    look_left: f32,
-    look_answer: Option<Update>,
+
     /// Seconds the room in hand has not been playing.
     silent_for: f32,
     /// How far the rows have dimmed under the letters, 0 to 1.
@@ -882,6 +892,10 @@ pub struct App {
     /// reads awaited.
     speaker_updates: HashMap<String, serde_json::Value>,
     update_tokens: HashMap<u64, String>,
+    /// The systems Online Updates is asking about since it opened.
+    updates_looking: HashSet<String>,
+    /// Seconds since Online Updates was first drawn, below zero until it is.
+    updates_open: f32,
     /// The music services as last read (the backend's households), the
     /// sign-in under way, and the answers awaited.
     pub(crate) services: serde_json::Value,
@@ -1201,8 +1215,7 @@ impl App {
             looking_time: 0.0,
             dimmed: false,
             rest: Default::default(),
-            look_left: 0.0,
-            look_answer: None,
+
             silent_for: SONG_GAP,
             menu_idle: 0.0,
             say_on: (0, 0),
@@ -1234,6 +1247,8 @@ impl App {
             entry_room: None,
             speaker_updates: HashMap::new(),
             update_tokens: HashMap::new(),
+            updates_looking: HashSet::new(),
+            updates_open: 0.0,
             services: serde_json::Value::Null,
             removing_service: String::new(),
             removal: None,
@@ -2836,10 +2851,7 @@ impl App {
 
     /// The host's news about updating the app.
     pub fn set_update(&mut self, update: Update) {
-        if self.look_left > 0.0 && self.update == Update::Checking {
-            self.look_answer = Some(update);
-            return;
-        }
+
         if update != self.update {
             // A version not offered before is offered once, over whatever
             // is on the screen (tick_offer).
@@ -3848,12 +3860,11 @@ impl App {
                 .chain((!self.wifi.networks.is_empty() || !self.wifi.scanning).then(|| Entry::new(t(Key::HiddenNetwork), Action::OtherNetwork)))
                 .collect(),
             Kind::Updates => {
-                // The app, its version, and under them how it stands, so
-                // that the rows below keep their places through a look.
+                // The app and its version. How it stands is said at the left;
+                // only why a look failed is said here.
                 let mut app = Entry::new("Sonora Pocket", Action::None).value(env!("CARGO_PKG_VERSION"));
                 match &self.update {
-                    Update::Checking => app = app.detail(t(Key::Loading)),
-                    Update::UpToDate => app = app.detail(t(Key::UpToDate)),
+
                     Update::Failed(why) => app = app.detail(self.update_failure(why)),
                     _ => {}
                 }
@@ -3866,10 +3877,7 @@ impl App {
                     Update::Working(percent) => rows.push(Entry::new(t(Key::UpdateStart), Action::None).value(format!("{percent}%"))),
                     _ => {}
                 }
-                // Looking again, by hand, unless one is being installed.
-                if !matches!(self.update, Update::Working(_)) {
-                    rows.push(Entry::new(t(Key::CheckUpdates), Action::Host(HostAction::CheckUpdate)));
-                }
+
                 rows.extend(self.speaker_update_rows());
                 rows
             }
@@ -4394,6 +4402,7 @@ impl App {
             return self.refresh(|_| false);
         }
         if let Some(household) = self.update_tokens.remove(&token) {
+            self.updates_looking.remove(&household);
             if let Some(v) = result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()) {
                 self.speaker_updates.insert(household, v);
             }
@@ -6030,25 +6039,48 @@ impl App {
         self.speaker_updates.values().any(|u| u.get("pending").and_then(|v| v.as_bool()).unwrap_or(false) && u.get("updating").and_then(|v| v.as_array()).is_none_or(|a| a.is_empty()))
     }
 
+    /// Something on the screen moves to say that a look is under way.
+    fn looking_shown(&self) -> bool {
+        match self.top() {
+            Screen::List(l) if l.kind == Kind::Wifi => true,
+            Screen::List(l) if l.kind == Kind::Updates => self.updates_lines().iter().any(|(_, s)| *s == Standing::Looking),
+            _ => false,
+        }
+    }
+
     /// The lines at the left of Online Updates, as CR300 has them: this app,
     /// then the speakers (a line a system where the house has both S1 and
-    /// S2), each up to date or not.
-    pub(crate) fn updates_lines(&self) -> Vec<(String, bool)> {
-        let app_ok = !matches!(self.update, Update::Available(_) | Update::Working(_));
-        let due = |h: &model::Household| {
-            self.speaker_updates.get(&h.id).is_some_and(|u| {
-                u.get("pending").and_then(|v| v.as_bool()).unwrap_or(false) || u.get("updating").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty())
-            })
+    /// S2), and how each stands.
+    pub(crate) fn updates_lines(&self) -> Vec<(String, Standing)> {
+        let opened = self.updates_open < UPDATES_LOOK_SHOWN;
+        let app = match self.update {
+            Update::UpToDate if opened => Standing::Looking,
+            Update::Checking => Standing::Looking,
+            Update::UpToDate => Standing::UpToDate,
+            Update::Available(_) | Update::Working(_) => Standing::Due,
+            Update::Failed(_) | Update::Unknown => Standing::Unknown,
+        };
+        let one = |h: &model::Household| match self.speaker_updates.get(&h.id) {
+            _ if opened || self.updates_looking.contains(&h.id) => Standing::Looking,
+            None if self.update_tokens.values().any(|id| *id == h.id) => Standing::Looking,
+            None => Standing::Unknown,
+            Some(u) if u.get("pending").and_then(|v| v.as_bool()).unwrap_or(false) || u.get("updating").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()) => Standing::Due,
+            Some(_) => Standing::UpToDate,
+        };
+        // Up to date only once every system in the line is known to be.
+        let speakers = |generation: Option<&str>| {
+            let all: Vec<Standing> = self.state.households.iter().filter(|h| generation.is_none_or(|g| h.generation == g)).map(one).collect();
+            [Standing::Looking, Standing::Due, Standing::Unknown].into_iter().find(|s| all.contains(s)).unwrap_or(if all.is_empty() { Standing::Unknown } else { Standing::UpToDate })
         };
         let gens: std::collections::BTreeSet<&str> = self.state.households.iter().map(|h| h.generation.as_str()).filter(|g| !g.is_empty()).collect();
-        let mut lines = vec![("Sonora Pocket".to_owned(), app_ok)];
+        let mut lines = vec![("Sonora Pocket".to_owned(), app)];
         if gens.len() > 1 {
             for generation in gens {
-                let ok = !self.state.households.iter().any(|h| h.generation == generation && due(h));
-                lines.push((strings::fill(self.t(Key::DevicesGen), &[("gen", generation)]), ok));
+                // Short, since the column cuts off anything longer.
+                lines.push((format!("Sonos {generation}"), speakers(Some(generation))));
             }
         } else {
-            lines.push((self.t(Key::SonosDevices).to_owned(), !self.state.households.iter().any(due)));
+            lines.push((self.t(Key::SonosDevices).to_owned(), speakers(None)));
         }
         lines
     }
@@ -8154,6 +8186,8 @@ impl App {
         }
         if list.kind == Kind::Updates {
             self.ask_speaker_updates(false);
+            self.updates_open = -1.0;
+            self.updates_looking = self.state.households.iter().map(|h| h.id.clone()).collect();
         }
         // The account is asked about each time its row or page opens.
         if matches!(list.kind, Kind::ControllerAdvanced | Kind::Account) && self.account_token.is_none() {
@@ -9652,12 +9686,7 @@ impl App {
             Action::Host(host) => {
                 match host {
                     HostAction::Brightness(level) => self.settings.brightness = level,
-                    // One at a time.
-                    HostAction::CheckUpdate if self.update == Update::Checking => return,
-                    HostAction::CheckUpdate => {
-                        self.update = Update::Checking;
-                        self.look_left = LOOK_SHOWN;
-                    }
+
                     HostAction::InstallUpdate => self.update = Update::Working(0),
                     _ => {}
                 }
@@ -9693,15 +9722,7 @@ impl App {
         let playing = self.controlled().is_some_and(|z| now_lines::playing(&z.transport));
         self.silent_for = if playing { 0.0 } else { self.silent_for + real_dt };
         let mut dirty = std::mem::take(&mut self.dirty);
-        if self.look_left > 0.0 {
-            self.look_left -= real_dt;
-            if self.look_left <= 0.0 {
-                if let Some(answer) = self.look_answer.take() {
-                    self.set_update(answer);
-                    dirty = true;
-                }
-            }
-        }
+
         dirty |= self.tick_picked(real_dt);
         // Left alone, Now Playing's menu goes and the cover takes the
         // screen, as CR300's does.
@@ -9721,8 +9742,15 @@ impl App {
             dirty = true;
         }
         // The dots that say the networks' page is still looking pulse in
-        // turn, drawn again at each step.
-        if matches!(self.top(), Screen::List(l) if l.kind == Kind::Wifi) {
+        // turn, and those of Online Updates go around, drawn again at each
+        // step.
+        let looking = self.looking_shown();
+        if matches!(self.top(), Screen::List(l) if l.kind == Kind::Updates) {
+            // The first step holds the wait before the page was opened.
+            self.updates_open = if self.updates_open < 0.0 { 0.0 } else { self.updates_open + real_dt };
+            dirty |= looking && !self.looking_shown();
+        }
+        if looking {
             let step = |t: f32| (t * LOOKING_STEPS) as u32;
             let before = self.looking_time;
             self.looking_time = (before + real_dt) % 60.0;
@@ -10189,8 +10217,11 @@ impl App {
                 return Some((STYLE_REST - self.wheel_run.2).max(0.01));
             }
         }
-        let mut wake: Option<f32> = Some(self.look_left).filter(|_| self.look_answer.is_some());
+        let mut wake: Option<f32> = None;
         let mut sooner = |t: f32| wake = Some(wake.map_or(t, |w: f32| w.min(t)));
+        if self.looking_shown() && !self.dimmed {
+            sooner(1.0 / LOOKING_STEPS);
+        }
         if self.volume_shown > 0.0 {
             sooner(self.volume_shown);
         }

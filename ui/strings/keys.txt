@@ -93,14 +93,12 @@ SourceIdle = source.idle
 SourceExternal = source.external_session
 SourceStream = source.http_stream
 OnlineUpdates = c3.set.onlineUpdates
-UpToDate = c3.set.statusOk
 UpdateAvailable = c3.set.statusDue
 UpdateStart = desk.update.start
 AudioKbps = c3.audio.kbps
 AudioKbpsVariable = c3.audio.kbpsVariable
 AudioResolution = c3.audio.resolution
 AudioRate = c3.audio.rate
-CheckUpdates = desk.menu.checkUpdates
 VersionOf = desk.update.version
 Wifi = net.onWifi
 Password = account.password
@@ -709,7 +707,6 @@ UpdateLeadOne = desk.update.lead.one
 UpdateLeadOther = desk.update.lead.other
 UpdateLineOne = desk.update.line.one
 UpdateLineOther = desk.update.line.other
-DevicesGen = c3.set.devicesGen
 
 # Sonora Pocket's own words (strings/pocket.json), for what only it shows.
 LocalName = pocket.thisDevice

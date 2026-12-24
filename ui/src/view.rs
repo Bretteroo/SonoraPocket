@@ -2,7 +2,7 @@
 
 //! Drawing: the status line, Now Playing, and what lies over every screen.
 
-use crate::app::{art_path, App, Screen, PREVIEW_ART, THUMB_ART};
+use crate::app::{art_path, App, Screen, Standing, PREVIEW_ART, THUMB_ART};
 use crate::color::Color;
 use crate::draw::{DrawList, Rect};
 use crate::drum::BASELINE_SHIFT;
@@ -866,17 +866,27 @@ impl App {
                 }
                 return;
             }
-            // A mark for this app and one for the speakers, each ticked
-            // when it is up to date, and what that comes to.
+            // A mark for this app and one for the speakers: dots going
+            // around while it is asked about, then a tick when it is up to
+            // date. Under them, what that comes to.
             Kind::Updates => {
                 let lines = self.updates_lines();
-                let all_ok = lines.iter().all(|(_, ok)| *ok);
+
                 let mut y = 122.0 * 0.8;
                 let line = TextStyle { size: 16.0 * SIDE_TEXT, weight: 400, color: style.ink };
-                for (label, ok) in lines.iter().map(|(l, ok)| (l.as_str(), *ok)) {
+                for (label, standing) in lines.iter().map(|(l, s)| (l.as_str(), *s)) {
                     let box_ = 18.0 * 0.8;
                     let mid = y - line.size * 0.35;
-                    if ok {
+                    if standing == Standing::Looking {
+                        // The brightest dot leads, once around a second.
+                        for n in 0..8 {
+                            let turn = n as f32 / 8.0;
+                            let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+                            let behind = (self.looking_time - turn).rem_euclid(1.0);
+                            let reach = box_ / 2.0 - 1.4;
+                            list.disc(left + box_ / 2.0 + sin * reach, mid - cos * reach, 1.4, style.accent.alpha(1.0 - 0.85 * behind));
+                        }
+                    } else if standing == Standing::UpToDate {
                         let r = Rect::new(left, mid - box_ / 2.0, box_, box_);
                         list.stroke(r, 4.0, 1.2, style.ink.alpha(0.45));
                         let green = Color::rgb(0x2f9e4f);
@@ -890,8 +900,9 @@ impl App {
                             list.disc(r.x + 7.5 + f * 0.8, r.y + 10.2 - f * 1.0, 1.2, green);
                         }
                     } else {
-                        let amber = Color::rgb(0xe0a01c);
-                        list.disc(left + box_ / 2.0, mid, box_ / 2.0, amber);
+                        // Amber for an update, gray for no answer.
+                        let ground = if standing == Standing::Due { Color::rgb(0xe0a01c) } else { style.ink.alpha(0.45) };
+                        list.disc(left + box_ / 2.0, mid, box_ / 2.0, ground);
                         let mark = TextStyle { size: 12.0, weight: 700, color: style.ground_top };
                         fonts.draw_centered(list, "!", left + box_ / 2.0, mid + 12.0 * BASELINE_SHIFT, mark);
                     }
@@ -901,7 +912,14 @@ impl App {
                 }
                 y += 16.0 * 0.8 - 4.0;
                 let sum = TextStyle { color: style.ink, ..dim };
-                for line in fonts.wrap(self.t(if all_ok { Key::SystemUpToDate } else { Key::UpdatesDue }), sum, width, 3) {
+                // Nothing is summed up until every line is known, unless an
+                // update has been found already.
+                let words = if lines.iter().any(|(_, s)| *s == Standing::Due) {
+                    Some(Key::UpdatesDue)
+                } else {
+                    lines.iter().all(|(_, s)| *s == Standing::UpToDate).then_some(Key::SystemUpToDate)
+                };
+                for line in words.map(|key| fonts.wrap(self.t(key), sum, width, 3)).unwrap_or_default() {
                     fonts.draw(list, &line, left, y, sum);
                     y += 14.5 * SIDE_TEXT * 1.36;
                 }

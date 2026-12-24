@@ -1090,7 +1090,7 @@ fn the_time_zone_comes_from_the_speakers_unless_one_is_chosen() {
 
 #[test]
 fn online_updates_checks_offers_and_installs() {
-    use crate::app::Update;
+    use crate::app::{Standing, Update};
     use crate::list::HostAction;
     let mut app = app();
     focus(&mut app, "Settings");
@@ -1098,23 +1098,28 @@ fn online_updates_checks_offers_and_installs() {
     focus(&mut app, "Online Updates");
     keys(&mut app, &[Input::Select]);
     assert_eq!(app.take_host_actions(), [HostAction::CheckUpdate]);
-    assert_eq!(titles(&app)[..2], ["Sonora Pocket", "Check for Updates\u{2026}"]);
-    assert_eq!(list(&app).entries[0].detail, "Loading\u{2026}");
+    assert_eq!(titles(&app)[0], "Sonora Pocket");
+    let marks = |app: &App| app.updates_lines().into_iter().map(|(_, s)| s).collect::<Vec<_>>();
+    assert_eq!(marks(&app), [Standing::Looking, Standing::Looking]);
+    assert!(app.wake_in().is_some(), "the dots go around");
     app.set_update(Update::UpToDate);
-    assert_eq!(list(&app).entries[0].detail, "Up to date");
-    // By hand: the row stays under the wheel, the look shows however soon
-    // it ends, and a second press while it runs asks nothing.
-    focus(&mut app, "Check for Updates\u{2026}");
-    keys(&mut app, &[Input::Select]);
+    serve(&mut app);
+    assert_eq!(marks(&app), [Standing::Looking, Standing::Looking], "seen to look, however soon the answers come");
+    app.tick(1.0);
+    assert_eq!(marks(&app), [Standing::UpToDate, Standing::Due]);
+    // A slow answer is waited for.
+    keys(&mut app, &[Input::Back, Input::Select]);
+    assert_eq!(app.take_host_actions(), [HostAction::CheckUpdate]);
+    app.set_update(Update::UpToDate);
+    app.tick(1.0);
+    assert_eq!(marks(&app), [Standing::UpToDate, Standing::Looking], "each is marked as its own answer comes");
+    assert_eq!(list(&app).entries[0].detail, "", "said at the left alone");
+    // Opening the page again looks again.
+    keys(&mut app, &[Input::Back, Input::Select]);
     assert_eq!(app.take_host_actions(), [HostAction::CheckUpdate]);
     app.set_update(Update::Failed(crate::app::UNREACHED.into()));
-    assert_eq!(list(&app).entries[0].detail, "Loading\u{2026}");
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(app.take_host_actions(), []);
-    app.tick(0.25);
-    app.tick(1.0);
     assert_eq!(list(&app).entries[0].detail, "Can't reach the update server");
-    assert_eq!(list(&app).focused().unwrap().title, "Check for Updates\u{2026}");
+    assert_eq!(marks(&app)[0], Standing::Unknown, "no tick without an answer");
     app.set_update(Update::Failed(crate::app::NO_ROOM.into()));
     assert_eq!(list(&app).entries[0].detail, "Not enough free space for the update");
     app.set_update(Update::Failed("the manifest is not readable".into()));
@@ -1857,8 +1862,9 @@ fn online_updates_list_the_speakers_and_ask_before_updating_one() {
     focus(&mut app, "Online Updates");
     keys(&mut app, &[Input::Select]);
     serve(&mut app);
+    app.tick(1.0);
     let rows = titles(&app);
-    assert_eq!(app.updates_lines(), [("Sonora Pocket".to_owned(), true), ("Sonos Devices".to_owned(), false)], "the speakers have an update, said at the left");
+    assert_eq!(app.updates_lines(), [("Sonora Pocket".to_owned(), crate::app::Standing::Looking), ("Sonos Devices".to_owned(), crate::app::Standing::Due)], "the speakers have an update, said at the left");
     let news = app.updates_news().join("\n");
     assert!(news.starts_with("An update for your Sonos device is ready:") && news.contains("16.5 (86.2-62030)"), "{news}");
     assert!(rows.contains(&"Update All"), "{rows:?}");
@@ -2489,7 +2495,7 @@ fn an_updates_changes_can_be_read_before_it_is_installed() {
     keys(&mut app, &[Input::Back]);
     let title = app.t(Key::OnlineUpdates).to_owned();
     app.act(Action::Open(Kind::Updates, title), Kind::Rooms);
-    assert_eq!(list(&app).entries.iter().take(4).map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Sonora Pocket", "Update", "What's new?", "Check for Updates\u{2026}"]);
+    assert_eq!(list(&app).entries.iter().take(3).map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Sonora Pocket", "Update", "What's new?"]);
 }
 
 #[test]
