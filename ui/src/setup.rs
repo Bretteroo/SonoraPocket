@@ -416,7 +416,7 @@ impl Setup {
             let k = ease_in_out(k);
             if k > 0.0 && !words.is_empty() {
                 let style = fitted(fonts, words, TextStyle { color: style.color.alpha(k), ..style });
-                fonts.draw_centered(list, words, center, oy + baseline + (6.0 * (1.0 - k)).round(), style);
+                splash::draw_going(list, fonts, words, center, oy + baseline + (6.0 * (1.0 - k)).round(), style, self.night);
             }
         };
         let text = splash::label_style();

@@ -6123,6 +6123,8 @@ impl App {
     /// Something on the screen moves to say that a look is under way.
     fn looking_shown(&self) -> bool {
         match self.top() {
+            // The dots of "Searching..." and "Connecting..."
+            _ if self.connecting_shown() => self.wifi.firmware.is_none() && !self.connecting_words().0.is_empty(),
             Screen::List(l) if l.kind == Kind::Wifi => true,
             Screen::List(l) if l.kind == Kind::Updates => self.updates_lines().iter().any(|(_, s)| *s == Standing::Looking),
             _ => false,

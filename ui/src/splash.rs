@@ -73,6 +73,25 @@ pub const VERSION_BASELINE: f32 = 318.0;
 pub const ADDRESS_BASELINE: f32 = 344.0;
 pub const FAILURE_BASELINES: [f32; 3] = [252.0, 280.0, 300.0];
 
+/// A line in the middle that ends in dots, for something that is going on:
+/// the dots light up one after another, a round a second.
+pub fn draw_going(list: &mut crate::draw::DrawList, fonts: &mut Fonts, line: &str, center: f32, baseline: f32, style: TextStyle, time: f32) {
+    let Some(words) = line.strip_suffix("...").or_else(|| line.strip_suffix('\u{2026}')) else {
+        fonts.draw_centered(list, line, center, baseline, style);
+        return;
+    };
+    let dot = fonts.width(".", style);
+    let wide = fonts.width(words, style);
+    let left = center - (wide + dot * 3.0) / 2.0;
+    fonts.draw(list, words, left, baseline, style);
+    for n in 0..3 {
+        let phase = (time - n as f32 / 4.0).rem_euclid(1.0);
+        // Quick to light, slow to go.
+        let lit = if phase < 0.12 { phase / 0.12 } else { (1.0 - (phase - 0.12) / 0.7).max(0.0) };
+        fonts.draw(list, ".", left + wide + dot * n as f32, baseline, TextStyle { color: style.color.alpha(style.color.a * (0.2 + 0.8 * lit)), ..style });
+    }
+}
+
 pub fn label_style() -> TextStyle {
     TextStyle { size: 16.0, weight: 400, color: Color::rgb(LABEL_RGB) }
 }

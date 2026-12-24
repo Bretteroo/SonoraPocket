@@ -236,7 +236,7 @@ impl App {
         let mut y = oy + crate::splash::LABEL_BASELINE;
         if !line.is_empty() {
             for line in fonts.wrap(line, text, crate::splash::LAYOUT.0 - 40.0, 2) {
-                fonts.draw_centered(list, &line, cx, y, text);
+                crate::splash::draw_going(list, fonts, &line, cx, y, text, self.looking_time);
                 y += 21.0;
             }
             y += 5.0;
