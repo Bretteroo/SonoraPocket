@@ -32,7 +32,7 @@
 
 It is the spiritual successor to Sonos' own CR100 (EOL 2009) and CR200 (EOL 2012) controllers.  Those were both official Sonos products.  This is not.
 
-Sonora Pocket is a child project of <b>[Sonora](https://github.com/Bretteroo/Sonora)</b>, the free, self-hosted project that brings Sonos S1 and S2 device control to any device with a web browser.  Sonora Pocket is also free; you'll just need to buy the hardware.  Right now only one device is supported, but more are planned.
+Sonora Pocket is a child project of <b>[Sonora](https://github.com/Bretteroo/Sonora)</b>, the free, self-hosted app that brings Sonos S1 and S2 device control to anything with a web browser.  Sonora Pocket is also free; you'll just have to buy a device to run it on.  Right now only one is supported, but more are planned.
 
 Sonora Pocket runs on the player itself, so it needs no Sonora server running on your network.  Turn the player on, join your Wi-Fi, and your Sonos rooms are there!
 
