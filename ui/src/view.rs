@@ -318,37 +318,32 @@ impl App {
                 list.fill(Rect::new(x + 5.0, y + 3.0, 2.0, 2.0), 1.0, style.accent);
             }
         }
-        let name = self.status_room();
-        let name = fonts.fit(&name, text, screen_w() / 2.0);
-        fonts.draw(list, &name, x + 19.0, STATUS_BASELINE, text);
-        // With Debug on, the frames drawn in the last second, in the middle.
-        if self.settings.debug {
-            // And with a style in motion, how long its last frame took.
-            let fps = match self.motion_period() {
-                Some(period) => format!("{:.0} fps \u{b7} {period:.2} s", self.fps),
-                None => format!("{:.0} fps", self.fps),
-            };
-            let w = fonts.width(&fps, text);
-            fonts.draw(list, &fps, ((screen_w() - w) / 2.0).round(), STATUS_BASELINE, TextStyle { color: style.accent, ..text });
-        }
-
         let right = screen_w() - STATUS_PAD;
         let clock_w = fonts.draw_right(list, &self.clock, right, STATUS_BASELINE, text);
         let mut right = right - clock_w - if clock_w > 0.0 { 7.0 } else { 0.0 };
         if let Some(level) = self.battery {
-            let x = right - 22.0;
+            // On whole pixels, the charge as well, or its edges blur.
+            let x = (right - 22.0).round();
             right = x - 8.0;
             let y = 8.0;
             list.stroke(Rect::new(x, y, 20.0, 11.0), 2.8, 1.2, ink);
             list.fill(Rect::new(x + 21.0, y + 3.0, 1.0, 5.0), 0.0, ink);
-            let charge = (15.0 * level.clamp(0.0, 1.0)).round();
+            let charge = (16.0 * level.clamp(0.0, 1.0)).round();
             if charge >= 1.0 {
-                let color = if level < 0.15 { Color::rgb(0xff5a4e) } else { style.ink };
-                list.fill(Rect::new(x + 2.5, y + 2.5, charge, 6.0), 1.0, color);
-            }
-            // A bolt across it while power comes in by cable.
-            if self.charging {
-                bolt(list, x + 10.0, y + 5.5, style.ground_top, style.accent);
+                // Green while power comes in by cable, with a glint going
+                // across until it is full.
+                let color = if self.charging {
+                    Color::rgb(0x35d467)
+                } else if level < 0.15 {
+                    Color::rgb(0xff5a4e)
+                } else {
+                    style.ink
+                };
+                let full = Rect::new(x + 2.0, y + 2.0, charge, 7.0);
+                list.fill(full, 1.0, color);
+                if let Some(way) = self.glint_way() {
+                    glint(list, full, way);
+                }
             }
             // The charge as a number, before the picture of it, if wanted.
             // Turned on, the marks before it move over and it fades in in
@@ -393,7 +388,22 @@ impl App {
                 let color = if n < lit { ink } else { style.ink.alpha(0.24) };
                 list.fill(Rect::new(x + 4.0 * n as f32, foot - tall, 3.0, tall), 0.5, color);
             }
+            right = x;
         }
+        // With Debug on, its words in the middle, or as near it as the marks
+        // leave room for, and the room's name in what is left.
+        let start = x + 19.0;
+        let mut room = screen_w() / 2.0;
+        if self.settings.debug {
+            let words = self.debug_words();
+            let w = fonts.width(&words, text);
+            let at = ((screen_w() - w) / 2.0).min(right - 8.0 - w).round();
+            fonts.draw(list, &words, at, STATUS_BASELINE, TextStyle { color: style.accent, ..text });
+            room = room.min(at - 8.0 - start);
+        }
+        let name = self.status_room();
+        let name = fonts.fit(&name, text, room);
+        fonts.draw(list, &name, start, STATUS_BASELINE, text);
     }
 
     /// The clock (CR300's ClockFace): the time large and thin, its half of
@@ -871,7 +881,6 @@ impl App {
             // date. Under them, what that comes to.
             Kind::Updates => {
                 let lines = self.updates_lines();
-
                 let mut y = 122.0 * 0.8;
                 let line = TextStyle { size: 16.0 * SIDE_TEXT, weight: 400, color: style.ink };
                 for (label, standing) in lines.iter().map(|(l, s)| (l.as_str(), *s)) {
@@ -1375,13 +1384,22 @@ fn warning(list: &mut DrawList, fonts: &mut Fonts, cx: f32, cy: f32, color: Colo
     fonts.draw_centered(list, "!", cx, cy + 5.0, mark);
 }
 
-/// A bolt, laid across the battery: two slanted bars.
-fn bolt(list: &mut DrawList, cx: f32, cy: f32, edge: Color, color: Color) {
-    for (dx, dy, w) in [(1.0, -4.0, 3.0), (0.0, -2.0, 3.0), (-1.0, 0.0, 5.0), (1.0, 1.0, 3.0), (0.0, 3.0, 3.0)] {
-        list.fill(Rect::new(cx + dx - w / 2.0 - 0.5, cy + dy - 0.5, w + 1.0, 2.0), 0.0, edge);
-    }
-    for (dx, dy, w) in [(1.0, -4.0, 2.0), (0.0, -2.0, 2.0), (-1.0, 0.0, 4.0), (1.0, 1.0, 2.0), (0.0, 3.0, 2.0)] {
-        list.fill(Rect::new(cx + dx - w / 2.0, cy + dy, w, 1.5), 0.0, color);
+/// A slanted glint on its way across the battery's charge, `way` from 0 to 1,
+/// drawn on that charge alone.
+fn glint(list: &mut DrawList, charge: Rect, way: f32) {
+    const HALF: f32 = 3.0;
+    const SLANT: f32 = 0.5;
+    let lean = charge.h * SLANT / 2.0;
+    let middle = charge.x - HALF - lean + way * (charge.w + 2.0 * (HALF + lean));
+    for row in 0..charge.h as i32 {
+        let at = middle + (charge.h / 2.0 - row as f32 - 0.5) * SLANT;
+        for column in 0..charge.w as i32 {
+            let x = charge.x + column as f32;
+            let light = 1.0 - (x + 0.5 - at).abs() / HALF;
+            if light > 0.0 {
+                list.fill(Rect::new(x, charge.y + row as f32, 1.0, 1.0), 0.0, Color::WHITE.alpha(0.85 * light));
+            }
+        }
     }
 }
 

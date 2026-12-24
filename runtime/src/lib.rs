@@ -562,6 +562,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 screen.last_input = now;
             }
             app.set_charging(docked);
+            app.set_filling(docked && panel.filling());
+            if app.wants_power() {
+                app.set_power(panel.power());
+            }
         }
 
         // An announced shutdown: go dark, say so, and stop.

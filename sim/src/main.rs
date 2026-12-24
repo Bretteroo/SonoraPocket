@@ -63,6 +63,7 @@
 //!                     as the made-up household's own are. `state` is the
 //!                     household itself, and `file:PATH` as the answer for a
 //!                     picture is that picture
+//!   --charging        the cable in, and the battery filling
 //!   --update VERSION  a version found to offer, with made-up notes, or with
 //!                     --notes FILE those in the file (a `## VERSION`, then
 //!                     the release's own words)
@@ -361,6 +362,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     host.app.set_bluetooth(bt.clone());
     host.bluetooth = Some(bt);
     host.app.set_battery(Some(0.8));
+    if flag("--charging") {
+        host.app.set_charging(true);
+        host.app.set_filling(true);
+        host.app.set_power(Some(sonora_ui::app::Power { volts: 4.12, amps: 0.42 }));
+    }
     let backend = value("--backend").cloned();
 
     if let Some(folder) = value("--film") {

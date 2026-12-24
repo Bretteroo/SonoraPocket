@@ -161,6 +161,15 @@ pub trait Panel: Send + Sync {
     fn charging(&self) -> bool {
         false
     }
+    /// The battery is being charged. With the cable in, the charger may have
+    /// stopped all the same.
+    fn filling(&self) -> bool {
+        self.charging()
+    }
+    /// What goes into the battery while it charges, for the Debug setting.
+    fn power(&self) -> Option<sonora_ui::app::Power> {
+        None
+    }
 }
 
 struct NoPanel;

@@ -974,6 +974,39 @@ fn power_settings_switch_the_frame_rate_between_sixty_and_thirty() {
 }
 
 #[test]
+fn a_glint_crosses_the_battery_only_while_it_fills() {
+    let mut app = app();
+    app.set_battery(Some(0.5));
+    app.tick(0.1);
+    assert_eq!(app.glint_way(), None, "nothing on battery");
+    app.set_charging(true);
+    app.tick(0.1);
+    assert_eq!(app.glint_way(), None, "nor with the cable in and the charger stopped");
+    app.set_filling(true);
+    app.tick(0.3);
+    let way = app.glint_way().expect("it is on its way");
+    app.tick(0.3);
+    assert!(app.glint_way().unwrap() > way);
+    app.tick(0.5);
+    assert_eq!(app.glint_way(), None, "it rests between times");
+    app.tick(1.7);
+    assert!(app.glint_way().is_some(), "and comes again");
+    app.set_battery(Some(1.0));
+    assert_eq!(app.glint_way(), None, "full, there is nothing to fill");
+}
+
+#[test]
+fn debug_says_what_the_battery_charges_with_only_on_the_cable() {
+    let mut app = app();
+    app.settings.debug = true;
+    app.set_fps(60.0);
+    app.set_power(Some(crate::app::Power { volts: 4.0, amps: 0.45 }));
+    assert_eq!(app.debug_words(), "60 fps", "off the cable");
+    app.set_charging(true);
+    assert_eq!(app.debug_words(), "60 fps \u{b7} 1.8 W \u{b7} 4.00 V \u{b7} 450 mA");
+}
+
+#[test]
 fn now_playing_wakes_once_a_second_and_lists_sleep() {
     let mut app = app();
     app.settings.style = crate::style::BASIC_BLACK;

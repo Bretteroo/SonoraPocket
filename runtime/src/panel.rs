@@ -48,4 +48,8 @@ impl Panel for SysfsPanel {
     fn charging(&self) -> bool {
         on_cable(self.battery)
     }
+
+    fn filling(&self) -> bool {
+        fs::read_to_string(format!("/sys/class/power_supply/{}/status", self.battery)).is_ok_and(|s| s.trim() == "Charging")
+    }
 }

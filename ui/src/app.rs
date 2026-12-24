@@ -199,6 +199,10 @@ const UPDATES_LOOK_SHOWN: f32 = 1.0;
 const VOLUME_RISE: f32 = 0.25;
 /// How long the battery's percentage takes to come or go.
 const PERCENT_OPEN: f32 = 0.35;
+/// While the battery charges, a glint crosses its charge in this long, and
+/// again each time this much longer has passed.
+const GLINT: f32 = 0.9;
+const GLINT_EVERY: f32 = 2.6;
 /// How long a line of the words pressed is held on the line while the song
 /// gets there.
 const LYRICS_JUMP: f32 = 3.0;
@@ -305,7 +309,6 @@ pub const UNREACHED: &str = "unreached";
 /// Said the same way of an update there is no room to install.
 pub const NO_ROOM: &str = "no room";
 
-
 /// Where the host stands with updating the app.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum Update {
@@ -318,6 +321,14 @@ pub enum Update {
     /// Downloading and installing, with percent done.
     Working(u8),
     Failed(String),
+}
+
+/// What goes into the battery while the cable is in, as the player reads or
+/// reckons it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Power {
+    pub volts: f32,
+    pub amps: f32,
 }
 
 /// How a line at the left of Online Updates stands.
@@ -848,7 +859,6 @@ pub struct App {
     pub(crate) dimmed: bool,
     /// The wait before the player itself sleeps.
     rest: rest::Rest,
-
     /// Seconds the room in hand has not been playing.
     silent_for: f32,
     /// How far the rows have dimmed under the letters, 0 to 1.
@@ -954,6 +964,8 @@ pub struct App {
     pub(crate) volume_rise: f32,
     /// How far the battery's percentage has come in, 0 to 1.
     pub(crate) percent_open: f32,
+    /// Where the charging battery's glint is in its round, in seconds.
+    glint_time: f32,
     volume_local: Option<(i32, f32)>,
     pub(crate) toast: String,
     update: Update,
@@ -999,6 +1011,10 @@ pub struct App {
     pub(crate) battery: Option<f32>,
     /// Power is coming in by cable: a bolt in the battery.
     pub(crate) charging: bool,
+    /// The charger is at work: with the cable in it may still have stopped.
+    filling: bool,
+    /// What it charges with, where the player can tell, for Debug.
+    power: Option<Power>,
     /// Whether the cable has been looked at yet since the app started.
     cable_known: bool,
     /// The style in motion, running, and the frame it last made.
@@ -1120,6 +1136,7 @@ impl App {
         let speaker_offset = settings.speaker_offset;
         let mut app = App {
             device,
+            glint_time: 0.0,
             percent_open: if settings.battery_percent { 1.0 } else { 0.0 },
             settings,
             settings_dirty: false,
@@ -1215,7 +1232,6 @@ impl App {
             looking_time: 0.0,
             dimmed: false,
             rest: Default::default(),
-
             silent_for: SONG_GAP,
             menu_idle: 0.0,
             say_on: (0, 0),
@@ -1305,6 +1321,8 @@ impl App {
             clock: String::new(),
             battery: None,
             charging: false,
+            filling: false,
+            power: None,
             cable_known: false,
             motion: None,
             motion_frame: 0,
@@ -1594,11 +1612,6 @@ impl App {
     /// shared among `threads` cores, instead of a few rows each tick.
     pub fn draw_motion_apart(&mut self, threads: usize) {
         self.motion_worker = Some(motion::worker::Worker::start(threads.max(1)));
-    }
-
-    /// How long the style in motion took over its last frame, in seconds.
-    pub(crate) fn motion_period(&self) -> Option<f32> {
-        self.motion.as_ref().map(|_| self.motion_run.period)
     }
 
     /// The frames of the style in motion to draw: the one fading in, how
@@ -2851,7 +2864,6 @@ impl App {
 
     /// The host's news about updating the app.
     pub fn set_update(&mut self, update: Update) {
-
         if update != self.update {
             // A version not offered before is offered once, over whatever
             // is on the screen (tick_offer).
@@ -2914,6 +2926,34 @@ impl App {
             self.dirty = true;
         }
         self.fps = fps;
+    }
+
+    /// Whether the charger is at work, told beside `set_charging`.
+    pub fn set_filling(&mut self, on: bool) {
+        self.dirty |= on != self.filling;
+        self.filling = on;
+    }
+
+    /// Whether anyone is looking at what the battery charges with.
+    pub fn wants_power(&self) -> bool {
+        self.settings.debug && self.charging
+    }
+
+    pub fn set_power(&mut self, power: Option<Power>) {
+        if power != self.power {
+            self.power = power;
+            self.dirty |= self.wants_power();
+        }
+    }
+
+    /// Debug's words for the status line: the frames drawn in the last
+    /// second, and with the cable in what the battery charges with.
+    pub(crate) fn debug_words(&self) -> String {
+        let mut words = format!("{:.0} fps", self.fps);
+        if let Some(p) = self.power.filter(|_| self.charging) {
+            words += &format!(" \u{b7} {:.1} W \u{b7} {:.2} V \u{b7} {:.0} mA", p.volts * p.amps, p.volts, p.amps * 1000.0);
+        }
+        words
     }
 
     pub fn set_charging(&mut self, on: bool) {
@@ -3864,7 +3904,6 @@ impl App {
                 // only why a look failed is said here.
                 let mut app = Entry::new("Sonora Pocket", Action::None).value(env!("CARGO_PKG_VERSION"));
                 match &self.update {
-
                     Update::Failed(why) => app = app.detail(self.update_failure(why)),
                     _ => {}
                 }
@@ -3877,7 +3916,6 @@ impl App {
                     Update::Working(percent) => rows.push(Entry::new(t(Key::UpdateStart), Action::None).value(format!("{percent}%"))),
                     _ => {}
                 }
-
                 rows.extend(self.speaker_update_rows());
                 rows
             }
@@ -6037,6 +6075,16 @@ impl App {
     /// Some system has a speaker update waiting to be started.
     fn speaker_update_waiting(&self) -> bool {
         self.speaker_updates.values().any(|u| u.get("pending").and_then(|v| v.as_bool()).unwrap_or(false) && u.get("updating").and_then(|v| v.as_array()).is_none_or(|a| a.is_empty()))
+    }
+
+    /// The battery is filling, in sight of someone: a glint goes across it.
+    fn glinting(&self) -> bool {
+        self.charging && self.filling && !self.dimmed && self.battery.is_some_and(|level| level < 0.995) && !matches!(self.top(), Screen::Game)
+    }
+
+    /// How far across the charge the glint is, 0 to 1, while there is one.
+    pub(crate) fn glint_way(&self) -> Option<f32> {
+        (self.glinting() && self.glint_time < GLINT).then_some(self.glint_time / GLINT)
     }
 
     /// Something on the screen moves to say that a look is under way.
@@ -9709,7 +9757,6 @@ impl App {
             Action::Host(host) => {
                 match host {
                     HostAction::Brightness(level) => self.settings.brightness = level,
-
                     HostAction::InstallUpdate => self.update = Update::Working(0),
                     _ => {}
                 }
@@ -9745,7 +9792,6 @@ impl App {
         let playing = self.controlled().is_some_and(|z| now_lines::playing(&z.transport));
         self.silent_for = if playing { 0.0 } else { self.silent_for + real_dt };
         let mut dirty = std::mem::take(&mut self.dirty);
-
         dirty |= self.tick_picked(real_dt);
         // Left alone, Now Playing's menu goes and the cover takes the
         // screen, as CR300's does.
@@ -9997,6 +10043,14 @@ impl App {
             self.volume_rise = if want > self.volume_rise { (self.volume_rise + step).min(1.0) } else { (self.volume_rise - step).max(0.0) };
             dirty = true;
         }
+        if self.glinting() {
+            // Drawn once more as it ends, so that nothing of it stays.
+            let before = self.glint_way().is_some();
+            self.glint_time = (self.glint_time + real_dt) % GLINT_EVERY;
+            dirty |= before || self.glint_way().is_some();
+        } else {
+            self.glint_time = 0.0;
+        }
         // The battery's percentage comes and goes as it is turned on and off.
         let want = if self.settings.battery_percent { 1.0 } else { 0.0 };
         if self.percent_open != want {
@@ -10242,6 +10296,9 @@ impl App {
         }
         let mut wake: Option<f32> = None;
         let mut sooner = |t: f32| wake = Some(wake.map_or(t, |w: f32| w.min(t)));
+        if self.glinting() {
+            sooner(if self.glint_way().is_some() { 1.0 / 30.0 } else { GLINT_EVERY - self.glint_time });
+        }
         if self.looking_shown() && !self.dimmed {
             sooner(1.0 / LOOKING_STEPS);
         }
