@@ -3395,6 +3395,13 @@ fn a_charger_plugged_in_is_felt_but_not_one_in_at_the_start() {
     app.set_charging(true);
     assert_eq!(app.take_host_actions(), [HostAction::Rumble(180, 0xffff)]);
     app.set_charging(false);
+    app.cable_was_in();
+    app.set_charging(true);
+    assert!(app.take_host_actions().is_empty(), "charging again by itself");
+    app.set_charging(false);
+    app.set_charging(true);
+    assert_eq!(app.take_host_actions().len(), 1, "the next is felt again");
+    app.set_charging(false);
     app.settings.haptics = "off".into();
     app.set_charging(true);
     assert!(app.take_host_actions().is_empty(), "haptics off");

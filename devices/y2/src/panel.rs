@@ -55,13 +55,26 @@ impl Panel for Y2Panel {
     }
 
     fn power(&self) -> Option<Power> {
-        charge_power(&std::fs::read_to_string(CHARGER).ok()?)
+        charge_power(&charger()?)
     }
+
+    fn resumed(&self) -> bool {
+        stall::resumed()
+    }
+}
+
+/// The charger's account of itself; none while its driver is not running.
+pub fn charger() -> Option<String> {
+    std::fs::read_to_string(CHARGER).ok()
 }
 
 /// The charger has given up, though the cable is in (see `stall.rs`).
 pub fn stalled() -> bool {
-    std::fs::read_to_string(CHARGER).is_ok_and(|state| stall::stalled(&state))
+    charger().is_some_and(|state| stall::stalled(&state))
+}
+
+pub fn dark() -> bool {
+    KERNEL.dark()
 }
 
 /// The battery's voltage and the current into it. The charger measures the

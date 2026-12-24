@@ -257,6 +257,16 @@ impl Screen {
     }
 }
 
+/// Tell the app whether power comes in by cable, and pass it on.
+fn tell_charging(app: &mut App, panel: &dyn Panel) -> bool {
+    let docked = panel.charging();
+    if docked && !app.docked() && panel.resumed() {
+        app.cable_was_in();
+    }
+    app.set_charging(docked);
+    docked
+}
+
 /// Run the app on `device`, with the command line's arguments.
 pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let device = Arc::new(device);
@@ -548,20 +558,20 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             let (hour, minute) = host::local_time(app.utc_offset());
             app.set_time(hour, minute);
             app.set_battery(panel.battery());
-            app.set_charging(panel.charging());
+            tell_charging(&mut app, panel.as_ref());
             if let Some(backend) = &mut backend {
                 backend.look();
             }
         }
         if now - last_cable >= CABLE_EVERY {
             last_cable = now;
-            let docked = panel.charging();
             // A cable put in or taken out has a hand on it, and brings the
             // other pair of times with it: the wait starts over.
-            if docked != app.docked() {
+            let was = app.docked();
+            let docked = tell_charging(&mut app, panel.as_ref());
+            if docked != was {
                 screen.last_input = now;
             }
-            app.set_charging(docked);
             app.set_filling(docked && panel.filling());
             if app.wants_power() {
                 app.set_power(panel.power());

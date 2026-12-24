@@ -166,6 +166,11 @@ pub trait Panel: Send + Sync {
     fn filling(&self) -> bool {
         self.charging()
     }
+    /// Charging has taken up again with a cable that was in all along: true
+    /// once for each time.
+    fn resumed(&self) -> bool {
+        false
+    }
     /// What goes into the battery while it charges, for the Debug setting.
     fn power(&self) -> Option<sonora_ui::app::Power> {
         None

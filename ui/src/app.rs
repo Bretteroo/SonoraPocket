@@ -2993,6 +2993,12 @@ impl App {
         words
     }
 
+    /// The cable that charging is on with next was in all along, and is not
+    /// felt as one just plugged in.
+    pub fn cable_was_in(&mut self) {
+        self.cable_known = false;
+    }
+
     pub fn set_charging(&mut self, on: bool) {
         // A charger plugged in is felt in the hand, as a phone's is; not
         // one already in when the app starts.

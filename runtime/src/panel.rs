@@ -18,6 +18,11 @@ impl SysfsPanel {
     fn light(&self, file: &str) -> String {
         format!("/sys/class/backlight/{}/{file}", self.backlight)
     }
+
+    /// The backlight is off, as far as the kernel says.
+    pub fn dark(&self) -> bool {
+        fs::read_to_string(self.light("bl_power")).is_ok_and(|s| s.trim() != "0")
+    }
 }
 
 /// True while the supply of this name says a cable is in.

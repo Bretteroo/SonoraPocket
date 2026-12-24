@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 use sonora_runtime::device::{Ask, Platform, Question};
 use sonora_runtime::{linux, panel};
 
+use crate::stall;
+
 const CONTROL_DIR: &str = "/run/reborn";
 const CONTROL_SOCKET: &str = "/run/reborn/control.sock";
 const READY_RECORD: &str = "/run/y2/application-ready.json";
@@ -112,7 +114,7 @@ fn request_sleep() {
 
 /// True if a sleep attempt is still under way: its helper holds this lock
 /// for as long as it runs.
-fn sleep_in_progress() -> bool {
+pub fn sleep_in_progress() -> bool {
     Path::new(SUSPEND_LOCK).exists() && linux::shared_lock(SUSPEND_LOCK, false).is_none()
 }
 
@@ -150,7 +152,10 @@ fn acknowledge_shutdown(id: &str) {
 pub struct Y2Linux;
 
 impl Platform for Y2Linux {
+    /// The first of the duties to be taken up, and with it, for as long as
+    /// Y2Linux needs it, the watch on its charger.
     fn listen(&self, wake: Box<dyn Fn() + Send>) -> std::io::Result<Receiver<Question>> {
+        stall::watch();
         listen(wake)
     }
     fn pending_shutdown(&self) -> Option<String> {
