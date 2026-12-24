@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Volumes set here, shown until the speakers have caught up.
+//!
+//! A speaker reports each level as it gets there, so the reports of a turn
+//! of the wheel come in while the wheel has already moved on. Shown as they
+//! came they would pull the slider back, and the next step would be counted
+//! from an old level. A level set here is therefore shown over the reports
+//! for a while. The rule, and the way a group's rooms move along with it,
+//! are Sonora's (its `lib/store.jsx`).
+
+use super::*;
+
+/// A level set here is shown for this long at least, as reports of the
+/// steps before it may still be on their way.
+const HOLD: f32 = 1.5;
+/// It is shown for this long at most, where the speakers settle on another.
+const WAIT: f32 = 3.0;
+/// The speakers move a group's rooms from the levels they had when the
+/// change began, and begin a new one after this long without any.
+const TURN: f32 = 1.5;
+
+#[derive(Default)]
+pub(super) struct Levels {
+    held: Vec<Held>,
+    turn: Option<GroupTurn>,
+}
+
+/// A level set here: a room's own, or its group's (`group`), which goes by
+/// the group's leader.
+struct Held {
+    uuid: String,
+    group: bool,
+    level: i32,
+    /// What the speakers last said it was.
+    told: i32,
+    /// Seconds since it was last set.
+    age: f32,
+}
+
+/// A group's volume being changed: what it was when that began, and what
+/// each of its rooms was.
+struct GroupTurn {
+    leader: String,
+    from: i32,
+    rooms: Vec<(String, i32)>,
+    /// Seconds since the last change.
+    age: f32,
+}
+
+impl Held {
+    fn over(&self) -> bool {
+        self.age >= WAIT || (self.age >= HOLD && self.told == self.level)
+    }
+}
+
+fn level_of(zone: &mut Zone, group: bool) -> &mut i32 {
+    if group { &mut zone.group_volume } else { &mut zone.volume }
+}
+
+/// Where a room at `was` goes when its group goes from `from` to `level`: up,
+/// it covers the same share of what it has left as the group does; down, it
+/// keeps its share of the group's level.
+fn moved(was: i32, from: i32, level: i32) -> i32 {
+    let (was, from, level) = (was as f32, from as f32, level as f32);
+    let to = if level < from {
+        was * level / from
+    } else if from < 100.0 {
+        was + (100.0 - was) * (level - from) / (100.0 - from)
+    } else {
+        was
+    };
+    (to + 0.5).floor().clamp(0.0, 100.0) as i32
+}
+
+impl App {
+    /// Show a level just set for a room, or for a group by its leader.
+    pub(super) fn hold_level(&mut self, uuid: &str, group: bool, level: i32) {
+        // This player's own room is at its new level at once.
+        if uuid == LOCAL_UUID {
+            return;
+        }
+        if group {
+            self.hold_rooms_of(uuid, level);
+        }
+        self.hold_one(uuid, group, level);
+    }
+
+    fn hold_one(&mut self, uuid: &str, group: bool, level: i32) {
+        let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) else { return };
+        let told = std::mem::replace(level_of(zone, group), level);
+        match self.levels.held.iter_mut().find(|h| h.uuid == uuid && h.group == group) {
+            Some(held) => (held.level, held.age) = (level, 0.0),
+            None => self.levels.held.push(Held { uuid: uuid.to_owned(), group, level, told, age: 0.0 }),
+        }
+    }
+
+    /// Move the rooms of a group to where the speakers will put them.
+    fn hold_rooms_of(&mut self, leader: &str, level: i32) {
+        let Some(zone) = self.zone(leader) else { return };
+        let from = zone.group_volume;
+        let rooms: Vec<(String, i32)> = zone.group_members.iter().filter_map(|m| self.zone(m)).filter(|z| !z.fixed_output).map(|z| (z.uuid.clone(), z.volume)).collect();
+        if rooms.len() < 2 {
+            return;
+        }
+        let same = |t: &GroupTurn| t.leader == leader && t.age <= TURN && t.rooms.iter().map(|r| &r.0).eq(rooms.iter().map(|r| &r.0));
+        let mut turn = match self.levels.turn.take().filter(same) {
+            Some(turn) => turn,
+            None => GroupTurn { leader: leader.to_owned(), from, rooms, age: 0.0 },
+        };
+        turn.age = 0.0;
+        for (uuid, was) in &turn.rooms {
+            self.hold_one(uuid, false, moved(*was, turn.from, level));
+        }
+        self.levels.turn = Some(turn);
+    }
+
+    /// The speakers' word on one room has come in, or on all of them: keep
+    /// it for later, and go on showing what was set here.
+    pub(super) fn keep_levels(&mut self, of: Option<&str>) {
+        for held in self.levels.held.iter_mut().filter(|h| of.is_none_or(|uuid| h.uuid == uuid)) {
+            if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == held.uuid) {
+                held.told = std::mem::replace(level_of(zone, held.group), held.level);
+            }
+        }
+    }
+
+    /// Count `dt` seconds toward the speakers' own levels. True if one of
+    /// them changed what is shown.
+    pub(super) fn tick_levels(&mut self, dt: f32) -> bool {
+        if let Some(turn) = &mut self.levels.turn {
+            turn.age += dt;
+        }
+        for held in &mut self.levels.held {
+            held.age += dt;
+        }
+        let (over, held): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.levels.held).into_iter().partition(Held::over);
+        self.levels.held = held;
+        let mut changed = false;
+        for held in over.iter().filter(|h| h.told != h.level) {
+            if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == held.uuid) {
+                *level_of(zone, held.group) = held.told;
+                changed = true;
+            }
+        }
+        if changed {
+            self.refresh(|_| false);
+        }
+        changed
+    }
+
+    /// Seconds until a level held may be over.
+    pub(super) fn levels_wake(&self) -> Option<f32> {
+        self.levels.held.iter().map(|h| if h.age < HOLD { HOLD - h.age } else { WAIT - h.age }).min_by(f32::total_cmp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved;
+
+    #[test]
+    fn a_room_moves_by_its_share_of_the_groups_change() {
+        assert_eq!(moved(30, 27, 27), 30);
+        assert_eq!(moved(30, 27, 100), 100, "all the way up together");
+        assert_eq!(moved(30, 27, 0), 0, "and down");
+        assert_eq!(moved(0, 20, 60), 50);
+        assert_eq!(moved(40, 80, 40), 20);
+        assert_eq!(moved(90, 100, 100), 90);
+        assert_eq!(moved(7, 0, 0), 7, "a group at nothing already");
+    }
+}

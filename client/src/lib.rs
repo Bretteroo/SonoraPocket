@@ -180,6 +180,18 @@ fn answer(out: &Out, token: u64, path: &str, body: &str, sent: Result<ureq::Resp
     out.send(Event::Reply { token, result });
 }
 
+/// Of several volume levels for one room, or for one group, only the last
+/// matters. A group's goes by its leader's path, as the leader's own does.
+fn superseded(request: &Request, later: &[Request]) -> bool {
+    let group = |body: &str| body.contains("\"group\":true");
+    match request {
+        Request::Post { path, body } if path.ends_with("/volume") => {
+            later.iter().any(|r| matches!(r, Request::Post { path: p, body: b } if p == path && group(b) == group(body)))
+        }
+        _ => false,
+    }
+}
+
 fn run_commands(base: &str, queue: Receiver<Request>, out: Out) {
     let agent = agent(COMMAND_TIMEOUT);
     let mut waiting: Vec<Request> = Vec::new();
@@ -191,16 +203,9 @@ fn run_commands(base: &str, queue: Receiver<Request>, out: Out) {
             }
         }
         waiting.extend(queue.try_iter());
-        // Of several volume levels for one room, only the last matters.
         let mut i = 0;
         while i < waiting.len() {
-            let superseded = match &waiting[i] {
-                Request::Post { path, .. } if path.ends_with("/volume") => {
-                    waiting[i + 1..].iter().any(|later| matches!(later, Request::Post { path: p, .. } if p == path))
-                }
-                _ => false,
-            };
-            if superseded {
+            if superseded(&waiting[i], &waiting[i + 1..]) {
                 waiting.remove(i);
             } else {
                 i += 1;
@@ -491,6 +496,21 @@ mod tests {
         assert_eq!(provider_url("/api/art?u=https%3A%2F%2Fimages.example.com%2Fa.jpg%3Fw%3D60&s=64").as_deref(), Some("https://images.example.com/a.jpg?w=60"));
         assert_eq!(provider_url("/api/art?u=http%3A%2F%2F10.0.0.9%3A1400%2Fgetaa%3Fs%3D1&s=64"), None);
         assert_eq!(provider_url("/api/zones/x"), None);
+    }
+
+    #[test]
+    fn only_the_last_of_several_levels_is_sent_but_a_groups_is_not_its_leaders() {
+        let level = |uuid: &str, level: u8, group: bool| {
+            let body = if group { format!("{{\"level\":{level},\"group\":true}}") } else { format!("{{\"level\":{level}}}") };
+            Request::Post { path: format!("/api/zones/{uuid}/volume"), body }
+        };
+        let group = level("A", 20, true);
+        assert!(superseded(&group, &[level("B", 9, false), level("A", 22, true)]));
+        assert!(!superseded(&group, &[level("A", 22, false)]), "the leader's own level");
+        assert!(!superseded(&level("A", 22, false), &[level("A", 24, true), level("B", 22, false)]));
+        assert!(superseded(&level("A", 22, false), &[level("A", 24, true), level("A", 24, false)]));
+        let play = Request::Post { path: "/api/zones/A/play".into(), body: String::new() };
+        assert!(!superseded(&play, &[Request::Post { path: "/api/zones/A/play".into(), body: String::new() }]));
     }
 
     #[test]

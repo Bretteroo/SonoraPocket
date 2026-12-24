@@ -2132,6 +2132,21 @@ mod tests {
     }
 
     #[test]
+    fn the_players_own_volume_stays_where_it_was_put() {
+        let mut app = app();
+        app.skip_boot();
+        app.event(crate::model::Event::Snapshot(Box::new(crate::sample::state())));
+        app.set_room(LOCAL_UUID.to_owned());
+        let (before, _) = app.volume().unwrap();
+        app.input(Input::VolumeUp);
+        let (level, _) = app.volume().unwrap();
+        assert!(level > before);
+        app.tick(4.0);
+        app.event(crate::model::Event::Snapshot(Box::new(crate::sample::state())));
+        assert_eq!(app.volume().unwrap().0, level, "no speaker has a say in it");
+    }
+
+    #[test]
     fn ok_on_the_volume_bar_mutes_and_unmutes_the_player() {
         // With speakers known, past the screen that looks for them.
         let mut app = app();

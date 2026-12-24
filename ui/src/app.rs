@@ -208,8 +208,6 @@ const GLINT_EVERY: f32 = 2.6;
 /// How long a line of the words pressed is held on the line while the song
 /// gets there.
 const LYRICS_JUMP: f32 = 3.0;
-/// How long the app's own idea of the volume outranks the backend's.
-const VOLUME_HOLD: f32 = 1.5;
 /// A message runs out over this long, its line of light draining; it
 /// comes in over 280 ms and goes over 200 ms.
 pub(crate) const TOAST_SHOWN: f32 = 4.5;
@@ -352,6 +350,7 @@ pub(crate) enum Standing {
 mod doom_page;
 mod fm_radio;
 mod home_ring;
+mod levels;
 mod local_room;
 mod outputs;
 mod rest;
@@ -970,7 +969,7 @@ pub struct App {
     pub(crate) percent_open: f32,
     /// Where the charging battery's glint is in its round, in seconds.
     glint_time: f32,
-    volume_local: Option<(i32, f32)>,
+    levels: levels::Levels,
     pub(crate) toast: String,
     update: Update,
     /// What the version found changes, as the releases' notes say it.
@@ -1304,7 +1303,7 @@ impl App {
             position: 0.0,
             volume_shown: 0.0,
             volume_rise: 0.0,
-            volume_local: None,
+            levels: Default::default(),
             toast: String::new(),
             update: Update::Unknown,
             update_changes: String::new(),
@@ -2285,6 +2284,7 @@ impl App {
         self.place_local();
         self.local_resume();
         self.keep_picked();
+        self.keep_levels(None);
         self.have_state = true;
         self.settle_room();
         self.sync_position();
@@ -2311,11 +2311,13 @@ impl App {
     fn apply_zone(&mut self, zone: Box<Zone>) {
         let lead = self.controlled().map(|z| z.uuid.clone());
         let is_lead = lead.as_deref() == Some(zone.uuid.as_str());
-        match self.state.zones.iter_mut().find(|z| z.uuid == zone.uuid) {
+        let uuid = zone.uuid.clone();
+        match self.state.zones.iter_mut().find(|z| z.uuid == uuid) {
             Some(slot) => *slot = *zone,
             None => self.state.zones.push(*zone),
         }
         self.keep_picked();
+        self.keep_levels(Some(&uuid));
         if is_lead {
             self.sync_position();
         }
@@ -3087,13 +3089,7 @@ impl App {
         }
         let zone = self.controlled()?;
         let grouped = zone.group_members.len() > 1;
-        let level = match self.volume_local {
-            Some((level, _)) => level,
-            None if grouped => zone.group_volume,
-            None => zone.volume,
-        };
-        let muted = if grouped { zone.group_muted } else { zone.muted };
-        Some((level, muted))
+        Some(if grouped { (zone.group_volume, zone.group_muted) } else { (zone.volume, zone.muted) })
     }
 
     // ---- lists ----
@@ -5393,7 +5389,7 @@ impl App {
             self.key_click = false;
             return;
         };
-        let grouped = zone.group_members.len() > 1;
+        let (uuid, grouped) = (zone.uuid.clone(), zone.group_members.len() > 1);
         if zone.fixed_output && !grouped {
             return;
         }
@@ -5404,7 +5400,7 @@ impl App {
         if level == now {
             return;
         }
-        self.volume_local = Some((level, 0.0));
+        self.hold_level(&uuid, grouped, level);
         let body = if grouped { format!("{{\"level\":{level},\"group\":true}}") } else { format!("{{\"level\":{level}}}") };
         self.zone_post("volume", body);
     }
@@ -5511,13 +5507,6 @@ impl App {
         let level = (now + by).clamp(0, 100);
         if level == now {
             return;
-        }
-        if let Some(z) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) {
-            if group {
-                z.group_volume = level;
-            } else {
-                z.volume = level;
-            }
         }
         self.keep_slider(Slide::Volume(uuid.to_owned(), group), level as i64);
         self.refresh(|_| false);
@@ -6341,13 +6330,7 @@ impl App {
             }
             Slide::Volume(uuid, group) => {
                 let Some(zone) = self.zone(uuid) else { return };
-                let (title, level) = if *group {
-                    (t(Key::Group), zone.group_volume)
-                } else if self.room == *uuid && zone.group_members.len() <= 1 {
-                    (zone.name.clone(), self.volume().map_or(zone.volume, |v| v.0))
-                } else {
-                    (zone.name.clone(), zone.volume)
-                };
+                let (title, level) = if *group { (t(Key::Group), zone.group_volume) } else { (zone.name.clone(), zone.volume) };
                 SliderScreen::new(title, slide.clone(), level as i64, 0, 100, 2, Shown::Plain)
             }
             Slide::Tone(uuid, key) => {
@@ -6521,9 +6504,7 @@ impl App {
             }
             Slide::Volume(uuid, group) => {
                 let level = value.clamp(0, 100);
-                if uuid == self.room && (group || self.controlled().is_some_and(|z| z.group_members.len() <= 1)) {
-                    self.volume_local = Some((level as i32, 0.0));
-                }
+                self.hold_level(&uuid, group, level as i32);
                 if uuid == LOCAL_UUID {
                     self.local_command("volume", &format!("{{\"level\":{level}}}"));
                 } else {
@@ -8135,7 +8116,6 @@ impl App {
         }
         self.room = uuid;
         self.room_stand_in = false;
-        self.volume_local = None;
         self.settings.room = self.room.clone();
         self.settings.room_name = self.zone(&self.room).map(|z| z.name.clone()).unwrap_or_default();
         self.settings_dirty = true;
@@ -10189,13 +10169,7 @@ impl App {
             }
         }
         dirty |= self.fm_dial_tick();
-        if let Some((_, age)) = &mut self.volume_local {
-            *age += real_dt;
-            if *age > VOLUME_HOLD {
-                self.volume_local = None;
-                dirty = true;
-            }
-        }
+        dirty |= self.tick_levels(real_dt);
         if self.volume_shown > 0.0 {
             self.volume_shown -= real_dt;
             dirty |= self.volume_shown <= 0.0;
@@ -10368,8 +10342,8 @@ impl App {
         if (self.toast_left > 0.0 && (self.toast_timed || self.toast_left > TOAST_SHOWN - TOAST_IN)) || self.toast_leaving.is_some() {
             sooner(0.0);
         }
-        if let Some((_, age)) = self.volume_local {
-            sooner(VOLUME_HOLD - age);
+        if let Some(left) = self.levels_wake() {
+            sooner(left.max(0.0));
         }
         if matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::AlarmsTimers(_)) && (self.sleep_left.is_some() || !self.sleep_all.is_empty() || self.local_sleep_left().is_some())) {
             sooner(0.25);

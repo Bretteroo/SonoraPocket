@@ -866,9 +866,140 @@ fn a_volume_in_hand_ticks_until_it_is_all_the_way_up() {
     let level = |app: &App| app.zone(&uuid).map(|z| if group { z.group_volume } else { z.volume }).unwrap();
     let steps = (100 - level(&app) + 1) / 2;
     app.take_sounds();
-    keys(&mut app, &vec![Input::WheelClockwise; steps as usize + 5]);
+    keys(&mut app, &vec![Input::WheelClockwise; steps as usize]);
+    let mut there = app.zone(&uuid).unwrap().clone();
+    (there.volume, there.group_volume) = (100, 100);
+    app.event(Event::Zone(Box::new(there)));
+    keys(&mut app, &[Input::WheelClockwise; 5]);
     assert_eq!(level(&app), 100);
     assert_eq!(app.take_sounds().iter().filter(|s| matches!(s, crate::sound::Sound::Detent { .. })).count(), steps as usize);
+}
+
+/// What the speakers say of a room, as the backend passes it on.
+fn report(app: &mut App, name: &str, change: impl Fn(&mut crate::model::Zone)) {
+    let mut zone = sample::state().zones.into_iter().find(|z| z.name == name).unwrap();
+    change(&mut zone);
+    app.event(Event::Zone(Box::new(zone)));
+    app.tick(0.02);
+}
+
+/// The level on a row of the volume page.
+fn mixer_level(app: &App, title: &str) -> i32 {
+    list(app).entries.iter().find(|e| e.title == title).unwrap().value.parse().unwrap()
+}
+
+/// The volume page of Gym (30) and Loft (24), a group at 27, with hold of
+/// one of its rows.
+fn hold_row(title: &str) -> App {
+    let mut app = app();
+    focus(&mut app, "Gym + Loft");
+    keys(&mut app, &[Input::Select]);
+    app.act(Action::Open(Kind::Mixer, "Volume".into()), Kind::NowMenu);
+    focus(&mut app, title);
+    keys(&mut app, &[Input::Select]);
+    assert!(app.mixer_held.is_some(), "the bar is in hand");
+    posts(&mut app);
+    app
+}
+
+fn turn(app: &mut App, input: Input) {
+    app.input(input);
+    app.tick(0.1);
+}
+
+#[test]
+fn late_reports_do_not_pull_back_a_room_being_turned_up_in_a_group() {
+    let mut app = hold_row("Loft");
+    for (turned, late) in [(26, 24), (28, 24), (30, 26), (32, 28)] {
+        turn(&mut app, Input::WheelClockwise);
+        report(&mut app, "Loft", |z| z.volume = late);
+        assert_eq!(mixer_level(&app, "Loft"), turned, "a report of {late} came late");
+    }
+    // Nor is the next step counted from an old level.
+    let sent: Vec<String> = posts(&mut app).into_iter().map(|(_, body)| body).collect();
+    assert_eq!(sent, ["{\"level\":26}", "{\"level\":28}", "{\"level\":30}", "{\"level\":32}"]);
+    // Down again through a level already passed, whose report is still to come.
+    turn(&mut app, Input::WheelCounterclockwise);
+    report(&mut app, "Loft", |z| z.volume = 30);
+    report(&mut app, "Loft", |z| z.volume = 32);
+    assert_eq!(mixer_level(&app, "Loft"), 30);
+    // Another room's news, and a new picture of the household, leave it be.
+    report(&mut app, "Gym", |z| z.volume = 30);
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    app.tick(0.1);
+    assert_eq!(mixer_level(&app, "Loft"), 30);
+    // Once the speaker is there, the level is the speakers' to say again.
+    report(&mut app, "Loft", |z| z.volume = 30);
+    for _ in 0..4 {
+        app.tick(0.5);
+    }
+    assert_eq!(mixer_level(&app, "Loft"), 30);
+    report(&mut app, "Loft", |z| z.volume = 12);
+    assert_eq!(mixer_level(&app, "Loft"), 12, "turned down from elsewhere");
+}
+
+#[test]
+fn a_level_a_speaker_does_not_take_gives_way_to_its_own() {
+    // It stops short, as at its Max Volume.
+    let mut app = hold_row("Loft");
+    turn(&mut app, Input::WheelClockwise);
+    report(&mut app, "Loft", |z| z.volume = 25);
+    app.tick(2.0);
+    assert_eq!(mixer_level(&app, "Loft"), 26);
+    app.tick(1.0);
+    assert_eq!(mixer_level(&app, "Loft"), 25);
+    // It says nothing at all.
+    let mut app = hold_row("Loft");
+    turn(&mut app, Input::WheelClockwise);
+    app.tick(3.0);
+    assert_eq!(mixer_level(&app, "Loft"), 24);
+}
+
+#[test]
+fn a_groups_rooms_move_with_it_as_the_speakers_will_move_them() {
+    let mut app = hold_row("Group");
+    let levels = |app: &App| ["Group", "Gym", "Loft"].map(|t| mixer_level(app, t));
+    assert_eq!(levels(&app), [27, 30, 24]);
+    turn(&mut app, Input::WheelClockwise);
+    assert_eq!(levels(&app), [29, 32, 26]);
+    turn(&mut app, Input::WheelClockwise);
+    assert_eq!(levels(&app), [31, 34, 28], "from where they were when it began");
+    report(&mut app, "Gym", |z| (z.volume, z.group_volume) = (32, 29));
+    report(&mut app, "Loft", |z| z.volume = 26);
+    assert_eq!(levels(&app), [31, 34, 28], "reports of the step before");
+    // Where the speakers settle a step off, theirs is shown in the end.
+    report(&mut app, "Gym", |z| (z.volume, z.group_volume) = (34, 31));
+    report(&mut app, "Loft", |z| z.volume = 29);
+    app.tick(3.0);
+    assert_eq!(levels(&app), [31, 34, 29]);
+    // Down, each keeps its share of the group's level.
+    turn(&mut app, Input::WheelCounterclockwise);
+    assert_eq!(levels(&app), [29, 32, 27]);
+    // One room turned after the group is its own again.
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Loft");
+    keys(&mut app, &[Input::Select]);
+    turn(&mut app, Input::WheelClockwise);
+    assert_eq!(levels(&app), [29, 32, 29]);
+    let sent = posts(&mut app);
+    assert_eq!(sent.last().unwrap().1, "{\"level\":29}", "{sent:?}");
+}
+
+#[test]
+fn the_volume_keys_level_holds_wherever_it_is_shown() {
+    let mut app = app();
+    focus(&mut app, "Gym + Loft");
+    turn(&mut app, Input::VolumeUp);
+    turn(&mut app, Input::VolumeUp);
+    let (level, _) = app.volume().unwrap();
+    assert!(level > 27);
+    report(&mut app, "Gym", |z| z.group_volume = 27);
+    assert_eq!(app.volume().unwrap().0, level);
+    assert_eq!(app.zone("RINCON_SAMPLE02").unwrap().group_volume, level, "the gauge in Home's ring reads this");
+    report(&mut app, "Gym", |z| z.group_volume = level);
+    app.tick(2.0);
+    report(&mut app, "Gym", |z| z.group_volume = 10);
+    assert_eq!(app.volume().unwrap().0, 10);
 }
 
 #[test]
