@@ -12,12 +12,47 @@ Installing Sonora Pocket will erase your device entirely and will dedicate it to
 
 You don't need an SD card to install or use Sonora Pocket.  Sonora doesn't use external storage, so there's no benefit to having one in the device.  One less thing to buy!
 
-Note: The Y2 doesn't support 5 GHz or WPA3.
-
 Installation requires only a USB data cable.  Proceed at your own risk.
 
+## 1. Download two things
+
+- Updater CE
+  - https://innioasis.app/guide.html
+    - This app for Linux, macOS, and Windows will download and install Sonora Pocket to your device.
+
+- Innioasis' factory Y2 firmware: `y2_v3.2.0_FM-20260813`
+  - https://www.innioasis.com/pages/support-details?type=y-2
+    - This holds the Wi-Fi and Bluetooth firmware, which Sonora Pocket can't include.
+
+## 2. Put Sonora Pocket on the player
+
+Installing erases everything on the player, music included. Copy anything you want to keep to your computer first.
+
+1. Launch Updater CE.
+2. Select "Innioasis", "Y2", and "Sonora Pocket" from the dropdowns.  Select the latest available version.
+3. Click Install.  The app will download Sonora Pocket and walk you through the installation process, step by step.
+4. Unplug the Y2 from your computer.
+
+## 3. Enable Wi-Fi
+
+1. With the Y2 powered on, plug the player into the computer again. It'll show up as a drive.
+   - If you're on macOS, you'll need to install and run [OpenMTP](https://github.com/ganeshrvel/openmtp/releases) to see (and interact with) that drive.
+3. Copy `system.img` from the **Innioasis firmware folder** into the player's `Firmware` folder.
+4. Wait a few seconds. Eventually the file will disappear (and the Firmware folder along with it,) and Sonora Pocket on your Y2 will become fully functional.
+
+You're done!
+
+## Congratulations!
+
+The installation process is now complete and you can begin using Sonora Pocket immediately.
+
+
+
 <details>
-<summary><b>Windows & Linux</b></summary>
+<summary><b>Windows & Linux Manual Installation</b></summary>
+<br>
+
+**NOTE:** You shouldn't ever have to do this.  Installation via Updater CE (above) is the preferred installation method.
 
 ## 1. Download three things
 
@@ -59,10 +94,12 @@ The installation process is now complete and you can begin using Sonora Pocket i
 </details>
 
 <details>
-<summary><b>macOS</b></summary>
+<summary><b>macOS Manual Installation</b></summary>
+<br>
 
-Coming soon...
+**NOTE:** You shouldn't ever have to do this.  Installation via Updater CE (above) is the preferred installation method.
 
+It's possible, but you'll have to ask your robot how to install manually from macOS.  Sorry, but I don't have a Mac to test this on.
 </details>
 
 ## Updates
