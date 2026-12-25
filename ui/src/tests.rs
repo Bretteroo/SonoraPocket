@@ -499,7 +499,7 @@ fn settings_change_style_and_language_and_say_so_once() {
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Controller Settings");
     keys(&mut app, &[Input::Select]);
-    focus(&mut app, "Style");
+    assert_eq!(list(&app).entries[0].title, "Style", "the style is the first row");
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Styles);
     keys(&mut app, &[Input::Select]);
@@ -1273,7 +1273,7 @@ fn the_time_zone_comes_from_the_speakers_unless_one_is_chosen() {
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Advanced Settings");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(titles(&app), ["Sonos Account", "Language (English (US))", "Turn Off Controller", "Restart Controller"]);
+    assert_eq!(titles(&app), ["Sonos Account", "Language (English (US))", "Debug", "Turn Off Controller", "Restart Controller"]);
 }
 
 #[test]
@@ -2563,8 +2563,27 @@ fn doom_asks_for_its_data_then_plays_and_asks_before_leaving() {
     keys(&mut app, &[Input::Home]);
     assert_eq!(titles(&app), ["Yes", "No"]);
     assert!(!app.wants_pad());
+    let held = |app: &mut App| {
+        let said: Vec<bool> = app.take_doom_messages().into_iter().filter_map(|m| if let crate::doom::Message::Hold(on) = m { Some(on) } else { None }).collect();
+        said
+    };
+    assert_eq!(held(&mut app), [true]);
     keys(&mut app, &[Input::Back]);
     assert!(matches!(app.top(), Screen::Game), "Back plays on");
+    assert_eq!(held(&mut app), [false]);
+    // It waits under the power key's menu, and for as long as the
+    // controller is locked.
+    keys(&mut app, &[Input::PowerHeld]);
+    assert_eq!(held(&mut app), [true]);
+    focus(&mut app, "Lock Controller");
+    keys(&mut app, &[Input::Select, Input::Home, Input::Back]);
+    assert!(matches!(app.top(), Screen::Game));
+    app.doom_screen(false);
+    app.doom_screen(true);
+    app.tick(0.1);
+    assert_eq!(held(&mut app), [true; 0], "still held, the screen off and on again");
+    keys(&mut app, &[Input::PowerHeld]);
+    assert_eq!(held(&mut app), [false]);
     keys(&mut app, &[Input::Home]);
     focus(&mut app, "Yes");
     keys(&mut app, &[Input::Select]);
@@ -2794,12 +2813,12 @@ fn an_updates_changes_can_be_read_before_it_is_installed() {
 }
 
 #[test]
-fn holding_the_power_key_asks_to_turn_off_or_restart_and_cancel_comes_first() {
+fn holding_the_power_key_asks_to_lock_turn_off_or_restart_and_cancel_comes_first() {
     let mut app = app();
     keys(&mut app, &[Input::PowerHeld]);
     assert_eq!(list(&app).kind, Kind::PowerMenu);
-    assert_eq!(list(&app).title, "Turn Off or Restart", "says what it is for, not the player's model");
-    assert_eq!(titles(&app)[0], app.t(Key::Cancel));
+    assert_eq!(list(&app).title, "Lock, Turn Off, or Restart", "says what it is for, not the player's model");
+    assert_eq!(titles(&app), ["Cancel", "Lock Controller", "Turn Off Controller", "Restart Controller"]);
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Rooms);
     assert!(app.take_host_actions().is_empty(), "Cancel does nothing");
@@ -2808,6 +2827,56 @@ fn holding_the_power_key_asks_to_turn_off_or_restart_and_cancel_comes_first() {
     focus(&mut app, &words);
     keys(&mut app, &[Input::Select]);
     assert!(app.take_host_actions().contains(&HostAction::Restart));
+}
+
+#[test]
+fn a_locked_controller_answers_only_the_power_key_held() {
+    let mut app = App::new(Settings { room_name: "Study".into(), haptics: "strong".into(), ..Default::default() }, crate::device::TEST);
+    app.skip_boot();
+    app.event(Event::Online(true));
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Now));
+    keys(&mut app, &[Input::PowerHeld]);
+    focus(&mut app, "Lock Controller");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.locked && matches!(app.top(), Screen::Now), "the menu closes, and the page under it stays");
+    app.take_requests();
+    app.take_host_actions();
+    keys(
+        &mut app,
+        &[
+            Input::Select, Input::Menu, Input::Back, Input::Home, Input::WheelClockwise, Input::WheelCounterclockwise, Input::VolumeUp, Input::VolumeDown, Input::PlayPause,
+            Input::PlayPauseHeld, Input::Next, Input::Previous, Input::Power,
+        ],
+    );
+    assert!(app.locked, "Home held is no way out");
+    assert!(matches!(app.top(), Screen::Now));
+    assert!(!app.take_requests().iter().any(|r| !matches!(r, Request::Get { .. })), "nothing changes a room");
+    assert!(app.take_host_actions().is_empty(), "nor does the motor tick");
+    keys(&mut app, &[Input::PowerHeld]);
+    assert!(!app.locked && matches!(app.top(), Screen::Now), "unlocked, with no menu over the page");
+    keys(&mut app, &[Input::PowerHeld]);
+    assert_eq!(list(&app).kind, Kind::PowerMenu);
+}
+
+#[test]
+fn a_locked_screen_goes_dark_after_five_seconds_whatever_is_under_it() {
+    let mut app = app();
+    app.settings.display_sleep = 30;
+    app.settings.keep_now = 7200;
+    app.settings.lyrics_agreed = true;
+    keys(&mut app, &[Input::Select]);
+    app.act(Action::Open(Kind::Lyrics, "Lyrics".into()), Kind::NowMenu);
+    assert_eq!(app.shade(1e6), Shade::Lit, "lyrics keep the screen on");
+    app.act(Action::Open(Kind::PowerMenu, "x".into()), Kind::Lyrics);
+    app.act(Action::Lock, Kind::PowerMenu);
+    assert_eq!(list(&app).kind, Kind::Lyrics);
+    for display_sleep in [30, 0] {
+        app.settings.display_sleep = display_sleep;
+        assert_eq!(app.shade(4.9), Shade::Lit);
+        assert_eq!(app.shade(5.0), Shade::Dark, "it says that it is locked for five seconds");
+    }
 }
 
 #[test]
@@ -3719,7 +3788,7 @@ fn words_only_sonora_pocket_shows_come_in_every_language() {
     }
     let mut app = app();
     app.settings.locale = "de-DE".into();
-    assert_eq!(app.t(Key::PowerTitle), "Ausschalten oder neu starten");
+    assert_eq!(app.t(Key::PowerTitle), "Sperren, ausschalten oder neu starten");
 }
 
 #[test]

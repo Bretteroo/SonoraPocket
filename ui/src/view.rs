@@ -280,7 +280,11 @@ impl App {
         // A padlock: its shackle, then its body.
         list.stroke(Rect::new(cx - 9.0, cy - 22.0, 18.0, 24.0), 9.0, 2.6, style.accent);
         list.fill(Rect::new(cx - 14.0, cy - 8.0, 28.0, 22.0), 4.0, style.accent);
-        let head = TextStyle { size: 26.0, weight: 300, color: style.ink };
+        // Smaller where a language needs longer to say it.
+        let mut head = TextStyle { size: 26.0, weight: 300, color: style.ink };
+        while fonts.width(self.t(Key::Locked), head) > w - 40.0 && head.size > 16.0 {
+            head.size -= 1.0;
+        }
         let line = fonts.fit(self.t(Key::Locked), head, w - 40.0);
         fonts.draw_centered(list, &line, cx, cy + 52.0, head);
         let hint = TextStyle { size: 15.0, weight: 400, color: style.ink.alpha(style.dim) };

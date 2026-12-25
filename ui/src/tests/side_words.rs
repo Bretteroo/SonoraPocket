@@ -86,3 +86,18 @@ fn every_page_under_settings_has_words_at_its_left() {
     assert!(seen.len() > 40, "only {} pages seen: {}", seen.len(), seen.join(" "));
     assert!(bare.is_empty(), "{} rows with nothing at their left:\n{}", bare.len(), bare.join("\n"));
 }
+
+#[test]
+fn each_row_of_the_power_menu_is_explained_at_its_left_in_every_language() {
+    let mut fonts = Fonts::new();
+    for locale in crate::strings::LOCALES {
+        let mut app = app();
+        app.settings.locale = locale.to_owned();
+        keys(&mut app, &[Input::PowerHeld]);
+        for row in 0..list(&app).entries.len() {
+            settle(&mut app);
+            assert!(words_at_left(&app, &mut fonts), "{locale}, row {row}");
+            keys(&mut app, &[Input::WheelClockwise]);
+        }
+    }
+}

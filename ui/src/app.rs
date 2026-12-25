@@ -44,6 +44,8 @@ const VOLUME_SHOWN: f32 = 2.2;
 /// How long before a next song that came back failed or empty is asked
 /// for again.
 const NEXT_RETRY: f32 = 5.0;
+/// How long a locked controller's screen stays on, saying that it is locked.
+const LOCK_SHOWN: f32 = 5.0;
 /// How often the rating buttons of a song that plays are read again.
 const RATINGS_EVERY: f32 = 10.0;
 /// How long the speakers last known stay on the screen while the backend
@@ -871,7 +873,7 @@ pub struct App {
     letter_tokens: HashMap<u64, u64>,
     /// On the clock, the chip the wheel is on: Snooze (0) or Stop (1).
     pub(crate) clock_chip: usize,
-    /// The controller is locked: nothing but Home held answers.
+    /// The controller is locked: nothing but the power key held answers.
     pub locked: bool,
     sleep_token: Option<u64>,
     /// Every room's sleep timer as last read: the room and the seconds
@@ -1418,6 +1420,11 @@ impl App {
     pub fn shade(&self, idle: f32) -> Shade {
         let (sleep, keep) = (self.display_sleep(self.charging), self.keep_now(self.charging));
         let timer = |seconds: u32| if seconds > 0 && idle >= seconds as f32 { Shade::Dark } else { Shade::Lit };
+        // Locked, the screen only says so, and how to unlock it, however long
+        // or short it stays on for a page.
+        if self.locked {
+            return if idle >= LOCK_SHOWN { Shade::Dark } else { Shade::Lit };
+        }
         // Still looking for the speakers: the screen stays on to say how
         // that goes, but not for good, as they may be out of reach.
         if self.connecting_shown() {
@@ -1894,7 +1901,6 @@ impl App {
             Kind::AlarmDelete => return self.t(Key::AlarmDeleteAsk).to_owned(),
             Kind::AlarmLeave => return self.t(Key::AlarmSaveAsk).to_owned(),
             Kind::Sleep => return self.t(Key::SleepHint).to_owned(),
-            Kind::LockPage => return self.t(Key::LockText).to_owned(),
             Kind::LineIn if list.entries.is_empty() => return self.t(Key::LineInNone).to_owned(),
             _ => {}
         }
@@ -3247,7 +3253,6 @@ impl App {
                 }
                 rows
             }
-            Kind::LockPage => vec![Entry::new(t(Key::Lock), Action::Lock)],
             Kind::QueueRow(n) => {
                 let n = *n;
                 let len = self.controlled().map(|z| z.transport.queue_length).unwrap_or(0);
@@ -3664,13 +3669,12 @@ impl App {
                 Entry::opens(t(Key::AboutPocket), Kind::AboutSonora),
                 Entry::opens(t(Key::ThirdPartyLicenses), Kind::Licenses),
                 Entry::new(crate::doom::TITLE, Action::DoomOpen).say(t(Key::SayDoom)),
-                // A developer's switch, named as developers name it.
-                Entry::new("Debug", Action::Debug).value(self.on_off(self.settings.debug)).say(t(Key::SayDebugWords)),
             ])
             .collect(),
-            // CR300's Controller Settings, as far as this player has them.
+            // CR300's Controller Settings, as far as this player has them, the
+            // style first here. Its Lock Controller is in the power key's menu.
             Kind::Controller => vec![
-                Entry::opens_plain(t(Key::Lock), Kind::LockPage).say(t(Key::LockSay)),
+                Entry::opens(t(Key::Style), Kind::Styles).value(style::ALL[self.settings.style % style::ALL.len()].name).say(t(Key::SayStyle)),
                 Entry::opens(t(Key::ControllerSounds), Kind::SoundsPage).value(match Wanted::from_setting(&self.settings.sounds) {
                     Wanted::On => t(Key::On),
                     Wanted::KeyboardOnly => t(Key::KeyboardOnly),
@@ -3686,7 +3690,6 @@ impl App {
                 Entry::opens(t(Key::PowerSettingsWords), Kind::PowerSettings),
                 Entry::opens(t(Key::HapticsWords), Kind::HapticsChoices).value(self.haptics_label(&self.settings.haptics)),
                 slide_row(t(Key::Brightness), Slide::Brightness, self.settings.brightness.to_string()).say(t(Key::SayBrightness)),
-                Entry::opens(t(Key::Style), Kind::Styles).value(style::ALL[self.settings.style % style::ALL.len()].name).say(t(Key::SayStyle)),
                 Entry::opens(t(Key::AdvancedSettings), Kind::ControllerAdvanced).say(t(Key::SayAdvanced)),
             ]
             .into_iter()
@@ -3757,6 +3760,8 @@ impl App {
                 }),
                 Entry::opens_plain(format!("{} ({})", t(Key::Language), strings::LOCALE_NAMES[strings::locale_index(&self.settings.locale)]), Kind::Languages)
                     .with(Action::Open(Kind::Languages, t(Key::Language).to_owned())),
+                // A developer's switch, named as developers name it.
+                Entry::new("Debug", Action::Debug).value(self.on_off(self.settings.debug)).say(t(Key::SayDebugWords)),
                 Entry::opens_plain(t(Key::TurnOff), Kind::PowerAsk(false)),
                 Entry::opens_plain(t(Key::Restart), Kind::PowerAsk(true)),
             ],
@@ -3767,9 +3772,10 @@ impl App {
                 (_, None) => Vec::new(),
             },
             Kind::PowerMenu => vec![
-                Entry::new(t(Key::Cancel), Action::Cancel),
-                Entry::new(t(Key::TurnOff), Action::Host(HostAction::PowerOff)),
-                Entry::new(t(Key::Restart), Action::Host(HostAction::Restart)),
+                Entry::new(t(Key::Cancel), Action::Cancel).say(t(Key::SayPowerCancel)),
+                Entry::new(t(Key::Lock), Action::Lock).say(t(Key::LockSay)),
+                Entry::new(t(Key::TurnOff), Action::Host(HostAction::PowerOff)).say(t(Key::TurnOffWords)),
+                Entry::new(t(Key::Restart), Action::Host(HostAction::Restart)).say(t(Key::RestartText)),
             ],
             Kind::PowerAsk(restart) => vec![
                 if *restart { Entry::new(t(Key::RestartAction), Action::Host(HostAction::Restart)) } else { Entry::new(t(Key::TurnOffAction), Action::Host(HostAction::PowerOff)) },
@@ -8306,8 +8312,9 @@ impl App {
 
     pub fn input(&mut self, input: Input) {
         // A button press ticks the motor; the wheel's steps and the game's
-        // keys do not, and the power key has its own work.
-        let button = !matches!(input, Input::WheelClockwise | Input::WheelCounterclockwise | Input::Power | Input::PowerHeld | Input::Pad(..));
+        // keys do not, nor any key of a locked controller, and the power key
+        // has its own work.
+        let button = !self.locked && !matches!(input, Input::WheelClockwise | Input::WheelCounterclockwise | Input::Power | Input::PowerHeld | Input::Pad(..));
         if button && !matches!(self.top(), Screen::Game) {
             self.tick_motor();
         }
@@ -8411,8 +8418,15 @@ impl App {
 
     fn input_here(&mut self, input: Input) {
         self.dirty = true;
-        // Held, the power key asks whether to turn off or restart, over
-        // whatever is in front.
+        // Locked, the keys answer nothing; the power key held unlocks.
+        if self.locked {
+            if input == Input::PowerHeld {
+                self.locked = false;
+            }
+            return;
+        }
+        // Held, the power key asks whether to lock, turn off, or restart,
+        // over whatever is in front.
         if input == Input::PowerHeld {
             if !matches!(self.top(), Screen::List(l) if l.kind == Kind::PowerMenu) {
                 if self.scene_form.is_some() {
@@ -8420,13 +8434,6 @@ impl App {
                 }
                 let title = self.t(Key::PowerTitle).to_owned();
                 self.push(Kind::PowerMenu, title, None);
-            }
-            return;
-        }
-        // Locked, the keys answer nothing; Home held unlocks.
-        if self.locked {
-            if input == Input::Home {
-                self.locked = false;
             }
             return;
         }
@@ -9537,8 +9544,9 @@ impl App {
                 self.queue_tail();
             }
             Action::Lock => {
+                // Unlocking finds the page the menu came up over.
+                self.pop();
                 self.locked = true;
-                self.stack.truncate(1);
             }
             Action::Pick(goes) => self.open_picker(goes),
             Action::PlayerColor(id, key) => {

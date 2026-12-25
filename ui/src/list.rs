@@ -34,8 +34,6 @@ pub enum LibDo {
 pub enum Kind {
     /// Every room of the group in hand at its own volume.
     Mixer,
-    /// Lock Controller: what it does, and the row that does it.
-    LockPage,
     Rooms,
     /// What can be done from Now Playing.
     NowMenu,
@@ -153,7 +151,8 @@ pub enum Kind {
     /// signing in or out.
     Account,
     PowerAsk(bool),
-    /// What the held power key asks: turn the player off, or restart it.
+    /// What the held power key asks: lock the controller, turn the player
+    /// off, or restart it.
     PowerMenu,
     /// What the app is, and what one speaker says of itself (its uuid).
     AboutPlayer(String),

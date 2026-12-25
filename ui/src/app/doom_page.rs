@@ -36,8 +36,10 @@ pub(crate) struct DoomRun {
     pub clock: f32,
     /// A frame has come.
     pub seen: bool,
-    /// The leave question is up, and the game held for it.
-    pub asking: bool,
+    /// Something is over it (the leave question, the power key's menu, the
+    /// clock an alarm brings up) or the controller is locked, and the game
+    /// is held for it.
+    pub covered: bool,
     /// A saved game is being named on the controller's keyboard.
     pub naming: bool,
 }
@@ -180,7 +182,13 @@ impl App {
                 self.doom_ask_status();
             }
         }
+        // The keyboard a saved game is named on is the game's own.
+        let covered = self.locked || !matches!(self.top(), Screen::Game | Screen::Entry(_));
         if let Some(run) = &mut self.doom {
+            if covered != run.covered {
+                run.covered = covered;
+                run.game.hold(covered);
+            }
             run.clock += dt;
             let now = run.clock;
             let out = run.game.tick(now);
@@ -210,8 +218,6 @@ impl App {
             Input::WheelCounterclockwise => run.game.turn(-1, now),
             Input::Back => run.game.menu(now),
             Input::Home => {
-                run.asking = true;
-                run.game.hold(true);
                 let title = doom::TITLE.to_owned();
                 self.push(Kind::DoomLeave, title, None);
             }
@@ -226,9 +232,6 @@ impl App {
         if yes {
             self.doom_stop();
             self.stack.truncate(1);
-        } else if let Some(run) = &mut self.doom {
-            run.asking = false;
-            run.game.hold(false);
         }
     }
 
@@ -310,10 +313,10 @@ impl App {
     }
 
     /// The screen went dark, or lit again: the game stops while it is
-    /// dark (unless a question holds it already).
+    /// dark (unless it is held already for what is over it).
     pub fn doom_screen(&mut self, lit: bool) {
         if let Some(run) = &mut self.doom {
-            if !run.asking {
+            if !run.covered {
                 run.game.hold(!lit);
             }
         }

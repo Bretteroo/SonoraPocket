@@ -622,7 +622,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 // nothing else, and held it opens no menu.
                 Input::Power | Input::Select | Input::Menu if !screen.lit => screen.on(&mut app, platform_ref()),
                 // Held, from dark or dimmed too: the screen comes on with
-                // the question.
+                // the power key's menu, or unlocked.
                 Input::PowerHeld => {
                     if !screen.lit {
                         screen.on(&mut app, platform_ref());
@@ -631,6 +631,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                     app.input(Input::PowerHeld);
                 }
                 _ if !screen.lit => {}
+                // Locked, the other keys do nothing, and don't keep the
+                // screen on either.
+                _ if app.locked => {}
                 // Dimmed, a key brings the screen back up and does nothing
                 // else, as it would waking a dark one.
                 _ if screen.dimmed => screen.last_input = now,

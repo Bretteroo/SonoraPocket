@@ -23,7 +23,7 @@ const EV_KEY: u16 = 1;
 /// Two detents the same way closer than this are one detent seen twice.
 const WHEEL_BOUNCE: Duration = Duration::from_millis(8);
 const LONG_PRESS: Duration = Duration::from_millis(650);
-/// How long the power key is held to ask about turning off.
+/// How long the power key is held for its menu, or to unlock.
 const POWER_HOLD: Duration = Duration::from_millis(1200);
 /// How long Play/Pause is held to mute every room (CR300's Mute held).
 const MUTE_HOLD: Duration = Duration::from_millis(3000);
