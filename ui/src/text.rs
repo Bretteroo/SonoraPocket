@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use ab_glyph::{point, Font, FontArc, FontRef, GlyphId, VariableFont};
+use ab_glyph::{point, Font, FontArc, FontRef, GlyphId, Outline, OutlineCurve, OutlinedGlyph, Point, ScaleFont, VariableFont};
 use unicode_bidi::BidiInfo;
 use unicode_general_category::{get_general_category, GeneralCategory};
 
@@ -144,13 +144,42 @@ fn metrics<F: Font>(face: &F, id: GlyphId, prev: Option<GlyphId>, size: f32) -> 
     (face.h_advance_unscaled(id) * scale, kern)
 }
 
+/// Widen an outline's bounds until they hold all of it. ab_glyph cuts them
+/// to whole font units, toward zero, and most weights of a variable font
+/// have edges between two units. A letter that starts left of its picture
+/// loses the part outside, and the rest of the picture fills with gray.
+/// The tenth of a unit is for a letter that starts right at a pixel's
+/// edge, which rounding can put just outside.
+fn hold_all(outline: &mut Outline) {
+    let Outline { bounds, curves } = outline;
+    let mut hold = |p: &Point| {
+        // y goes up in an outline and down in a picture: `min.y` is the top.
+        bounds.min = point(bounds.min.x.min(p.x - 0.1), bounds.min.y.max(p.y));
+        bounds.max = point(bounds.max.x.max(p.x), bounds.max.y.min(p.y));
+    };
+    for curve in curves.iter() {
+        match curve {
+            OutlineCurve::Line(a, b) => [a, b].into_iter().for_each(&mut hold),
+            OutlineCurve::Quad(a, b, c) => [a, b, c].into_iter().for_each(&mut hold),
+            OutlineCurve::Cubic(a, b, c, d) => [a, b, c, d].into_iter().for_each(&mut hold),
+        }
+    }
+}
+
 fn rasterize<F: Font>(face: &F, id: GlyphId, size: f32) -> Cached {
+    let Some(mut outline) = face.outline(id) else {
+        return Cached { left: 0, top: 0, bitmap: None };
+    };
+    hold_all(&mut outline);
+    fill(face, id, outline, size)
+}
+
+/// Draw an outline into a picture as large as its bounds.
+fn fill<F: Font>(face: &F, id: GlyphId, outline: Outline, size: f32) -> Cached {
     // ab_glyph scales by ascent minus descent; convert from the em size.
     let px_scale = size * face.height_unscaled() / face.units_per_em().unwrap_or(1000.0);
     let glyph = id.with_scale_and_position(px_scale, point(0.0, 0.0));
-    let Some(outline) = face.outline_glyph(glyph) else {
-        return Cached { left: 0, top: 0, bitmap: None };
-    };
+    let outline = OutlinedGlyph::new(glyph, outline, face.as_scaled(px_scale).scale_factor());
     let bounds = outline.px_bounds();
     let w = bounds.width().ceil().max(1.0) as u32;
     let h = bounds.height().ceil().max(1.0) as u32;
@@ -220,29 +249,6 @@ impl Fonts {
         }
     }
 
-    /// A glyph of the bundled font at `weight`. At a few weights the
-    /// font's variations come out turned inside out (the letter clear, the
-    /// box round it filled: "Y" at 540, "V" at 410). Such a glyph has far
-    /// more or less ink than the same glyph both a step lighter and a step
-    /// heavier, and the lighter is drawn in its place. One that differs
-    /// from only one of them is right: the neighbor is the broken one.
-    fn primary_glyph(&mut self, weight: u16, id: GlyphId, size: f32) -> Cached {
-        let ink = |c: &Cached| c.bitmap.as_ref().map_or(0.0, |b| b.data.iter().map(|v| *v as f32).sum::<f32>());
-        let here = rasterize(self.primary(weight), id, size);
-        if weight <= 110 || weight >= 990 {
-            return here;
-        }
-        let lighter = rasterize(self.primary(weight - 10), id, size);
-        let heavier = ink(&rasterize(self.primary(weight + 10), id, size));
-        let own = ink(&here);
-        let apart = |other: f32| (own - other).abs() > 0.25 * own.max(other);
-        if own > 0.0 && apart(ink(&lighter)) && apart(heavier) {
-            lighter
-        } else {
-            here
-        }
-    }
-
     fn primary(&mut self, weight: u16) -> &FontRef<'static> {
         self.faces.entry(weight).or_insert_with(|| {
             let mut font = FontRef::try_from_slice(FONT_DATA).expect("the bundled font parses");
@@ -296,7 +302,7 @@ impl Fonts {
     fn ensure(&mut self, key: GlyphKey, id: GlyphId, size: f32) {
         if !self.cache.contains_key(&key) {
             let cached = match key.font {
-                0 => self.primary_glyph(key.weight, id, size),
+                0 => rasterize(self.primary(key.weight), id, size),
                 n => rasterize(&self.fallbacks[n as usize - 1].font, id, size),
             };
             self.cache.insert(key, cached);
@@ -802,6 +808,49 @@ mod tests {
         }
         let lines = fonts.wrap(hindi, style(14.0), 70.0, 2);
         assert_eq!(lines.len(), 2);
+    }
+
+    /// Drawn with pixels to spare on every side, a letter can't lose any
+    /// part of itself. True if it looks the same without them.
+    fn is_whole<F: Font>(face: &F, id: GlyphId, size: f32) -> bool {
+        let at = |c: &Cached, x: i32, y: i32| {
+            let b = c.bitmap.as_ref().expect("the letter has ink");
+            let (x, y) = (x - c.left, y - c.top);
+            if x < 0 || y < 0 || x >= b.w as i32 || y >= b.h as i32 { 0 } else { b.data[(y as u32 * b.w + x as u32) as usize] }
+        };
+        let mut outline = face.outline(id).expect("the letter has an outline");
+        let room = 2.0 * face.units_per_em().expect("the font has a scale") / size;
+        outline.bounds.min = point(outline.bounds.min.x - room, outline.bounds.min.y + room);
+        outline.bounds.max = point(outline.bounds.max.x + room, outline.bounds.max.y - room);
+        let (roomy, drawn) = (fill(face, id, outline, size), rasterize(face, id, size));
+        let b = roomy.bitmap.as_ref().expect("the letter has ink");
+        let (w, h) = (b.w as i32, b.h as i32);
+        (roomy.top..roomy.top + h).all(|y| (roomy.left..roomy.left + w).all(|x| at(&drawn, x, y).abs_diff(at(&roomy, x, y)) <= 2))
+    }
+
+    #[test]
+    fn letters_are_drawn_whole_at_every_weight() {
+        let mut fonts = Fonts::new();
+        for weight in [140, 200, 300, 350, 400, 500, 520, 540, 560, 600, 700] {
+            let face = fonts.primary(weight);
+            for ch in '!'..='~' {
+                for size in (24..=80).step_by(3).map(|half| half as f32 / 2.0) {
+                    assert!(is_whole(face, face.glyph_id(ch), size), "{ch} at weight {weight}, size {size}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn letters_of_the_shaped_scripts_are_drawn_whole() {
+        // At these sizes a few of them start right at a pixel's edge.
+        for (n, face) in Fonts::new().fallbacks.iter().map(|f| &f.font).enumerate() {
+            for id in (0..face.glyph_count() as u16).map(GlyphId) {
+                for size in [16.0, 32.0] {
+                    assert!(face.outline(id).is_none() || is_whole(face, id, size), "glyph {} of font {n}, size {size}", id.0);
+                }
+            }
+        }
     }
 
     #[test]

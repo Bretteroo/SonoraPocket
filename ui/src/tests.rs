@@ -2986,35 +2986,6 @@ fn nothing_moves_while_the_screen_is_dimmed() {
 }
 
 #[test]
-fn a_letter_the_font_turns_inside_out_is_drawn_the_right_way_round() {
-    // The bundled font's "Y" at 540, the weight of Now Playing's title,
-    // comes out inverted: far more ink than the same letter at 500.
-    let ink = |weight: u16| {
-        let mut fonts = Fonts::new();
-        let mut list = crate::draw::DrawList::default();
-        let style = crate::text::TextStyle { size: 40.0, weight, color: crate::color::Color::rgb(0xffffff) };
-        fonts.draw(&mut list, "Y", 4.0, 44.0, style);
-        let mut c = crate::raster::Canvas::new(60, 60);
-        c.draw(&list, &fonts, &crate::image::Images::default());
-        (0..60).flat_map(|y| (0..60).map(move |x| (x, y))).map(|(x, y)| (c.rgb(x, y) & 0xff) as f32).sum::<f32>()
-    };
-    let (at_540, at_500) = (ink(540), ink(500));
-    assert!(at_540 < at_500 * 1.3, "{at_540} against {at_500}");
-    // Beside a weight that is broken, a sound glyph is kept: "V" is
-    // broken at 410, and at 400 must look as it does at 390.
-    let v = |weight: u16| {
-        let mut fonts = Fonts::new();
-        let mut list = crate::draw::DrawList::default();
-        fonts.draw(&mut list, "V", 4.0, 44.0, crate::text::TextStyle { size: 40.0, weight, color: crate::color::Color::rgb(0xffffff) });
-        let mut c = crate::raster::Canvas::new(60, 60);
-        c.draw(&list, &fonts, &crate::image::Images::default());
-        (0..60).flat_map(|y| (0..60).map(move |x| (x, y))).map(|(x, y)| (c.rgb(x, y) & 0xff) as f32).sum::<f32>()
-    };
-    assert!(v(400) < v(390) * 1.3, "{} against {}", v(400), v(390));
-    assert!(v(410) < v(390) * 1.3, "{} against {}", v(410), v(390));
-}
-
-#[test]
 fn the_sonos_account_signs_in_with_an_email_and_a_password_kept_nowhere() {
     let mut app = app();
     focus(&mut app, "Settings");
