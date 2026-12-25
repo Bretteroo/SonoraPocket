@@ -145,6 +145,8 @@ pub struct Want {
     /// The time of day, in seconds since midnight, and whether the clock
     /// counts twelve hours.
     pub hours: (i64, bool),
+    /// The speakers have not been found yet, so what plays is not known.
+    pub waiting: bool,
 }
 
 /// What is read of a cover: its colors as a soft field, the hues that
@@ -611,7 +613,9 @@ impl Engine {
         if let Some(at) = art {
             self.at = at;
         }
-        if std::mem::take(&mut self.fresh) {
+        if self.fresh {
+            // Still so until there is a song to be somewhere in.
+            self.fresh = want.waiting;
             (self.lens, self.playing, self.depth, self.place) = (want.lens as u8 as f32, want.playing as u8 as f32, want.depth, want.place);
             (self.art, self.out, self.rows) = (art.is_some() as u8 as f32, sleeved(art.map(|a| a.2)), self.want_rows);
             self.toward = want.song.map_or(0.5, |(at, _)| at.clamp(0.0, 1.0));
@@ -777,6 +781,21 @@ const CORES: usize = 4;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// When the app opens, the song's place is taken as soon as it is known,
+    /// and only gone toward after that.
+    #[test]
+    fn a_song_found_late_is_not_drifted_to() {
+        let motion = crate::style::ALL[crate::style::index_of("ridgeline").unwrap()].motion.unwrap();
+        let mut engine = Engine::new(motion, true, 0, "a day").unwrap();
+        for _ in 0..5 {
+            engine.step(0.016, &Want { waiting: true, ..Default::default() });
+        }
+        engine.step(0.016, &Want { song: Some((0.9, 0.0)), place: 0.6, ..Default::default() });
+        assert!((engine.progress - 0.9).abs() < 1e-3 && (engine.place - 0.6).abs() < 1e-3);
+        engine.step(0.016, &Want { song: Some((0.1, 0.0)), place: 0.6, ..Default::default() });
+        assert!(engine.progress > 0.85);
+    }
 
     /// A style chosen in the middle of a list is where it belongs in its
     /// first frame, though the page it was chosen on has closed.

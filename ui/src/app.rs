@@ -1525,7 +1525,7 @@ impl App {
         // While a record is in its sleeve for the move, its cover is
         // already where it is going; it comes out once the cover is there.
         let art = if self.veil_until.is_some() && self.motion.as_ref().is_some_and(|e| e.sleeves()) { self.now_cover_goal() } else { self.now_cover_place() };
-        let want = motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song, hours: (self.local_now().rem_euclid(86_400), self.locale() == 0) };
+        let want = motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song, hours: (self.local_now().rem_euclid(86_400), self.locale() == 0), waiting: self.connecting() };
         // Less time for the picture while the list glides, so its frames come on time.
         let budget = if self.gliding() { MOTION_BUDGET_GLIDING_MS } else { MOTION_BUDGET_MS };
         let images = &self.images;
