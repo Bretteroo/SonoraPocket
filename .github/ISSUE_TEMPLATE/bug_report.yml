@@ -37,56 +37,206 @@ body:
       label: Style
       description: The style you were using when it happened, shown in Settings, Controller Settings.
       options:
+        - Above the Clouds
+        - Abyss
+        - Acoustic Foam
         - Afterglow
         - Aluminum
+        - Apricot
+        - Arcade Carpet
+        - Atomic Age
         - Aurora
+        - Azulejos
+        - Balloon Fiesta
+        - Bargello
+        - Basalt
         - Basic Black
+        - Bathymetry
+        - Bauhaus
+        - Block Party
         - Blossom
+        - Blue Hour
         - Blueprint
+        - Boomerang
+        - Byzantium
+        - Cable Knit
+        - Calacatta
         - Carbon
         - Chalkboard
+        - Chiffon
         - City Lights
+        - Cloud Nine
+        - Coil
+        - Confetti
+        - Conservatory
+        - Cotton Candy
         - Cumulus
+        - Curve Stitching
+        - Cyanotype
+        - Damask
+        - Dance Floor
+        - Dappled Shade
+        - Dawn
+        - De Stijl
         - Deco
         - Deep Field
+        - Delft
         - Denim
+        - Dichroic
+        - Donut Shop
+        - Double Helix
+        - Downtown
         - Dragon Skin
         - Dune
+        - Earthrise
         - Ember
-        - Falling Leaves
+        - Eyelet
+        - Fiber Optic
+        - First Class
         - First Snow
+        - Fresh Tracks
+        - Galaxy Granite
+        - Ginkgo
+        - Glacier
+        - Golden Section
+        - Gondolas
         - Graph Paper
+        - Graphite
+        - Gray Code
+        - Guilloche
+        - Gunmetal
         - Halftone
+        - Harmonics
+        - Heads-Up
+        - Herringbone
+        - Holo Foil
+        - Hyperbolic
+        - Hypotrochoid
+        - Impossible
+        - Incense
+        - Ink Wash
+        - Ink in Water
         - Kaleidoscope
+        - Kites
+        - Knotwork
+        - Koch Snowflake
+        - Koi Pond
+        - Lapis
+        - Laser Show
+        - Late Show
         - Lava Lamp
         - Linen
+        - Linked Rings
+        - Linocut
         - Lissajous
         - Long Play
+        - Low Orbit
+        - Loxodrome
+        - Maelstrom
+        - Magnolia
+        - Mainframe
+        - Marbled Paper
+        - Memphis
+        - Menger Sponge
+        - Merlot
+        - Microgroove
         - Midnight Blue
         - Midnight Silk
+        - Milky Way
         - Mint
         - Mobile
+        - Monstera
+        - Moon Jellies
+        - Moonlight
+        - Morning Fog
+        - Murmuration
+        - Nero Marquina
+        - Newton's Method
+        - Night Blossoms
+        - Night Cab
+        - Night Flight
+        - Night Train
+        - Nightfall
+        - Nixie
         - Northern Lights
+        - Northern Pines
         - Origami
+        - Orrery
+        - Oxblood
         - Paper White
+        - Parasol
+        - Parquet
+        - Patchwork
+        - Peloton
+        - Penrose
+        - Perforated
+        - Petrol
         - Pinstripe
+        - Planisphere
+        - Plasma Globe
+        - Platonic Solids
+        - Plum
+        - Plumage
         - Pointillist
         - Poolside
         - Porcelain
+        - Portoro
+        - Pursuit
+        - Quilted
         - Racing Green
+        - Rain Rings
         - Rain on Glass
+        - Reuleaux
         - Ridgeline
+        - Rings of Saturn
+        - Rose Quartz
+        - Rose Window
+        - Ruled Surface
         - Running Neon
+        - Rush Hour
+        - Sashiko
+        - Sea Sparkle
+        - Sea of Clouds
+        - Seigaiha
+        - Serpent
+        - Shallows
         - Sheer Curtain
+        - Sherbet
         - Shoreline
         - Sky
+        - Sky Lanterns
         - Slate
-        - Soap Bubbles
+        - Slipstream
+        - Slot Canyon
+        - Smoke
+        - Snapshots
+        - Snow Globe
+        - Snowdrift
+        - Solar Flare
+        - Sombrero
+        - Spiral Galaxy
         - Stained Glass
+        - Sundial
+        - Supergraphic
+        - Swell
+        - Swiss
+        - Synthwave
+        - Terra Incognita
         - Terrazzo
         - Tilework
+        - Tolex
+        - Torsion
+        - Truchet
+        - Ultraviolet
+        - Verde
+        - Versailles
+        - Vortex Street
         - Warp
         - Watercolor
+        - Wave Field
+        - White Oak
+        - Willow
+        - Window Cat
         - More than one
     validations:
       required: true

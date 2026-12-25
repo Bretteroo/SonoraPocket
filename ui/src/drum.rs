@@ -49,6 +49,37 @@ pub(crate) fn arc_of(cmd: &crate::draw::Cmd) -> Option<(f32, f32, f32)> {
     }
 }
 
+/// The name the pane of glass under a list is kept under.
+pub(crate) const PANE_ID: crate::image::ImageId = 0x5041_4e45_0000_0000;
+
+/// How large its picture is: enough to cover the screen from the arc on,
+/// wherever on it the line is.
+pub(crate) fn pane_side() -> u32 {
+    let (w, h) = crate::screen();
+    w.max(h * 3 / 2)
+}
+
+/// The pane, as a picture to lay with the middle of its left edge where the
+/// arc is leftmost: some of the style's ground, and more toward the rim.
+pub(crate) fn pane(style: &Style) -> crate::image::Image {
+    /// How far in from the rim it begins to be more, and how much more it is
+    /// at the rim.
+    const RIM: f32 = 46.0 * SCALE;
+    const MORE: f32 = 0.3;
+    let side = pane_side();
+    let c = style.ground_bottom;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let mut rgba = [byte(c.r), byte(c.g), byte(c.b), 0].repeat((side * side) as usize);
+    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i as u32 % side) as f32 + 0.5, (i as u32 / side) as f32 + 0.5 - side as f32 / 2.0);
+        // How far inside the arc.
+        let d = RAIL_R - ((x - RAIL_R).powi(2) + y * y).sqrt();
+        let more = MORE * (1.0 - d / RIM).clamp(0.0, 1.0);
+        px[3] = byte((1.0 - (1.0 - style.glass) * (1.0 - more)) * (d + 0.5).clamp(0.0, 1.0));
+    }
+    crate::image::Image { w: side, h: side, rgba }
+}
+
 /// Whether a command is the rail's arc or its mark, as `draw_rail` draws
 /// them.
 pub(crate) fn is_rail(cmd: &crate::draw::Cmd) -> bool {

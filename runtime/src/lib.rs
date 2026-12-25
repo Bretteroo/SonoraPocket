@@ -92,7 +92,7 @@ use device::{Ask, Device, Panel, Platform};
 /// A frame is drawn this much before it is due, since the wait for it is in
 /// whole milliseconds.
 const EARLY: Duration = Duration::from_millis(1);
-/// How often to look at the clock and the battery when nothing happens.
+/// How often to look at the battery when nothing happens.
 const LOOK_EVERY: Duration = Duration::from_secs(20);
 /// How often the cable is looked at while the screen is lit, so that its
 /// mark comes and goes with the plug.
@@ -536,11 +536,14 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             break;
         }
 
-        // The clock, the battery, and the backend's health.
-        if now - last_look >= LOOK_EVERY {
-            last_look = now;
+        // The clock, which goes on to the next minute as it comes.
+        if screen.lit {
             let (hour, minute) = host::local_time(app.utc_offset());
             app.set_time(hour, minute);
+        }
+        // The battery, and the backend's health.
+        if now - last_look >= LOOK_EVERY {
+            last_look = now;
             app.set_battery(panel.battery());
             tell_charging(&mut app, panel.as_ref());
             if let Some(backend) = &mut backend {
@@ -1088,6 +1091,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // The cable is looked at every second, the screen lit or not, so
         // a charger plugged in is felt at once.
         wait = wait.min(CABLE_EVERY);
+        if screen.lit {
+            // (Two clocks are read, and one may be a little behind.)
+            wait = wait.min(host::next_minute() + Duration::from_millis(5));
+        }
         if scripted {
             wait = wait.min(next_key.saturating_duration_since(Instant::now()));
         }
@@ -1134,6 +1141,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("frame work: {}", spread(times.iter().map(|t| t.0).collect()));
         // Gaps under a tenth of a second are frames of something moving.
         eprintln!("gaps while moving: {}", spread(times.iter().map(|t| t.1).filter(|g| *g > 0.0 && *g < 100.0).collect()));
+        if let Some((count, period)) = app.motion_pace() {
+            eprintln!("the style's picture: {count} frames, the last after {:.0} ms", period * 1000.0);
+        }
     }
 
     // Leave the panel dark and the socket gone. The backend keeps running

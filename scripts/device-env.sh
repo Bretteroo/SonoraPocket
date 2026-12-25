@@ -21,6 +21,7 @@ lower=$(printf %s "$RUST_TARGET" | tr '-' '_')
 export "CARGO_TARGET_${upper}_LINKER=$TOOLCHAIN_BIN/${CROSS_PREFIX}gcc"
 export "CARGO_TARGET_${upper}_RUSTFLAGS=${RUST_FLAGS:-}"
 export "CC_${lower}=$TOOLCHAIN_BIN/${CROSS_PREFIX}gcc"
+export "CFLAGS_${lower}=${C_FLAGS:-}"
 export "AR_${lower}=$TOOLCHAIN_BIN/${CROSS_PREFIX}ar"
 # The player's program, once built.
 program="$top/target/$RUST_TARGET/release/sonora-pocket"

@@ -3,25 +3,25 @@
 //! The styles in motion: one picture behind everything on the screen, made
 //! again at every frame and staged to what the screen shows.
 //!
-//! The pictures are Sonora's (its CR300 theme, pictures.js), written there
-//! for a graphics card as a program run at every point of the screen. The
-//! Mali-400 cannot run them as written (its fragment shaders have no
-//! high-precision float), so here each is the same program in Rust, run on
-//! the CPU over a coarse grid of points that the graphics card then spreads
-//! over the screen, as Sonora itself draws its softer pictures at half size.
-//! What a picture is told (the time, the page, the cover, the six colors)
-//! is worked out as motion.js works it out.
+//! The pictures are Sonora's (its CR300 theme), written there for a graphics
+//! card as a program run at every point of the screen. The Mali-400 cannot
+//! run them as written, so here each is the same program in Rust
+//! (`sonora_motion`), run on the CPU over a coarse grid of points that the
+//! graphics card then spreads over the screen, as Sonora itself draws its
+//! softer pictures at half size. What a picture is told (the time, the page,
+//! the cover, the six colors) is worked out as motion.js works it out.
 //!
 //! A picture sees the screen as Sonora's, 800 by 450 points; a player's
 //! screen is its middle, as tall as Sonora's and as wide as its own shape
 //! allows (on a 4:3 screen, the middle 600 by 450). The
 //! lens is where the player draws it.
 
-pub mod glsl;
-mod pictures;
 pub mod worker;
 
-use glsl::*;
+use std::sync::Arc;
+
+use sonora_motion::glsl::*;
+use sonora_motion::{Gray, Picture, Row, Stage, pictures, shown};
 
 use crate::image::Image;
 
@@ -41,6 +41,9 @@ pub struct Motion {
     pub cover: Option<CoverUse>,
     /// A photograph the picture paints from, as a JPEG.
     pub photo: Option<&'static [u8]>,
+    /// Whether that is a map in shades of gray, whose left edge meets its
+    /// right.
+    pub map: bool,
 }
 
 /// What a style takes from the cover of what plays.
@@ -59,21 +62,14 @@ pub struct CoverUse {
     pub idle: &'static [u32],
 }
 
-/// Sonora's screen, the space every picture is worked out in.
-pub const W: f32 = 800.0;
-pub const H: f32 = 450.0;
-pub const WY: f32 = 242.5;
-pub const LX: f32 = 475.0;
-
 /// How large a point of Sonora's screen is on the player's.
 pub fn scale() -> f32 {
-    crate::screen().1 as f32 / H
+    sonora_motion::scale(crate::screen())
 }
 
 /// Where a point of the player's screen is on Sonora's.
 pub fn to_sonora(x: f32, y: f32) -> V2 {
-    let k = scale();
-    v2(x / k + (W - crate::screen().0 as f32 / k) / 2.0, y / k)
+    sonora_motion::to_sonora(crate::screen(), x, y)
 }
 
 /// The names the frames of a picture are kept under, in turn.
@@ -91,7 +87,6 @@ const RING_R: f32 = 74.0;
 const WRAP: f32 = 4.0 * 3600.0;
 const FIGURES: u32 = 5;
 
-/// Everything a picture is told, for one frame.
 /// The part of a stage that moves, kept from the start of a frame drawn
 /// a few rows at a time to its end, so the frame is of one moment.
 #[derive(Clone, Copy)]
@@ -132,180 +127,6 @@ struct Drawing {
     rgba: Vec<u8>,
 }
 
-pub struct Stage<'a> {
-    pub time: f32,
-    /// The lens showing, a quiet page, music playing, how far through its song.
-    pub page: [f32; 4],
-    /// Pages deep, rows the wheel has gone, the wheel's stir, a new song's moment.
-    pub mv: [f32; 4],
-    /// How far down its list the wheel is, 0 to 1.
-    pub place: f32,
-    /// The cover on Now Playing: its middle, half its side, how much it is there.
-    pub art: [f32; 4],
-    /// The same for a cover among the rooms (none on the list as it is).
-    pub ring: [f32; 4],
-    pub spin: f32,
-    pub seed: f32,
-    /// The figure to draw for the song, the one before, how far over.
-    pub tune: [f32; 4],
-    /// The bound, the rings' strength, how far a record is out of its sleeve, light (1) or dark (0).
-    pub look: [f32; 4],
-    pub rim: [f32; 4],
-    pub ground: V3,
-    pub c: [V3; 6],
-    /// The cover as a soft field of color, 32 points a side.
-    pub cover: &'a Tex,
-    /// How far to lift the cover's light, how far the cover has taken the place of the last, what brings it to full.
-    pub cover_look: [f32; 4],
-    /// The cover itself, 128 points a side, and the one before it.
-    pub sleeve: &'a Tex,
-    pub sleeve_was: &'a Tex,
-    pub photo: &'a Tex,
-    pub photo_on: f32,
-    /// What the picture worked out once for this frame (its `prepare`).
-    pub prep: Option<Prep>,
-    /// How far what is nearest has slid.
-    pub pan: V2,
-}
-
-impl Stage<'_> {
-    /// Somewhere of the day's own in a field of noise.
-    pub fn own(&self, k: f32) -> V2 {
-        v2(hash1(self.seed + k), hash1(self.seed * 1.37 + k + 4.1)) * 37.0
-    }
-
-    pub fn pal(&self, i: f32) -> V3 {
-        let n = if i < 0.5 { 0 } else if i < 1.5 { 1 } else if i < 2.5 { 2 } else if i < 3.5 { 3 } else if i < 4.5 { 4 } else { 5 };
-        self.c[n]
-    }
-
-    /// The cover as a field of color, read smoothly; uv runs 0 to 1.
-    pub fn cover_at(&self, uv: V2) -> V3 {
-        let at = uv.clamp(0.0, 1.0) * 31.0 + 1.0;
-        let i = at.floor();
-        let f = at.fract();
-        let f = f * f * (3.0 - 2.0 * f);
-        self.cover.sample((i + f - 0.5) / 32.0).fpowf(2.2)
-    }
-
-    /// The cover itself as light, mirrored past its edges.
-    pub fn sleeve_mix(&self, uv: V2, k: f32) -> V3 {
-        let uv = 1.0 - (uv.modf(2.0) - 1.0).abs();
-        let mut c = self.sleeve.sample(uv);
-        if k < 0.999 {
-            c = self.sleeve_was.sample(uv).mix(c, k);
-        }
-        c.fpowf(2.2)
-    }
-
-    pub fn sleeve_at(&self, uv: V2) -> V3 {
-        self.sleeve_mix(uv, self.cover_look[1]) * self.cover_look[0]
-    }
-
-    pub fn sleeve_ink(&self, uv: V2) -> V3 {
-        (self.sleeve_mix(uv, self.cover_look[1]) * self.cover_look[2]).clamp(0.0, 1.0)
-    }
-
-    /// The photograph at a softness (texture2D's bias, taken as a level).
-    pub fn photo_at(&self, uv: V2, lod: f32) -> V3 {
-        self.photo.level(uv, lod)
-    }
-
-    pub fn edge_of(&self, p: V2, art: [f32; 4], more: f32) -> f32 {
-        let d = (p - v2(art[0], art[1])).abs() - (art[2] + more - 10.0);
-        d.maxs(0.0).length() + d.x.max(d.y).min(0.0) - 10.0
-    }
-
-    pub fn cover_edge(&self, p: V2, more: f32) -> f32 {
-        self.edge_of(p, self.art, more)
-    }
-
-    fn rings(&self, p: V2, art: [f32; 4], circle: f32) -> f32 {
-        let large = smoothstep(84.0, 150.0, art[2]);
-        let d = mix(self.edge_of(p, art, 0.0), (p - v2(art[0], art[1])).length() - art[2] * 1.16, circle.max(0.5 * large));
-        let mut swell = 0.5 + 0.5 * ((d - self.time * 12.0) / 15.0).fsin();
-        swell *= swell;
-        swell *= swell;
-        art[3] * (1.0 - 0.3 * large) * swell * (-d.max(0.0) / 58.0).fexp() * smoothstep(5.0, 34.0, d)
-    }
-
-    /// The finished color of one point (pictures.js, FOOT): the picture,
-    /// the rings, and the bound. The light on the lens's rim, which is
-    /// there too in Sonora, goes with the arc instead (`Engine::glint`).
-    fn finish(&self, picture: PictureFn, p: V2) -> V3 {
-        let (col, spark) = picture(self, p);
-        let mut col = col.maxs(0.0);
-        let rim = v3(self.rim[0], self.rim[1], self.rim[2]);
-        // The rings, where a cover is there to send them out.
-        let strength = self.look[1] * self.page[2];
-        if strength > 1e-4 {
-            let mut rings = 0.0;
-            if self.art[3] > 1e-4 {
-                rings += self.rings(p, self.art, 0.0);
-            }
-            if self.ring[3] > 1e-4 {
-                rings += 0.7 * self.rings(p, self.ring, 1.0);
-            }
-            col += rim * (strength * rings);
-        }
-        let col = self.bound(col);
-        if self.look[3] < 0.5 { col + spark } else { (col + spark).mins(1.0) }
-    }
-
-    /// The bound of lightness: no lighter than the style's most on a dark
-    /// screen, no darker than its least on a light one.
-    fn bound(&self, col: V3) -> V3 {
-        let l = luma(col);
-        if self.look[3] < 0.5 {
-            let most = self.look[0];
-            let knee = 0.55 * most;
-            if l > knee {
-                return col * ((knee + (most - knee) * (1.0 - (-(l - knee) / (most - knee)).fexp())) / l);
-            }
-        } else {
-            let m = 1.0 - l;
-            let most = 1.0 - self.look[0];
-            let knee = 0.55 * most;
-            if m > knee {
-                return s3(1.0) - (s3(1.0) - col) * ((knee + (most - knee) * (1.0 - (-(m - knee) / (most - knee)).fexp())) / m);
-            }
-        }
-        col
-    }
-}
-
-pub type PictureFn = fn(&Stage, V2) -> (V3, V3);
-
-/// What a picture works out once a frame, for every point to read.
-pub type Prep = std::sync::Arc<dyn std::any::Any + Send + Sync>;
-pub type PrepareFn = fn(&Stage) -> Prep;
-
-impl Stage<'_> {
-    /// What the picture's `prepare` made for this frame.
-    pub fn prepared<T: 'static>(&self) -> &T {
-        self.prep.as_ref().and_then(|p| p.downcast_ref::<T>()).expect("the picture's prepare ran for this frame")
-    }
-}
-
-/// The light as the screen shows it.
-fn shown_exactly(v: f32) -> u8 {
-    let v = v.clamp(0.0, 1.0);
-    let s = if v < 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-    (s * 255.0 + 0.5) as u8
-}
-
-/// How finely the light is read in the table below: fine enough that
-/// the darkest, steepest part is still within a step of the exact value.
-const SHOWN_STEPS: usize = 16_384;
-
-/// The same from a table worked out once, as every point of every frame
-/// needs three of these.
-fn shown(v: f32) -> u8 {
-    static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| (0..=SHOWN_STEPS).map(|i| shown_exactly(i as f32 / SHOWN_STEPS as f32)).collect());
-    table[(v.clamp(0.0, 1.0) * SHOWN_STEPS as f32 + 0.5) as usize]
-}
-
 /// What the screen shows, as the picture needs it.
 #[derive(Clone, Debug, Default)]
 pub struct Want {
@@ -321,6 +142,9 @@ pub struct Want {
     pub playing: bool,
     /// How far through its song (0 to 1) and how fast that grows a second.
     pub song: Option<(f32, f32)>,
+    /// The time of day, in seconds since midnight, and whether the clock
+    /// counts twelve hours.
+    pub hours: (i64, bool),
 }
 
 /// What is read of a cover: its colors as a soft field, the hues that
@@ -495,13 +319,13 @@ fn sleeved(art: Option<f32>) -> f32 {
 pub struct Engine {
     drawing: Option<Drawing>,
     motion: &'static Motion,
-    picture: PictureFn,
-    prepare: Option<PrepareFn>,
-    fine: bool,
+    picture: Picture,
     light: bool,
     ground: V3,
     rim: [f32; 4],
     clock: f32,
+    /// The time of day, for a picture with a clock in it.
+    hours: V2,
     spin: f32,
     seed: f32,
     tune: (u32, u32, f32),
@@ -533,9 +357,13 @@ pub struct Engine {
     sleeve_was: Tex,
     over: f32,
     photo: Tex,
+    map: Option<Arc<Gray>>,
     /// What the cover now is of: the picture's id, the album, the room.
     subject: (Option<u64>, String, String),
     first: bool,
+    /// Nothing has been seen of it yet: it begins where the screen is, and
+    /// does not go there.
+    fresh: bool,
 }
 
 impl Engine {
@@ -579,7 +407,7 @@ impl Engine {
         let stage = self.stage(false);
         let rim = v3(self.rim[0], self.rim[1], self.rim[2]);
         // As wide as it was among the picture's points.
-        let soft = ((if self.fine { 2.0 } else { 3.0 }) / scale() / 2.0).max(1.0) * scale();
+        let soft = (self.picture.grid / scale() / 2.0).max(1.0) * scale();
         let radius = crate::drum::RAIL_R;
         let at = 0.3 * (self.clock * 0.043).fsin() + 0.06 * (self.clock * 0.117).fsin();
         let (low, high) = (at - REACH, at + REACH);
@@ -627,13 +455,22 @@ impl Engine {
 
     /// Go on from where another style's picture had got to, as Sonora's
     /// does: one clock runs through every style in motion, so what goes by
-    /// it (the light on the arc, a wave) does not start over.
+    /// it (the light on the arc, a wave) does not start over. Where the
+    /// page and the wheel move it to is not taken along: choosing a style
+    /// also closes its page, and the picture would slide after it.
     pub fn go_on_from(&mut self, was: &Engine) {
         self.clock = was.clock;
         self.spin = was.spin;
         self.rows = was.rows;
         self.want_rows = was.want_rows;
         self.tune = was.tune;
+    }
+
+    /// How far the picture is moved over, by the page and the wheel's place.
+    #[cfg(test)]
+    pub(crate) fn pan(&self) -> (f32, f32) {
+        let pan = self.stage(false).pan;
+        (pan.x, pan.y)
     }
 
     #[cfg(test)]
@@ -643,21 +480,21 @@ impl Engine {
 
     /// The style's picture, if this build has it. `day` names the day.
     pub fn new(motion: &'static Motion, light: bool, ground: u32, day: &str) -> Option<Engine> {
-        let (picture, fine, prepare) = pictures::get(motion.picture)?;
+        let picture = pictures::get(motion.picture)?;
         let seed = number_of(day);
         let rim = light_of(motion.rim.0);
-        let photo = motion.photo.and_then(crate::style::decode).map(|i| Tex::from_rgba(i.w as usize, i.h as usize, &i.rgba).with_levels()).unwrap_or_default();
+        let photo = motion.photo.filter(|_| !motion.map).and_then(crate::style::decode).map(|i| Tex::from_rgba(i.w as usize, i.h as usize, &i.rgba).with_levels()).unwrap_or_default();
+        let map = motion.photo.filter(|_| motion.map).and_then(crate::style::decode_gray).map(|(w, h, px)| Arc::new(Gray::new(w, h, px)));
         let read = stand_in(motion.cover.as_ref().map(|c| c.idle).filter(|i| !i.is_empty()).unwrap_or(&motion.colors));
         let mut engine = Engine {
             drawing: None,
             motion,
             picture,
-            prepare,
-            fine,
             light,
             ground: light_of(ground),
             rim: [rim.x, rim.y, rim.z, motion.rim.1],
             clock: 60.0,
+            hours: v2(0.0, 1.0),
             spin: 0.0,
             seed,
             tune: (seed.floor() as u32 % FIGURES, 0, 1.0),
@@ -686,8 +523,10 @@ impl Engine {
             over: 1.0,
             read,
             photo,
+            map,
             subject: (None, String::new(), String::new()),
             first: true,
+            fresh: true,
         };
         engine.recolor();
         engine.refield();
@@ -772,6 +611,12 @@ impl Engine {
         if let Some(at) = art {
             self.at = at;
         }
+        if std::mem::take(&mut self.fresh) {
+            (self.lens, self.playing, self.depth, self.place) = (want.lens as u8 as f32, want.playing as u8 as f32, want.depth, want.place);
+            (self.art, self.out, self.rows) = (art.is_some() as u8 as f32, sleeved(art.map(|a| a.2)), self.want_rows);
+            self.toward = want.song.map_or(0.5, |(at, _)| at.clamp(0.0, 1.0));
+            self.progress = self.toward;
+        }
         self.art = ease(self.art, art.is_some() as u8 as f32, dt, if art.is_some() { 0.32 } else { 0.14 });
         self.out = ease(self.out, sleeved(art.map(|a| a.2)), dt, if art.is_some() { SLOW_S } else { 0.14 });
         self.depth = ease(self.depth, want.depth, dt, 0.42);
@@ -783,6 +628,9 @@ impl Engine {
         self.toward = ease(self.toward, at, dt, 1.5);
         self.progress = ease(self.progress, self.toward, dt, 1.5);
         self.tune.2 = (self.tune.2 + dt / 2.6).min(1.0);
+        // The second it is, and how far into it, which nobody says.
+        let second = want.hours.0 as f32;
+        self.hours = v2((self.hours.x + dt).clamp(second, second + 0.99), want.hours.1 as u8 as f32);
         // The colors and the field, each a little nearer.
         let k = 1.0 - (-dt / HUE_S).fexp();
         for i in 0..6 {
@@ -813,7 +661,9 @@ impl Engine {
     /// The stage as it stands, with `quiet` for a page of words.
     fn stage(&self, quiet: bool) -> Stage<'_> {
         Stage {
+            screen: crate::screen(),
             time: self.clock,
+            hours: self.hours,
             page: [self.lens, quiet as u8 as f32, self.playing, self.progress],
             mv: [self.depth, self.rows, self.stir, self.moment],
             place: self.place,
@@ -831,25 +681,19 @@ impl Engine {
             sleeve: &self.sleeve,
             sleeve_was: &self.sleeve_was,
             photo: &self.photo,
-            photo_on: if self.photo.px.is_empty() { 0.0 } else { 1.0 },
+            photo_lod: 0.0,
+            gray: self.map.as_deref(),
+            photo_on: if self.photo.px.is_empty() && self.map.is_none() { 0.0 } else { 1.0 },
             prep: None,
             pan: v2(self.depth * 26.0, 70.0 * (2.0 * self.place - 1.0)),
         }
     }
 
     /// How many points across and down a frame is made of, for a screen
-    /// `w` by `h`: a third of the screen's for a soft picture, half for a
-    /// fine one.
+    /// `w` by `h`: the finer the picture, the more.
     pub fn size(&self, w: u32, h: u32) -> (u32, u32) {
-        let k = if self.fine { 2 } else { 3 };
-        (w / k, h / k)
-    }
-
-    /// Let the picture work out what it does once a frame.
-    fn prepare(&self, stage: &mut Stage) {
-        if let Some(prepare) = self.prepare {
-            stage.prep = Some(prepare(stage));
-        }
+        let of = |v: u32| (v as f32 / self.picture.grid) as u32;
+        (of(w), of(h))
     }
 
     /// The picture as it stands, `w` by `h` points, covering a screen of
@@ -861,7 +705,7 @@ impl Engine {
     /// The same, shared among `threads` threads.
     pub fn render_on(&self, w: u32, h: u32, screen_w: f32, screen_h: f32, quiet: bool, threads: usize) -> Image {
         let mut stage = self.stage(quiet);
-        self.prepare(&mut stage);
+        self.picture.prepare(&mut stage);
         let mut rgba = vec![255u8; (w * h * 4) as usize];
         self.draw_rows(&stage, &mut rgba, 0, w, h, screen_w, screen_h, threads);
         Image { w, h, rgba }
@@ -879,7 +723,7 @@ impl Engine {
         let mut drawing = self.drawing.take()?;
         let mut stage = self.stage(quiet);
         drawing.pose.put(&mut stage);
-        self.prepare(&mut stage);
+        self.picture.prepare(&mut stage);
         let end = (drawing.row + rows.max(1)).min(h);
         let (from, to) = ((drawing.row * w * 4) as usize, (end * w * 4) as usize);
         self.draw_rows(&stage, &mut drawing.rgba[from..to], drawing.row, w, h, screen_w, screen_h, CORES);
@@ -905,15 +749,10 @@ impl Engine {
             lanes[i % lanes_n].push((i, row));
         }
         let draw = move |lane: Vec<(usize, &mut [u8])>| {
-            for (i, row) in lane {
-                let y = (y0 as usize + i) as f32;
-                for (x, px) in row.chunks_mut(4).enumerate() {
-                    let p = to_sonora((x as f32 + 0.5) / w as f32 * screen_w, (y + 0.5) / h as f32 * screen_h);
-                    let c = stage.finish(picture, p);
-                    px[0] = shown(c.x);
-                    px[1] = shown(c.y);
-                    px[2] = shown(c.z);
-                }
+            for (i, rgba) in lane {
+                let at = |x: f32| to_sonora((x + 0.5) / w as f32 * screen_w, ((y0 as usize + i) as f32 + 0.5) / h as f32 * screen_h);
+                let (first, second) = (at(0.0), at(1.0));
+                picture.row(stage, &mut Row { y: first.y, x: first.x, step: second.x - first.x, rgba });
             }
         };
         if lanes_n == 1 {
@@ -935,14 +774,27 @@ impl Engine {
 /// The most cores a frame drawn in the tick is shared among.
 const CORES: usize = 4;
 
-/// Every picture this build can draw.
-pub fn names() -> &'static [&'static str] {
-    pictures::NAMES
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A style chosen in the middle of a list is where it belongs in its
+    /// first frame, though the page it was chosen on has closed.
+    #[test]
+    fn a_style_begins_where_the_screen_is() {
+        let style = |id: &str| crate::style::ALL[crate::style::index_of(id).unwrap()].motion.unwrap();
+        let want = Want { lens: true, depth: 4.0, place: 0.7, ..Default::default() };
+        let mut first = Engine::new(style("lava"), false, 0, "a day").unwrap();
+        first.step(0.016, &want);
+        let there = first.pan();
+        assert!((there.0 - 104.0).abs() < 0.1 && (there.1 - 28.0).abs() < 0.1, "{there:?}");
+        let mut next = Engine::new(style("poolside"), false, 0, "a day").unwrap();
+        next.go_on_from(&first);
+        next.step(0.016, &Want { depth: 2.0, place: 0.2, ..want });
+        let pan = next.pan();
+        assert!((pan.0 - 52.0).abs() < 0.1 && (pan.1 + 42.0).abs() < 0.1, "{pan:?}");
+    }
+    use sonora_motion::shown_exactly;
 
     #[test]
     fn every_style_in_motion_has_its_picture() {
@@ -989,24 +841,13 @@ mod tests {
             let want = Want { lens: true, depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
             engine.step(0.1, &want);
             let (w, h) = engine.size(480, 360);
-            let mut stage = engine.stage(false);
-            engine.prepare(&mut stage);
-            let started = std::time::Instant::now();
-            let mut sum = 0.0;
-            for y in 0..h {
-                for x in 0..w {
-                    let p = to_sonora((x as f32 + 0.5) * 480.0 / w as f32, (y as f32 + 0.5) * 360.0 / h as f32);
-                    sum += (engine.picture)(&stage, p).0.x;
-                }
-            }
-            let one = started.elapsed().as_secs_f64() * 1000.0;
             let started = std::time::Instant::now();
             let _ = engine.render_on(w, h, 480.0, 360.0, false, 1);
             let whole = started.elapsed().as_secs_f64() * 1000.0;
             let started = std::time::Instant::now();
             let _ = engine.render_on(w, h, 480.0, 360.0, false, 3);
             let three = started.elapsed().as_secs_f64() * 1000.0;
-            eprintln!("{:<16} {:>3}x{:<3} {:>6.1} ms, {:>6.1} ms finished, {:>6.1} ms on three {}", style.id, w, h, one, whole, three, sum > -1.0);
+            eprintln!("{:<16} {:>3}x{:<3} {:>6.1} ms, {:>6.1} ms on three", style.id, w, h, whole, three);
         }
     }
 

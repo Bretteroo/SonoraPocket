@@ -70,8 +70,10 @@ if [ -n "$record" ]; then
 fi
 echo "$taken" > "$root/sonora-src/PIN"
 echo "sonora-src/ now holds Sonora $taken"
-# The screen styles are read out of the theme, which takes Node.
+# The screen styles are read out of the theme, which takes Node, and the
+# pictures of those that stand still are drawn once, here.
 node "$root/scripts/make-styles.mjs"
+cargo run --quiet --release --manifest-path "$root/Cargo.toml" -p sonora-stills
 # How each locale says a day, for the clock (CR300 asks the browser).
 node "$root/scripts/make-dates.mjs"
 # The flags of the language page, from the theme's drawings.

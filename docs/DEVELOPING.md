@@ -50,7 +50,7 @@ A player missing something in the second item can still be supported, with more 
 
 ## Set up
 
-The computer needs Linux on x86-64, with `git`, `curl`, `node` 18 or newer, `python3` with `pip`, `openssl` 3, `tar`, `unzip`, and `xxd`.
+The computer needs Linux on x86-64, with `git`, `curl`, `node` 18 or newer, `python3` with `pip`, a C compiler (`gcc` or `clang`), `openssl` 3, `tar`, `unzip`, and `xxd`.
 
 ```
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
@@ -98,7 +98,7 @@ SCREEN_WIDTH=480
 SCREEN_HEIGHT=360
 ```
 
-`ui/build.rs` reads these from every `devices/*/device.env` into the list of players (`sonora_ui::device::ALL`), so the interface and the simulator know the player without being changed. The interface lays itself out for the screen it is given, and the moving pictures are worked out for its size and shape. The still backdrops are not: `ui/build_styles.rs` draws them at 480x360, and they are stretched to fill another screen. A player whose screen is not 4:3 needs them drawn for its shape first; raise that in the player's issue.
+`ui/build.rs` reads these from every `devices/*/device.env` into the list of players (`sonora_ui::device::ALL`), so the interface and the simulator know the player without being changed. The interface lays itself out for the screen it is given, and the moving pictures are worked out for its size and shape. The still backdrops are not: `ui/build_styles.rs` and `stills/` draw them at 480x360, and they are stretched to fill another screen. A player whose screen is not 4:3 needs them drawn for its shape first; raise that in the player's issue.
 
 Check every page at the new size before anything runs on the player, and look at the snapshots:
 

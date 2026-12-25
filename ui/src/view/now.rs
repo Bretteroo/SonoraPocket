@@ -18,6 +18,9 @@ use crate::app::{MARQUEE_GAP, MARQUEE_PREPARE, MARQUEE_ROLL_SPEED, MARQUEE_SPEED
 const STAGE_COVER: f32 = 220.0;
 const STAGE_COVER_AT: (f32, f32) = (20.0, 48.0);
 const STAGE_RIGHT: f32 = 40.0;
+/// Where the ground let in under the stage's words begins, and where it is
+/// all there.
+pub(super) const HUSH: (f32, f32) = (192.0, 288.0);
 /// Where the menu's arc waits while the menu is away: a sliver at the
 /// right edge, with its mark.
 const STAGE_RAIL_X: f32 = 454.0;
@@ -46,18 +49,25 @@ impl App {
         self.cover_place(true)
     }
 
-    fn cover_place(&self, goal: bool) -> Option<(f32, f32, f32)> {
-        let on_stage = matches!(self.top(), Screen::Now);
-        if !on_stage && !matches!(self.top(), Screen::List(l) if l.kind == crate::list::Kind::NowMenu) {
-            return None;
-        }
-        let s = match self.stage_move {
-            Some((to_stage, _)) if goal => to_stage as u8 as f32,
+    /// How much of Now Playing is on the stage: all of it, none, or part of
+    /// the way to its menu or back.
+    pub(super) fn stage_share(&self) -> f32 {
+        match self.stage_move {
             Some((to_stage, age)) => {
                 let e = crate::ease::bezier((age / crate::app::STAGE_MOVE).clamp(0.0, 1.0), 0.3, 0.7, 0.2, 1.0);
                 if to_stage { e } else { 1.0 - e }
             }
-            None => on_stage as u8 as f32,
+            None => matches!(self.top(), Screen::Now) as u8 as f32,
+        }
+    }
+
+    fn cover_place(&self, goal: bool) -> Option<(f32, f32, f32)> {
+        if !matches!(self.top(), Screen::Now) && !matches!(self.top(), Screen::List(l) if l.kind == crate::list::Kind::NowMenu) {
+            return None;
+        }
+        let s = match self.stage_move {
+            Some((to_stage, _)) if goal => to_stage as u8 as f32,
+            _ => self.stage_share(),
         };
         let (column, stage) = (cover_rect(false), cover_rect(true));
         let side = mix(column.w, stage.w, s);

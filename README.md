@@ -59,7 +59,7 @@ Sonora Pocket is a self-contained hardware port of <a href="https://sonoracontro
 
 ### 🎨 Styles
 
-Sonora Pocket includes 50 visual 'styles'. Some gently animated, some still.
+Sonora Pocket includes 200 visual 'styles'. Some gently animated, some still.
 
 <p align="center">
   <img src="docs/images/y2-style-poolside.webp" alt="A blue player in Poolside, turning through the rooms on the home screen" width="135">

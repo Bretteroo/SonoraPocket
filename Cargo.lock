@@ -2026,6 +2026,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sonora-motion"
+version = "0.0.4"
+dependencies = [
+ "cc",
+ "serde_json",
+]
+
+[[package]]
 name = "sonora-pocket-y2"
 version = "0.0.4"
 dependencies = [
@@ -2069,6 +2077,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sonora-stills"
+version = "0.0.4"
+dependencies = [
+ "image",
+ "serde_json",
+ "sonora-motion",
+]
+
+[[package]]
 name = "sonora-ui"
 version = "0.0.4"
 dependencies = [
@@ -2079,6 +2096,7 @@ dependencies = [
  "rustybuzz",
  "serde",
  "serde_json",
+ "sonora-motion",
  "unicode-bidi",
  "unicode-general-category",
  "zune-jpeg",

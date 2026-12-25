@@ -3,10 +3,10 @@ resolver = "2"
 # Shared: the interface, the backend client, updates, the desktop
 # simulator, and the runtime for Linux players. Each player has its own
 # crate under devices/ (docs/DEVELOPING.md).
-members = ["ui", "client", "update", "sim", "runtime", "devices/y2", "devices/y2/splash"]
+members = ["ui", "motion", "stills", "client", "update", "sim", "runtime", "devices/y2", "devices/y2/splash"]
 # The runtime and the players link the players' graphics libraries, so
 # plain `cargo build` and `cargo test` leave them out.
-default-members = ["ui", "client", "update", "sim"]
+default-members = ["ui", "motion", "client", "update", "sim"]
 
 [workspace.package]
 version = "0.0.4"
@@ -18,6 +18,9 @@ publish = false
 opt-level = 3
 lto = "thin"
 
-# The software rasterizer is too slow to judge motion without optimization.
+# The software rasterizer and the moving pictures are too slow to judge
+# motion without optimization.
 [profile.dev.package.sonora-ui]
 opt-level = 2
+[profile.dev.package.sonora-motion]
+opt-level = 3

@@ -77,6 +77,7 @@ impl App {
 
         // What lies behind every page alike ends here.
         let ground = (list.cmds.len(), self.motion_frame().is_none().then(|| backdrop(index)).filter(|id| self.images.contains(*id)));
+        self.draw_veils(list, style);
 
         match self.top() {
             _ if self.connecting_shown() => self.draw_connecting(list, fonts, style),
@@ -179,6 +180,7 @@ impl App {
         }
         self.turn_page(list, ground);
         self.light_arcs(list, ground.0);
+        self.glaze(list, ground.0);
         self.draw_status(list, fonts, style);
 
         if !self.connecting_shown() {
@@ -555,6 +557,50 @@ impl App {
                 list.cmds.insert(content, crate::draw::Cmd::Image { rect: Rect::new(0.0, 0.0, screen_w(), screen_h()), id: was, alpha: k });
             }
         }
+    }
+
+    /// Let some of the ground in between a picture that stands still and
+    /// the words of a page that is not a list, as Sonora does.
+    fn draw_veils(&self, list: &mut DrawList, style: &Style) {
+        let (w, h) = (screen_w(), screen_h());
+        let ground = |k: f32| style.ground_bottom.alpha(k);
+        if style.quiet > 0.0 && matches!(self.top(), Screen::Entry(_) | Screen::Slider(_) | Screen::Picker(_) | Screen::Clock) {
+            list.fill(Rect::new(0.0, 0.0, w, h), 0.0, ground(style.quiet));
+        }
+        let stage = self.stage_share();
+        if stage > 0.0 && style.foot > 0.0 {
+            list.gradient(Rect::new(0.0, h - 92.0, w, 36.0), ground(0.0), ground(style.foot * stage));
+            list.fill(Rect::new(0.0, h - 56.0, w, 56.0), 0.0, ground(style.foot * stage));
+        }
+        if stage > 0.0 && style.hush > 0.0 {
+            // Coming in from the left, as steps too small to see.
+            const STEP: f32 = 4.0;
+            let (from, to) = now::HUSH;
+            let steps = ((to - from) / STEP) as usize;
+            for i in 0..steps {
+                let k = (i as f32 + 0.5) / steps as f32;
+                list.fill(Rect::new(from + i as f32 * STEP, 0.0, STEP, h), 0.0, ground(style.hush * stage * k));
+            }
+            list.fill(Rect::new(to, 0.0, w - to, h), 0.0, ground(style.hush * stage));
+        }
+    }
+
+    /// Lay the pane of glass whose edge is a list's arc under everything
+    /// drawn since `from`. It goes wherever the arc goes, and comes and
+    /// goes with its page.
+    fn glaze(&self, list: &mut DrawList, from: usize) {
+        if !self.images.contains(crate::drum::PANE_ID) {
+            return;
+        }
+        // Rows dimmed by a fast wheel take their arc with them, but not this.
+        let dimmed = if matches!(self.top(), Screen::List(_)) && self.spin_dim > 0.0 { 1.0 - 0.7 * crate::ease::ease(self.spin_dim) } else { 1.0 };
+        let side = crate::drum::pane_side() as f32;
+        let panes: Vec<_> = list.cmds[from..]
+            .iter()
+            .filter_map(crate::drum::arc_of)
+            .map(|(x, y, there)| crate::draw::Cmd::Image { rect: Rect::new(x, y - side / 2.0, side, side), id: crate::drum::PANE_ID, alpha: (there / dimmed).min(1.0) })
+            .collect();
+        list.cmds.splice(from..from, panes);
     }
 
     /// Lay a moving style's light on every arc drawn since `from`, so that

@@ -94,6 +94,8 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
     let mut styles = of(&own_json, own);
     let own_ids: Vec<Value> = styles.iter().map(|(s, _)| s["id"].clone()).collect();
     styles.extend(of(&json, dir).into_iter().filter(|(s, _)| !own_ids.contains(&s["id"])));
+    // By name, as Sonora lists them.
+    styles.sort_by_key(|(s, _)| s["name"].as_str().unwrap().to_lowercase());
 
     let mut code = String::from("// Made by build_styles.rs from the pinned Sonora sources and pocket-styles/.\n\n");
     let mut rows = String::new();
@@ -144,6 +146,8 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
             };
         }
 
+        let veil = |i: usize| style["veils"][i].as_f64().unwrap_or(0.0);
+        let (glass, quiet, hush, foot) = (veil(0), veil(1), veil(2), veil(3));
         // Where no picture is drawn the ground runs from head to foot.
         let (top, bottom) = match style["still"].as_array() {
             Some(still) => (color(still[0].as_str().unwrap()), color(still[1].as_str().unwrap())),
@@ -175,10 +179,17 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
                 let photo = match m.get("image").and_then(Value::as_str) {
                     Some(name) => {
                         let file = dir.join(name);
-                        let picture = image::open(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).to_rgb8();
+                        let picture = image::open(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
                         let saved = out.join(format!("motion-{id}.jpg"));
                         let mut bytes = Vec::new();
-                        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92).encode_image(&picture).unwrap();
+                        let mut encoder = JpegEncoder::new_with_quality(&mut bytes, 92);
+                        if m.get("map") == Some(&Value::Bool(true)) {
+                            // Twice as fine as a screen this small can show.
+                            let small = image::imageops::resize(&picture.to_luma8(), picture.width() / 2, picture.height() / 2, FilterType::Triangle);
+                            encoder.encode_image(&small).unwrap();
+                        } else {
+                            encoder.encode_image(&picture.to_rgb8()).unwrap();
+                        }
                         fs::write(&saved, bytes).unwrap();
                         format!("Some(include_bytes!({:?}))", saved.display().to_string())
                     }
@@ -186,13 +197,14 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
                 };
                 writeln!(
                     code,
-                    "pub static MOTION_{ident}: Motion = Motion {{ picture: {:?}, peak: {:.4}, rings: {:.3}, colors: [{}], rim: (0x{:06x}, {:.3}), cover: {cover}, photo: {photo} }};",
+                    "pub static MOTION_{ident}: Motion = Motion {{ picture: {:?}, peak: {:.4}, rings: {:.3}, colors: [{}], rim: (0x{:06x}, {:.3}), cover: {cover}, photo: {photo}, map: {} }};",
                     m["picture"].as_str().unwrap(),
                     num(&m["peak"]),
                     num(&m["rings"]),
                     colors.join(", "),
                     hex(rim[0].as_str().unwrap()),
                     num(&rim[1]),
+                    m.get("map") == Some(&Value::Bool(true)),
                 )
                 .unwrap();
                 format!("Some(&MOTION_{ident})")
@@ -202,7 +214,7 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
         writeln!(code, "pub const {ident}: usize = {};", rows.lines().count()).unwrap();
         writeln!(
             rows,
-            "    Style {{ id: {id:?}, name: {:?}, light: {}, ground_top: {top}, ground_bottom: {bottom}, ink: {}, accent: {}, accent_from_cover: {}, dim: {:.2}, faint: {:.2}, band_fill: {}, band_line: {}, picture: {picture}, motion: {}, wall: {}, calm: {} }},",
+            "    Style {{ id: {id:?}, name: {:?}, light: {}, ground_top: {top}, ground_bottom: {bottom}, ink: {}, accent: {}, accent_from_cover: {}, dim: {:.2}, faint: {:.2}, band_fill: {}, band_line: {}, picture: {picture}, motion: {}, glass: {glass:.2}, quiet: {quiet:.2}, hush: {hush:.2}, foot: {foot:.2}, wall: {}, calm: {} }},",
             text("name").unwrap(),
             style["light"].as_bool().unwrap(),
             color(text("ink").unwrap()),

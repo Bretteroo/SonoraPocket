@@ -4,18 +4,25 @@
 //! file, and passing requests and events between the app and the client.
 
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sonora_ui::app::{App, Settings};
 
 use crate::Client;
 
-/// The time of day as hour and minute: at `offset` minutes east of UTC,
-/// or in the system's own zone when there is none.
 /// Seconds since 1970, UTC.
 pub fn now_utc() -> i64 {
     unsafe { libc::time(std::ptr::null_mut()) as i64 }
 }
 
+/// How long until a clock on the screen has another minute to show.
+pub fn next_minute() -> Duration {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    Duration::from_secs(60) - Duration::from_nanos((now.as_nanos() % 60_000_000_000) as u64)
+}
+
+/// The time of day as hour and minute: at `offset` minutes east of UTC,
+/// or in the system's own zone when there is none.
 pub fn local_time(offset: Option<i32>) -> (u32, u32) {
     unsafe {
         let now = libc::time(std::ptr::null_mut());

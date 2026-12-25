@@ -3,6 +3,7 @@ CLAUDE.local.md
 /sonora-src/
 /dist/
 /ui/styles/
+/motion/made/
 CLAUDE.md
 __pycache__/
 .env

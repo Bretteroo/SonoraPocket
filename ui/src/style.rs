@@ -46,6 +46,14 @@ pub struct Style {
     pub picture: Picture,
     /// How it moves: Sonora's picture, and what it is drawn with.
     pub motion: Option<&'static Motion>,
+    /// How much of the ground lies over the picture under a list, whose
+    /// arc is the edge of a pane of glass.
+    pub glass: f32,
+    /// And over one that stands still: on a page of words, beside the cover
+    /// on Now Playing, and along the foot of that.
+    pub quiet: f32,
+    pub hush: f32,
+    pub foot: f32,
     /// The backdrop behind a list, as a JPEG the size of the screen.
     pub wall: Option<&'static [u8]>,
     /// The backdrop behind anything else.
@@ -171,13 +179,25 @@ pub fn decode(jpeg: &[u8]) -> Option<Image> {
     Some(Image { w: w as u32, h: h as u32, rgba })
 }
 
+/// A map's pixels, a byte of gray each, and how many across and down.
+pub fn decode_gray(jpeg: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+    let px = decoder.decode().ok()?;
+    let (w, h) = decoder.dimensions()?;
+    Some((w, h, px))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_style_is_whole() {
-        assert_eq!(ALL.len(), 50);
+        assert_eq!(ALL.len(), 200);
         assert_eq!(ALL[BASIC_BLACK].id, "basic-black");
         assert_eq!(ALL[CITY_LIGHTS].picture, Picture::Moving);
         for style in &ALL {
@@ -190,7 +210,7 @@ mod tests {
                 assert_eq!((image.w, image.h), (480, 360), "{}", style.id);
             }
         }
-        assert_eq!(ALL.iter().filter(|s| s.wall.is_some()).count(), 24);
+        assert_eq!(ALL.iter().filter(|s| s.wall.is_some()).count(), 99);
     }
 
     #[test]
@@ -217,6 +237,6 @@ mod tests {
         assert!(luminance(on_dark) > luminance(on_paper));
         // A gray cover has no hue to lend.
         assert_eq!(cover_accent(&cover(128, 128, 128), dark), None);
-        assert_eq!(ALL.iter().filter(|s| s.light).count(), 24);
+        assert_eq!(ALL.iter().filter(|s| s.light).count(), 100);
     }
 }

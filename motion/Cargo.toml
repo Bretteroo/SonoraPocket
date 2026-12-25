@@ -1,0 +1,18 @@
+[package]
+name = "sonora-motion"
+description = "The pictures behind the styles, drawn point by point on the processor. No device or network access."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Draw the pictures that stand still, too, which the app has as files
+# (stills/ makes them).
+still = []
+
+[build-dependencies]
+cc = { version = "1", features = ["parallel"] }
+
+[dev-dependencies]
+serde_json = "1"

@@ -1525,7 +1525,7 @@ impl App {
         // While a record is in its sleeve for the move, its cover is
         // already where it is going; it comes out once the cover is there.
         let art = if self.veil_until.is_some() && self.motion.as_ref().is_some_and(|e| e.sleeves()) { self.now_cover_goal() } else { self.now_cover_place() };
-        let want = motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song };
+        let want = motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song, hours: (self.local_now().rem_euclid(86_400), self.locale() == 0) };
         // Less time for the picture while the list glides, so its frames come on time.
         let budget = if self.gliding() { MOTION_BUDGET_GLIDING_MS } else { MOTION_BUDGET_MS };
         let images = &self.images;
@@ -2615,6 +2615,11 @@ impl App {
             }
         }
         if self.worn_from.0 != index {
+            if chosen.glass > 0.0 {
+                self.images.insert(crate::drum::PANE_ID, crate::drum::pane(chosen));
+            } else {
+                self.images.remove(crate::drum::PANE_ID);
+            }
             // A style in motion starts its picture, or goes on from the one
             // before; another stops it.
             let was = self.motion.take();
@@ -2913,6 +2918,12 @@ impl App {
     /// the About pages show.
     pub fn set_system(&mut self, system: String) {
         self.system = Some(system);
+    }
+
+    /// For a report: how many frames the style's moving picture has had, and
+    /// how long the last one took to come.
+    pub fn motion_pace(&self) -> Option<(u64, f32)> {
+        self.motion.is_some().then_some((self.motion_frame, self.motion_run.period))
     }
 
     /// Tell the app how many frames the host drew in the last second.
