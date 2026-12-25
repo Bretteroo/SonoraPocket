@@ -64,6 +64,7 @@ pub mod hls;
 pub mod jack;
 pub mod keys;
 pub mod linux;
+mod looks;
 pub mod mixer;
 pub mod panel;
 pub mod wifi;
@@ -72,7 +73,7 @@ use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
 use sonora_client::{host, Client};
@@ -91,15 +92,6 @@ use device::{Ask, Device, Panel, Platform};
 /// A frame is drawn this much before it is due, since the wait for it is in
 /// whole milliseconds.
 const EARLY: Duration = Duration::from_millis(1);
-/// How often to look for a new version, and how soon after starting.
-const UPDATE_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
-const UPDATE_FIRST: Duration = Duration::from_secs(90);
-/// How soon to look again after a look that got no answer: the network was
-/// not there, or the release could not be read.
-const UPDATE_AGAIN: Duration = Duration::from_secs(3600);
-const UPDATE_AGAIN_UNREAD: Duration = Duration::from_secs(24 * 3600);
-/// When the last look was made, in seconds since 1970, under the root.
-const UPDATE_CHECKED: &str = "state/update-checked";
 /// How often to look at the clock and the battery when nothing happens.
 const LOOK_EVERY: Duration = Duration::from_secs(20);
 /// How often the cable is looked at while the screen is lit, so that its
@@ -460,17 +452,13 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let updater = update::Updater::new(&root, profile.id, system.clone(), news_in, wake);
     let mut installed = false;
     let update_now = flag("--update-now");
-    // Look among the releases once a week, as Sonora does, the first look
-    // 90 seconds after starting if a week has passed since the last. The
-    // week is counted on the wall clock and kept in a file, since the
-    // steady clock stops while the player sleeps. What is found is offered
+    // The releases are looked at once a week, and what is found is offered
     // to the owner, who chooses whether to install it. A player being
     // worked on can besides be told to follow a computer on its network:
     // `update-every` beside `update-url` names how many seconds apart to
     // look there, and what is there is installed without asking (it is
     // still checked against the release key).
     let follow = std::fs::read_to_string(root.join("update-every")).ok().and_then(|s| s.trim().parse::<u64>().ok()).map(|s| Duration::from_secs(s.max(15)));
-    let checked_file = root.join(UPDATE_CHECKED);
     // A player that follows a computer also listens for that computer's
     // nudge (scripts/push-wifi.sh), so a new build arrives at once. The
     // nudge only says "look now": where to look stays what update-url
@@ -494,11 +482,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let mut follow_look = follow.map(|every| Instant::now() + every);
-    let mut update_look = {
-        let last = std::fs::read_to_string(&checked_file).ok().and_then(|s| s.trim().parse::<u64>().ok()).map(|s| UNIX_EPOCH + Duration::from_secs(s));
-        let soonest = SystemTime::now() + UPDATE_FIRST;
-        last.map_or(soonest, |last| (last + UPDATE_EVERY).max(soonest))
-    };
+    let mut looks = looks::Looks::new(&root, SystemTime::now());
     if update_now {
         updater.follow();
         updater.check();
@@ -695,6 +679,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                             if let Some((commands, _)) = &wifi {
                                 let _ = commands.send(wifi::Command::Woke);
                             }
+                            looks.woke(SystemTime::now());
                             last_look = now - LOOK_EVERY;
                         }
                         if !dark {
@@ -753,24 +738,16 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 updater.follow();
             }
         }
-        if with_platform && screen.prepared.is_none() && SystemTime::now() >= update_look {
-            update_look = SystemTime::now() + UPDATE_EVERY;
+        if with_platform && screen.prepared.is_none() && looks.due(SystemTime::now()) {
+            app.offer_again();
             updater.check();
         }
         for item in news.try_iter() {
             match item {
                 update::News::State(state) => {
-                    // An answer, by hand or on schedule: the week starts again.
-                    if matches!(state, sonora_ui::app::Update::UpToDate | sonora_ui::app::Update::Available(_)) {
-                        if let Ok(since) = SystemTime::now().duration_since(UNIX_EPOCH) {
-                            let _ = std::fs::write(&checked_file, since.as_secs().to_string());
-                        }
-                        update_look = SystemTime::now() + UPDATE_EVERY;
-                    }
+                    looks.came(&state, SystemTime::now());
                     if let sonora_ui::app::Update::Failed(why) = &state {
                         eprintln!("update: {why}");
-                        let again = if why == sonora_ui::app::UNREACHED { UPDATE_AGAIN } else { UPDATE_AGAIN_UNREAD };
-                        update_look = update_look.min(SystemTime::now() + again);
                     }
                     if update_now {
                         eprintln!("update: {state:?}");
@@ -790,6 +767,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 update::News::Installed => installed = true,
             }
         }
+        looks.settle(app.offer_open(), SystemTime::now());
         if installed {
             break;
         }

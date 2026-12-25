@@ -2677,12 +2677,21 @@ fn how_now_playing_dimmed_before_becomes_how_long_it_is_kept_on() {
     assert_eq!(kept(r#"{"keep_now":1800}"#), 1800);
 }
 
+/// Bring up the offer of a new version, and leave it in sight long enough
+/// that it takes an answer.
+fn see_offer(app: &mut App) {
+    app.tick(10.0);
+    assert_eq!(list(app).kind, Kind::UpdateOffer);
+    for _ in 0..12 {
+        app.tick(0.1);
+    }
+}
+
 #[test]
 fn a_new_version_is_offered_once_and_installed_only_when_asked() {
     let mut app = app();
     app.set_update(Update::Available("9.9.9".into()));
-    app.tick(0.0);
-    assert_eq!(list(&app).kind, Kind::UpdateOffer);
+    see_offer(&mut app);
     assert!(app.take_host_actions().is_empty(), "nothing is installed without asking");
     // Not now: gone, and the same version is not offered again.
     let words = app.t(Key::UpdateNotNow).to_owned();
@@ -2691,11 +2700,11 @@ fn a_new_version_is_offered_once_and_installed_only_when_asked() {
     assert_eq!(list(&app).kind, Kind::Rooms);
     app.set_update(Update::UpToDate);
     app.set_update(Update::Available("9.9.9".into()));
-    app.tick(0.0);
+    app.tick(10.0);
     assert_eq!(list(&app).kind, Kind::Rooms);
     // A newer one is; Update installs it, shown on the Updates page.
     app.set_update(Update::Available("9.9.10".into()));
-    app.tick(0.0);
+    see_offer(&mut app);
     let words = app.t(Key::UpdateStart).to_owned();
     focus(&mut app, &words);
     keys(&mut app, &[Input::Select]);
@@ -2708,9 +2717,9 @@ fn an_updates_changes_can_be_read_before_it_is_installed() {
     let mut app = app();
     app.set_update_changes("## 9.9.9\n\n- One `thing`.\n- Another.\n\n## 9.9.8\n\n- An older one.\n".into());
     app.set_update(Update::Available("9.9.9".into()));
-    app.tick(0.0);
-    assert_eq!(list(&app).entries.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Update", "What's new?", "Not Now"]);
-    focus(&mut app, "What's new?");
+    see_offer(&mut app);
+    assert_eq!(list(&app).entries.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["What's new?", "Update", "Not Now"]);
+    assert_eq!(list(&app).focused().unwrap().title, "What's new?", "read first, then installed");
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::UpdateChanges);
     assert_eq!(app.prose(list(&app)), "\u{2}Version 9.9.9\n\u{2022} One thing.\n\u{2022} Another.\n\u{2}Version 9.9.8\n\u{2022} An older one.");
@@ -2718,11 +2727,19 @@ fn an_updates_changes_can_be_read_before_it_is_installed() {
     // Back is the offer again, still to be answered.
     keys(&mut app, &[Input::Back]);
     assert_eq!(list(&app).kind, Kind::UpdateOffer);
-    // The Updates page has the same row.
+    // The Updates page has the same row in the same place.
+    see_offer(&mut app);
     keys(&mut app, &[Input::Back]);
     let title = app.t(Key::OnlineUpdates).to_owned();
     app.act(Action::Open(Kind::Updates, title), Kind::Rooms);
-    assert_eq!(list(&app).entries.iter().take(3).map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Sonora Pocket", "Update", "What's new?"]);
+    assert_eq!(list(&app).entries.iter().take(3).map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Sonora Pocket", "What's new?", "Update"]);
+    // Update stays under the wheel while it installs.
+    focus(&mut app, "Update");
+    keys(&mut app, &[Input::Select]);
+    assert!(app.take_host_actions().contains(&HostAction::InstallUpdate));
+    app.set_update(Update::Working(40));
+    let row = list(&app).focused().unwrap();
+    assert_eq!((row.title.as_str(), row.value.as_str()), ("Update", "40%"));
 }
 
 #[test]
