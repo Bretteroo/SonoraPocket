@@ -3631,11 +3631,7 @@ impl App {
                 Entry::opens(t(Key::Scenes), Kind::Scenes).say(t(Key::SayScenes)),
                 Entry::opens(t(Key::AlarmsTimers), Kind::AlarmsTimers(true)).say(t(Key::SayAlarms)),
                 Entry::opens(t(Key::ControllerSettings), Kind::Controller).say(t(Key::SayController)),
-                // Its title says when this player or a speaker has an update
-                // waiting.
-                Entry::opens(t(if matches!(self.update, Update::Available(_)) || self.speaker_update_waiting() { Key::OnlineUpdatesAvailable } else { Key::OnlineUpdates }), Kind::Updates)
-                    .with(Action::Open(Kind::Updates, t(Key::OnlineUpdates).to_owned()))
-                    .say(t(Key::SayUpdates)),
+                Entry::opens(t(Key::OnlineUpdates), Kind::Updates).say(t(Key::SayUpdates)),
                 match self.state.households.as_slice() {
                     [only] => Entry::opens(t(Key::ManageSources), Kind::Sources(only.id.clone())),
                     _ => Entry::opens(t(Key::ManageSources), Kind::SourceSystems),
@@ -5119,7 +5115,7 @@ impl App {
                     // An update found for the speakers, or begun: read again
                     // wherever it has been read or shows.
                     "softwareUpdate" => {
-                        if !self.speaker_updates.is_empty() || open(self, &|k| matches!(k, Kind::Settings | Kind::Updates | Kind::Music)) {
+                        if !self.speaker_updates.is_empty() || open(self, &|k| matches!(k, Kind::Updates | Kind::Music)) {
                             self.ask_speaker_updates(false);
                         }
                     }
@@ -6077,11 +6073,6 @@ impl App {
     /// as having one).
     fn has_shares(&self, household: &str) -> bool {
         self.library.get(household).and_then(|l| l.get("shares")).and_then(|v| v.as_array()).is_none_or(|s| !s.is_empty())
-    }
-
-    /// Some system has a speaker update waiting to be started.
-    fn speaker_update_waiting(&self) -> bool {
-        self.speaker_updates.values().any(|u| u.get("pending").and_then(|v| v.as_bool()).unwrap_or(false) && u.get("updating").and_then(|v| v.as_array()).is_none_or(|a| a.is_empty()))
     }
 
     /// The battery is filling, in sight of someone: a glint goes across it.

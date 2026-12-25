@@ -1321,6 +1321,22 @@ fn online_updates_checks_offers_and_installs() {
     assert_eq!(list(&app).entries[1].value, "40%");
 }
 
+#[test]
+fn settings_does_not_say_that_an_update_is_waiting() {
+    let mut app = app();
+    // The speakers have one, and so does this app.
+    open_music(&mut app);
+    serve(&mut app);
+    assert!(titles(&app).contains(&"Update Now"));
+    keys(&mut app, &[Input::Home]);
+    app.set_update(crate::app::Update::Available("9.9.9".into()));
+    app.act(Action::Open(Kind::Settings, "Settings".into()), Kind::Rooms);
+    assert_eq!(titles(&app).into_iter().filter(|t| t.contains("Update")).collect::<Vec<_>>(), ["Online Updates"]);
+    focus(&mut app, "Online Updates");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!((list(&app).kind.clone(), list(&app).title.as_str()), (Kind::Updates, "Online Updates"));
+}
+
 mod wifi {
     /// Settings, then Wi-Fi.
     fn open_networks(app: &mut App) {

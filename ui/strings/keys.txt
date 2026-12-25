@@ -566,7 +566,6 @@ UpdateNow = desk.browse.updateNow
 LibIndexing = c3.libIndexing
 RadioTuneIn = c3.radioTuneIn
 AddServices = desk.browse.addServices
-OnlineUpdatesAvailable = c3.set.onlineUpdatesAvailable
 SleepHint = c3.alarm.sleepHint
 VolumeEach = c3.volumeEach
 EditRow = desk.menu.edit
