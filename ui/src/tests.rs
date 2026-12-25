@@ -2205,6 +2205,41 @@ fn a_music_service_is_added_with_the_code_shown_and_removed_once_asked() {
 }
 
 #[test]
+fn a_sign_in_shows_all_of_its_words_beside_the_code_in_every_language() {
+    let mut app = app();
+    for (row, asks) in [("Settings", false), ("Manage Music Sources", false), ("Manage Music Services", false), ("Available Services", true), ("Cove Podcasts", false), ("Set up Cove Podcasts", false)] {
+        focus(&mut app, row);
+        keys(&mut app, &[Input::Select]);
+        if asks {
+            serve(&mut app);
+        }
+    }
+    let token = app.take_requests().into_iter().find_map(|r| match r {
+        Request::PostFor { token, path, .. } if path.ends_with("/link") => Some(token),
+        _ => None,
+    });
+    let answer = r#"{"linked": false, "show_link_code": true, "link_code": "QX7PKM29", "reg_url": "https://example.com/activate?code=QX7PKM29", "device_id": "d1"}"#;
+    app.event(Event::Reply { token: token.expect("the service is asked for a link"), result: Ok(answer.into()) });
+    let mut fonts = Fonts::new();
+    for logo in [false, true] {
+        if logo {
+            // (The made-up services have none.)
+            for service in app.services[0]["available"].as_array_mut().unwrap() {
+                service["icon"] = "https://example.com/logo.png".into();
+            }
+            let path = app.link_logo().expect("a logo");
+            app.event(Event::Art { id: App::art_id(&path), image: Some(crate::image::Image { w: 1, h: 1, rgba: vec![255; 4] }) });
+        }
+        for locale in crate::strings::LOCALES {
+            app.settings.locale = locale.to_owned();
+            app.draw(&mut DrawList::default(), &mut fonts);
+            let (lines, fit) = list(&app).lines.get();
+            assert!(lines >= 4 && fit == lines, "{locale}, logo {logo}: {fit} of {lines} lines shown");
+        }
+    }
+}
+
+#[test]
 #[ignore]
 fn a_saved_state_parses() {
     let path = std::env::var("STATE_FILE").expect("STATE_FILE");

@@ -797,6 +797,53 @@ impl Entry {
     }
 }
 
+/// The size of the words on a page of nothing but words. Where they share
+/// the page with a sign-in's code or its service's logo, they are set
+/// smaller, down to the second, if that shows all of them at once.
+const WORDS: f32 = 17.0;
+const WORDS_SMALL: f32 = 13.0;
+
+/// A page of words set in lines, each with the space from the one before it
+/// to it and whether it is a heading; and the size they are set at.
+#[derive(Default)]
+struct Words {
+    of: u64,
+    size: f32,
+    lines: Vec<(String, f32, bool)>,
+}
+
+impl Words {
+    /// `words` in lines no wider than `width`, as large as they can be and
+    /// still end within `room`, or at `WORDS` with no `room` to keep to.
+    fn set(of: u64, words: &str, fonts: &mut Fonts, width: f32, room: Option<f32>) -> Words {
+        let mut size = WORDS;
+        loop {
+            let line = (size * 1.3).round();
+            let text = TextStyle { size, weight: 400, color: crate::color::Color::WHITE };
+            let bold = TextStyle { weight: 700, ..text };
+            let mut lines: Vec<(String, f32, bool)> = Vec::new();
+            for para in words.split('\n').filter(|p| !p.trim().is_empty()) {
+                let (para, heading) = para.trim().strip_prefix(HEADING_MARK).map_or((para.trim(), false), |words| (words, true));
+                let above = line + if heading { size } else { (size * 0.53).round() };
+                for (n, words) in fonts.wrap(para, if heading { bold } else { text }, width, usize::MAX).into_iter().enumerate() {
+                    let gap = if lines.is_empty() { Words::first(size) } else if n == 0 { above } else { line };
+                    lines.push((words, gap, heading));
+                }
+            }
+            let tall: f32 = lines.iter().map(|l| l.1).sum();
+            if room.is_none_or(|room| tall <= room) || size <= WORDS_SMALL {
+                return Words { of, size, lines };
+            }
+            size -= 0.5;
+        }
+    }
+
+    /// From the top of the page to the first line on it.
+    fn first(size: f32) -> f32 {
+        size + 3.0
+    }
+}
+
 /// The words in the column at a list's left, `column` wide, over a screen
 /// `h` high, all pages alike: CR300's place and size for them. Words too
 /// long for that start higher, then are set smaller, until all of them
@@ -866,7 +913,7 @@ pub struct ListScreen {
     pub lines: std::cell::Cell<(usize, usize)>,
     /// The words last drawn, broken into lines, by what they were and how
     /// wide: a long page is not broken again for every frame.
-    wrapped: std::cell::RefCell<(u64, Vec<(String, f32, bool)>)>,
+    wrapped: std::cell::RefCell<Words>,
     /// How far down the page's words begin, below a picture drawn over
     /// them (a service's logo on its sign-in pages).
     pub prose_drop: std::cell::Cell<f32>,
@@ -1038,37 +1085,28 @@ impl ListScreen {
             draw_side_words(list, fonts, style, prose, left, self.prose_drop.get(), h, 1.0);
         } else if !prose.is_empty() {
             let column = w;
-            // What an update brings is there to be read through; the rest
-            // (licenses, a sign-in's steps) is set smaller, to fit.
-            let k = if self.kind == Kind::UpdateChanges { 17.0 / 13.0 } else { 1.0 };
-            let text = TextStyle { size: 13.0 * k, weight: 400, color: style.ink.alpha(0.86) };
-            let bold = TextStyle { weight: 700, color: style.ink, ..text };
+            let drop = self.prose_drop.get();
             // Each line with the space above it; the page scrolls a line
             // at a time from `scroll`.
-            let key = {
+            let of = {
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                (prose, column.to_bits()).hash(&mut hasher);
+                (prose, column.to_bits(), drop.to_bits()).hash(&mut hasher);
                 hasher.finish()
             };
-            let mut wrapped = self.wrapped.borrow_mut();
-            if wrapped.0 != key || wrapped.1.is_empty() {
-                let mut lines: Vec<(String, f32, bool)> = Vec::new();
-                for para in prose.split('\n').filter(|p| !p.trim().is_empty()) {
-                    let (para, heading) = para.trim().strip_prefix(HEADING_MARK).map_or((para.trim(), false), |words| (words, true));
-                    let above = if heading { 30.0 } else { 24.0 } * k;
-                    for (n, line) in fonts.wrap(para, if heading { bold } else { text }, column - 34.0, 40).into_iter().enumerate() {
-                        lines.push((line, if n == 0 && !lines.is_empty() { above } else { 17.0 * k }, heading));
-                    }
-                }
-                *wrapped = (key, lines);
+            let mut set = self.wrapped.borrow_mut();
+            if set.of != of || set.lines.is_empty() {
+                let shared = drop > 0.0 || column < crate::view::screen_w();
+                *set = Words::set(of, prose, fonts, column - 34.0, shared.then_some(h - 8.0 - top - drop));
             }
-            let lines = &wrapped.1;
+            let text = TextStyle { size: set.size, weight: 400, color: style.ink.alpha(0.86) };
+            let bold = TextStyle { weight: 700, color: style.ink, ..text };
+            let lines = &set.lines;
             let first = self.scroll.min(lines.len().saturating_sub(1));
-            let mut baseline = top + (12.0 - 17.0) * k + self.prose_drop.get();
+            let mut baseline = top + drop;
             let mut fit = 0;
             for (line, gap, heading) in &lines[first.min(lines.len())..] {
-                let next = baseline + if fit == 0 { 17.0 * k } else { *gap };
+                let next = baseline + if fit == 0 { Words::first(set.size) } else { *gap };
                 if next > h - 8.0 {
                     break;
                 }

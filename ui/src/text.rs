@@ -103,6 +103,14 @@ struct Layout {
     width: f32,
 }
 
+/// The pen along a line being measured: how far it has come, and the glyph
+/// it last stood on, whose kerning the next one takes.
+#[derive(Clone, Copy, Default)]
+struct Pen {
+    x: f32,
+    last: Option<(u8, GlyphId)>,
+}
+
 pub struct Fonts {
     faces: HashMap<u16, FontRef<'static>>,
     fallbacks: Vec<Fallback>,
@@ -380,16 +388,20 @@ impl Fonts {
         if needs_shaping(text) {
             return self.layout(text, style).width;
         }
+        self.width_on(Pen::default(), text, style).x
+    }
+
+    /// Where the pen is after `text`, from where it was after what stands
+    /// before it on the line. For text that needs no shaping.
+    fn width_on(&mut self, mut pen: Pen, text: &str, style: TextStyle) -> Pen {
         let (size, _) = snap(style.size);
-        let mut x = 0.0;
-        let mut prev = None;
         for ch in text.chars() {
             let (font, id) = self.resolve(ch, style.weight);
-            let (advance, kern) = self.measure(font, id, prev, size, style.weight);
-            x += kern + advance;
-            prev = Some((font, id));
+            let (advance, kern) = self.measure(font, id, pen.last, size, style.weight);
+            pen.x += kern + advance;
+            pen.last = Some((font, id));
         }
-        x
+        pen
     }
 
     /// The text, cut short with an ellipsis if it is wider than `max`.
@@ -471,10 +483,6 @@ impl Fonts {
         (line, String::new())
     }
 
-    /// Break text into at most `lines` lines no wider than `max`, at
-    /// spaces, and between the characters of writing that has none
-    /// (Chinese, Japanese). The last line is cut short if the text does
-    /// not fit.
     /// A word too wide for a line in parts that fit, each ending after the
     /// last slash, question mark, ampersand, equals sign, dot, dash or
     /// underscore that fits, or where the line runs out.
@@ -504,44 +512,74 @@ impl Fonts {
         parts
     }
 
+    /// Break text into at most `lines` lines no wider than `max`, at
+    /// spaces, and between the characters of writing that has none
+    /// (Chinese, Japanese). The last line is cut short if the text does
+    /// not fit.
     pub fn wrap(&mut self, text: &str, style: TextStyle, max: f32, lines: usize) -> Vec<String> {
+        // Each letter is measured once, from where the one before it left the
+        // pen: over a page as long as the licenses, measuring the whole line
+        // again for every word takes a slow player more than a second.
+        let plain = !needs_shaping(text);
         let mut out: Vec<String> = Vec::new();
         let mut line = String::new();
-        // In a paragraph, a word wider than a line (an address) is broken
-        // into parts that fit, after a slash or the like where it can be,
-        // so all of it is read; it would otherwise be cut short. A name of
-        // a line or two keeps its ellipsis.
-        let mut split = Vec::new();
-        for (space, word) in pieces(text) {
-            if lines <= 2 || self.width(&word, style) <= max {
-                split.push((space, word));
+        let mut pen = Pen::default();
+        let mut words: std::collections::VecDeque<(bool, String)> = pieces(text).into();
+        while let Some((space, word)) = words.pop_front() {
+            let mut candidate = std::mem::take(&mut line);
+            let had = candidate.len();
+            if had > 0 && space {
+                candidate.push(' ');
+            }
+            candidate.push_str(&word);
+            let mut measure = |from: Pen, line: &str, had: usize| if plain { self.width_on(from, &line[had..], style) } else { Pen { x: self.width(line, style), last: None } };
+            let after = measure(pen, &candidate, had);
+            if after.x <= max {
+                (line, pen) = (candidate, after);
                 continue;
             }
-            for (n, part) in self.break_word(&word, style, max).into_iter().enumerate() {
-                split.push((space && n == 0, part));
+            // In a paragraph, a word wider than a line (an address) is broken
+            // into parts that fit, after a slash or the like where it can be,
+            // so all of it is read; it would otherwise be cut short. A name of
+            // a line or two keeps its ellipsis.
+            let alone = if had == 0 { after } else { measure(Pen::default(), &word, 0) };
+            if lines > 2 && alone.x > max {
+                let parts = self.break_word(&word, style, max);
+                if parts.len() > 1 {
+                    candidate.truncate(had);
+                    line = candidate;
+                    for (n, part) in parts.into_iter().enumerate().rev() {
+                        words.push_front((space && n == 0, part));
+                    }
+                    continue;
+                }
             }
-        }
-        let mut words = split.into_iter().peekable();
-        while let Some((space, word)) = words.next() {
-            let join = |line: &str, space: bool, word: &str| if line.is_empty() { word.to_owned() } else { format!("{line}{}{word}", if space { " " } else { "" }) };
-            let candidate = join(&line, space, &word);
-            if line.is_empty() || self.width(&candidate, style) <= max {
-                line = candidate;
+            if had == 0 {
+                (line, pen) = (candidate, after);
             } else if out.len() + 1 < lines {
-                out.push(std::mem::take(&mut line));
-                line = word;
+                candidate.truncate(had);
+                out.push(self.whole(candidate, pen, style, max));
+                (line, pen) = (word, alone);
             } else {
                 // No room for another line: the rest goes here and is cut.
-                line = candidate;
-                for (space, rest) in words.by_ref() {
-                    line = join(&line, space, &rest);
+                (line, pen) = (candidate, after);
+                for (space, rest) in words.drain(..) {
+                    if space {
+                        line.push(' ');
+                    }
+                    line.push_str(&rest);
                 }
             }
         }
         if !line.is_empty() {
-            out.push(line);
+            out.push(self.whole(line, pen, style, max));
         }
-        out.into_iter().map(|l| self.fit(&l, style, max).into_owned()).collect()
+        out
+    }
+
+    /// A line of `wrap`'s that ends at `pen`, cut short if that is too far.
+    fn whole(&mut self, line: String, pen: Pen, style: TextStyle, max: f32) -> String {
+        if pen.x <= max { line } else { self.fit(&line, style, max).into_owned() }
     }
 
     /// Draw one line with its left edge at `x` and its baseline at
@@ -696,6 +734,24 @@ mod tests {
             assert!(fonts.width(line, style(20.0)) <= 200.0);
         }
         assert_eq!(fonts.wrap("Short", style(20.0), 200.0, 2), vec!["Short"]);
+    }
+
+    #[test]
+    fn each_line_holds_every_word_that_fits_on_it() {
+        let mut fonts = Fonts::new();
+        for (text, wide) in [(include_str!("../../LICENSE"), 446.0), ("\u{653e}\u{9001}\u{5c40}\u{304c}\u{898b}\u{3064}\u{304b}\u{308a}\u{307e}\u{305b}\u{3093}\u{3067}\u{3057}\u{305f}\u{3002}FM\u{30e9}\u{30b8}\u{30aa}", 120.0), ("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e9}\u{5dc}\u{5d5}\u{5dd}", 90.0)] {
+            for size in [13.0, 17.0] {
+                let lines = fonts.wrap(text, style(size), wide, usize::MAX);
+                assert!(lines.len() > 1);
+                for pair in lines.windows(2) {
+                    assert!(fonts.width(&pair[0], style(size)) <= wide, "{}", pair[0]);
+                    // The next line's first word would not have fitted.
+                    let (space, next) = pieces(&pair[1]).swap_remove(0);
+                    let more = format!("{}{}{next}", pair[0], if space { " " } else { "" });
+                    assert!(fonts.width(&more, style(size)) > wide, "{more}");
+                }
+            }
+        }
     }
 
     #[test]
