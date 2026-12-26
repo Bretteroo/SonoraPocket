@@ -169,6 +169,7 @@ impl App {
         self.doom = Some(DoomRun::default());
         self.stack.push(Screen::Game);
         self.host_actions.push(HostAction::DoomStart);
+        self.usage_used(usage::Feature::Doom);
         self.dirty = true;
     }
 

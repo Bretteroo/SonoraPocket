@@ -233,6 +233,12 @@ pub enum Kind {
     UpdateOffer,
     /// What the version found changes, a page of words.
     UpdateChanges,
+    /// Whether this player is counted in the usage statistics.
+    Usage,
+    /// Asks the owner that, once.
+    UsageAsk,
+    /// What the player sends for them, a page of words.
+    UsageSent,
     /// The Wi-Fi connection in detail.
     WifiStatus,
     /// What can be done with a saved network: join it, change its
@@ -580,6 +586,8 @@ pub enum Action {
     TimeZone(Option<usize>),
     /// Install the version offered, and watch it on the Updates page.
     UpdateNow,
+    /// Count this player in the usage statistics, or not.
+    Usage(bool),
     SplitRings,
     /// Sign in to the Sonos account (asks for the email, then the
     /// password), or sign out of it.

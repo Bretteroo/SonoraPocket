@@ -12,11 +12,14 @@ use std::ffi::CString;
 use std::io;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde_json::Value;
 use sonora_ui::device::Profile;
 
 pub use sonora_update::System;
+
+use crate::linux;
 
 /// One player.
 pub trait Device: Send + Sync + 'static {
@@ -76,6 +79,12 @@ pub trait Device: Send + Sync + 'static {
         None
     }
 
+    /// What the player knows of its clock. The kernel can tell whether a
+    /// time server keeps it right; a system that knows more says so here.
+    fn clock(&self) -> Clock {
+        Clock { right: linux::clock_kept(), starts_at: None }
+    }
+
     /// What the system under the app is called, shown under About with
     /// its release.
     fn system_name(&self) -> Option<&'static str> {
@@ -116,6 +125,17 @@ pub trait Device: Send + Sync + 'static {
         let _ = args;
         None
     }
+}
+
+/// What a player knows of its own clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Clock {
+    /// It is right: set from the network, or kept going since it was. A date
+    /// is written down for good only while this is so.
+    pub right: bool,
+    /// The time the clock starts from while nobody has set it, where the
+    /// system says. A file dated then was dated by a clock that was wrong.
+    pub starts_at: Option<SystemTime>,
 }
 
 /// What a key does. A wheel's detents are `Forward` and `Back`; a player

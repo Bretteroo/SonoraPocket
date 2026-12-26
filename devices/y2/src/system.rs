@@ -9,13 +9,17 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::Value;
+use sonora_runtime::device::Clock;
 
 /// The contract this code was written against.
 pub const API: u64 = 1;
 
 const VERSIONS: &str = "etc/y2linux/versions.json";
+/// What the platform knows of its clock, written anew every few seconds.
+const TIME: &str = "run/y2/time-status.json";
 
 pub use sonora_update::System as Platform;
 
@@ -34,6 +38,22 @@ pub fn here() -> Option<Platform> {
     read(Path::new("/"))
 }
 
+/// This player's clock.
+pub fn clock() -> Clock {
+    clock_of(Path::new("/"))
+}
+
+/// The platform calls its clock ready for TLS while it still agrees with a
+/// time server, or with a hardware clock that was set by one. With neither,
+/// it starts from the day it was built.
+fn clock_of(root: &Path) -> Clock {
+    let record: Value = fs::read_to_string(root.join(TIME)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    Clock {
+        right: record.get("tls_ready").and_then(Value::as_bool) == Some(true),
+        starts_at: record.get("build_epoch").and_then(Value::as_u64).map(|at| UNIX_EPOCH + Duration::from_secs(at)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,6 +62,24 @@ mod tests {
     fn the_platform_file_names_the_same_contract() {
         let file = include_str!("../PLATFORM");
         assert_eq!(file.lines().find_map(|l| l.strip_prefix("api ")), Some(API.to_string().as_str()));
+    }
+
+    #[test]
+    fn the_clock_is_right_only_when_the_platform_says_so() {
+        let root = std::env::temp_dir().join(format!("sonora-clock-{}", std::process::id()));
+        fs::create_dir_all(root.join("run/y2")).unwrap();
+        assert_eq!(clock_of(&root), Clock::default());
+        let built = Some(UNIX_EPOCH + Duration::from_secs(1_797_700_121));
+        for (record, clock) in [
+            (r#"{"schema":1,"clock_sane":true,"tls_ready":true,"source":"ntp","build_epoch":1797700121}"#, Clock { right: true, starts_at: built }),
+            (r#"{"schema":1,"clock_sane":true,"tls_ready":false,"source":null,"build_epoch":1797700121}"#, Clock { right: false, starts_at: built }),
+            (r#"{"schema":1,"tls_ready":false,"build_epoch":null}"#, Clock::default()),
+            ("{", Clock::default()),
+        ] {
+            fs::write(root.join(TIME), record).unwrap();
+            assert_eq!(clock_of(&root), clock, "{record}");
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

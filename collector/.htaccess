@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Only the folder public/ is for the web. This is here in case the web server
+# is pointed one folder too high.
+Require all denied

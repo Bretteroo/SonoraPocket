@@ -61,12 +61,14 @@ pub mod local;
 pub mod gfx;
 pub mod haptics;
 pub mod hls;
+mod installed;
 pub mod jack;
 pub mod keys;
 pub mod linux;
 mod looks;
 pub mod mixer;
 pub mod panel;
+mod usage;
 pub mod wifi;
 
 use std::os::fd::RawFd;
@@ -380,6 +382,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     if let (Some(name), Some(system)) = (device.system_name(), &system) {
         app.set_system(format!("{name} {}", system.release));
     }
+    // Only the app as its owner runs it asks about usage statistics, or
+    // sends any.
+    let counted = with_platform && !scripted && !read_only && seconds.is_none() && snapshot.is_none() && !flag("--demo");
+    let mut reports = counted.then(|| usage::Reports::start(&root, &mut app));
     panel.set_brightness(app.settings().brightness);
     app.set_doom_program(doom::program().is_some());
     let mut game: Option<doom::Doom> = None;
@@ -686,6 +692,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                                 let _ = commands.send(wifi::Command::Woke);
                             }
                             looks.woke(SystemTime::now());
+                            if let Some(reports) = &mut reports {
+                                reports.woke(SystemTime::now());
+                            }
                             last_look = now - LOOK_EVERY;
                         }
                         if !dark {
@@ -774,6 +783,15 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         looks.settle(app.offer_open(), SystemTime::now());
+        if let Some(reports) = reports.as_mut().filter(|_| screen.prepared.is_none()) {
+            let seen = usage::Seen {
+                used: screen.last_input,
+                // Not what was read before a sleep that has just ended.
+                draining: app.battery().filter(|_| screen.lit && !app.docked() && now - last_look < LOOK_EVERY),
+                backend_crashes: backend.as_mut().map_or(0, backend::Backend::take_crashes),
+            };
+            reports.pass(&mut app, || device.clock(), seen);
+        }
         if installed {
             break;
         }
@@ -1155,6 +1173,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // Where the player's own room is, so a start soon after takes it up.
         app.local_leaving();
         let _ = host::save_settings(&settings_file, app.settings());
+    }
+    if let Some(reports) = &mut reports {
+        reports.end(&mut app, || device.clock());
     }
     if let Some(platform) = &platform {
         panel.set_backlight(false);

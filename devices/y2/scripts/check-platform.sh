@@ -19,12 +19,13 @@ git -C "$repo" cat-file -e "$old^{commit}" 2>/dev/null || { echo "the checkout l
 git -C "$repo" cat-file -e "$new^{commit}" 2>/dev/null || { echo "the checkout lacks $new" >&2; exit 2; }
 
 # What the player binary relies on: the contract types and their record,
-# how the app is started and supervised, sleep, the radio daemon, and the
-# script that stamps the version numbers.
+# how the app is started and supervised, sleep, the radio daemon, the
+# record of the clock, and the script that stamps the version numbers.
 paths="
 platform/CONTRACT.md
 platform/contract.json
 platform/crates/y2p-contract
+platform/crates/y2-platform/src/commands/time.rs
 buildroot/package/reborn/S90reborn
 buildroot/package/reborn/reborn-supervise
 buildroot/board/y2/production-overlay/usr/sbin/y2-suspend

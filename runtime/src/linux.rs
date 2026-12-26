@@ -53,6 +53,14 @@ pub fn uptime_s() -> i64 {
     uptime.tv_sec as i64
 }
 
+/// A time server keeps the clock right, as the program that asks one has
+/// told the kernel.
+pub fn clock_kept() -> bool {
+    let mut clock: libc::timex = unsafe { std::mem::zeroed() };
+    let state = unsafe { libc::adjtimex(&mut clock) };
+    state >= 0 && state != libc::TIME_ERROR
+}
+
 /// Have the kernel write what it holds to storage.
 pub fn sync() {
     unsafe {

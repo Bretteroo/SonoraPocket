@@ -78,6 +78,12 @@ Installation methods vary per device.  Get started with [INSTALL.md](INSTALL.md)
 
 Once installed, Sonora Pocket can either update itself over Wi-Fi, or via a PC with a little help from you.
 
+### Usage statistics
+
+A while after setup, Sonora Pocket asks once whether it may count your player. If you say yes, it sends a short report once a week with facts such as the player's model, the version, the style, the language, which features were used, how much battery the screen takes, and whether the app crashed. The server works out the country, adds each fact to a total, and doesn't keep the report. If you say no, nothing is sent. You can read exactly what's sent, and change your answer, in Settings under Controller Settings, Advanced Settings, Usage Statistics.
+
+The program that does the counting is part of this project. [collector/README.md](collector/README.md) says what it keeps and what it doesn't.
+
 ## 🔮 Future Devices
 
 Pull requests that add support for additional hardware devices are welcome. [docs/DEVELOPING.md](docs/DEVELOPING.md) explains how you or your robot can build that support.

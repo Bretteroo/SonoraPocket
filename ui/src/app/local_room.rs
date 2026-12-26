@@ -520,7 +520,9 @@ impl App {
 
     /// What the host is to do with its output, oldest first.
     pub fn take_local_out(&mut self) -> Vec<LocalOut> {
-        self.local.as_mut().map(|l| std::mem::take(&mut l.out)).unwrap_or_default()
+        let out = self.local.as_mut().map(|l| std::mem::take(&mut l.out)).unwrap_or_default();
+        self.usage_heard(&out);
+        out
     }
 
     /// How far the host has got: seconds in, the length when the audio
@@ -1729,6 +1731,7 @@ impl App {
             "sleep" => {
                 let left = value.get("duration").and_then(|v| v.as_str()).and_then(model::parse_time);
                 local.sleep_at = left.map(|s| self.now_utc + s as i64);
+                self.usage_used(usage::Feature::SleepTimer);
             }
             _ => {
                 let title = self.t(Key::LocalCannotDo).to_owned();

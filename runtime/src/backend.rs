@@ -47,6 +47,8 @@ pub struct Backend {
     started: Instant,
     wait: Duration,
     retry_at: Option<Instant>,
+    /// How many times it has died of itself since that was last asked.
+    crashes: u32,
 }
 
 enum Process {
@@ -138,6 +140,7 @@ impl Backend {
             started: Instant::now(),
             wait: RESTART_FIRST,
             retry_at: Some(Instant::now()),
+            crashes: 0,
         };
         if !(backend.python.exists() && backend.app.join("backend").is_dir()) {
             return None;
@@ -228,6 +231,7 @@ impl Backend {
         };
         if ended {
             self.process = Process::None;
+            self.crashes += 1;
             if self.started.elapsed() >= RAN_WELL {
                 self.wait = RESTART_FIRST;
             }
@@ -242,6 +246,12 @@ impl Backend {
                 self.wait = (self.wait * 2).min(RESTART_MAX);
             }
         }
+    }
+
+    /// How many times the backend has died of itself since this was last
+    /// asked.
+    pub fn take_crashes(&mut self) -> u32 {
+        std::mem::take(&mut self.crashes)
     }
 
     /// Stop the backend and forget it. Leaving it running is the default:

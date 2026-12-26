@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+:root {
+    color-scheme: light dark;
+    --page: #f9f9f9; --card: #ffffff; --ink: #191919; --soft: #666666; --grid: #e7e7e7; --base: #c2c2c2;
+    --bar: #257de0; --had: #c9dff8; --edge: #e2e2e2;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --page: #0b0b0b; --card: #191919; --ink: #efefef; --soft: #9c9c9c; --grid: #303030; --base: #474747;
+        --bar: #338ced; --had: #22405f; --edge: #2a2a2a;
+    }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header, main, footer { max-width: 60rem; margin: 0 auto; padding: 0 1rem; }
+header { padding-top: 1.5rem; }
+section { background: var(--card); border: 1px solid var(--edge); border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+.fields { columns: 24rem 2; column-gap: 1rem; margin-bottom: 1rem; }
+.fields section { break-inside: avoid; margin-bottom: 0; }
+.fields section + section { margin-top: 1rem; }
+h1 { font-size: 1.5rem; margin: 0 0 .5rem; }
+h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+h3 { font-size: 1rem; margin: 1.25rem 0 .5rem; }
+.says + p + h2 { margin-top: 1.5rem; }
+p { margin: 0 0 .5rem; }
+a { color: inherit; }
+nav a, nav b { margin-right: .75rem; }
+.figure { font-size: 3.5rem; line-height: 1.1; font-weight: 600; margin: 0; }
+.says { font-size: 1.1rem; }
+.note, footer { color: var(--soft); font-size: .875rem; }
+.note { margin: .75rem 0 0; }
+footer { padding: 1rem 1rem 2rem; }
+table { border-collapse: collapse; width: 100%; }
+th { font-weight: normal; text-align: left; }
+td { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bars th, .bars td { padding: .2rem 0; }
+.bars th { width: 40%; padding-right: .75rem; overflow-wrap: anywhere; }
+.bars td.bar { width: 40%; line-height: 0; }
+.bars td + td { padding-left: .75rem; }
+.bars td:last-child { color: var(--soft); }
+.plain { width: auto; }
+.plain th, .plain td { padding: .15rem 1.5rem .15rem 0; }
+.plain thead th { color: var(--soft); }
+.plain thead th + th, .plain thead td + th { text-align: right; }
+.plain tbody th { overflow-wrap: anywhere; }
+details { margin-top: .5rem; }
+summary { cursor: pointer; color: var(--soft); font-size: .875rem; }
+.chart { display: flex; gap: .5rem; }
+.chart svg { display: block; }
+.ticks { flex: 0 0 2.5rem; width: 2.5rem; }
+.plot { flex: 1 1 0; min-width: 0; overflow: visible; }
+.chart text { font-size: 11px; fill: var(--soft); }
+.grid { stroke: var(--grid); }
+.base { stroke: var(--base); }
+.here { stroke: var(--ink); stroke-width: 2; }
+.column { fill: var(--bar); }
+.had { fill: var(--had); }
+.open { fill: none; stroke: var(--bar); stroke-width: 2; stroke-dasharray: 4 3; }
+.touch { fill: transparent; }
+.key { color: var(--soft); font-size: .875rem; }
+.key span { display: inline-block; width: .75rem; height: .75rem; border-radius: 3px; margin: 0 .25rem 0 0; }
+.key span + span, .key .had { margin-left: .75rem; }
+.key .has { background: var(--bar); }
+.key .had { background: var(--had); }

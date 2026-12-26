@@ -1,0 +1,30 @@
+{
+  "app": "pocket",
+  "app_crashes": 1,
+  "backend_crashes": 2,
+  "battery": 11,
+  "days_used": 1,
+  "installed": "2026-12-18",
+  "language": "de-DE",
+  "last_report": "2026-W51",
+  "model": "y2",
+  "sonos": "S2",
+  "style": "running-neon",
+  "style_changed": false,
+  "system": "Madeup OS 1.2.3",
+  "update_failed": false,
+  "update_undone": false,
+  "used": [
+    "this-device",
+    "fm-radio",
+    "bluetooth",
+    "doom",
+    "scenes",
+    "alarms",
+    "sleep-timer",
+    "lyrics",
+    "search",
+    "grouping"
+  ],
+  "version": "0.0.5"
+}

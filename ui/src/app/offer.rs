@@ -5,7 +5,8 @@
 //!
 //! Nobody asked for the page, so a press meant for what it covers must not
 //! answer it. It waits until the keys have been left alone for a while, and
-//! takes no answer until it has been in sight for a moment.
+//! takes no answer until it has been in sight for a moment. The question
+//! about usage statistics (`usage.rs`) comes up under the same guard.
 //!
 //! Not Now is an answer until the next look on schedule, which offers the
 //! version again. The host starts its week to that look once `offer_open`
@@ -15,7 +16,7 @@
 use super::*;
 
 /// Seconds the keys are left alone before an offer comes up.
-const QUIET: f32 = 5.0;
+pub(super) const QUIET: f32 = 5.0;
 /// Seconds an offer is in sight before it takes an answer.
 const SEEN: f32 = 1.0;
 /// The most that one tick adds to that. Lighting a dark screen can hold the
@@ -56,6 +57,9 @@ impl App {
         if update == self.update {
             return;
         }
+        if matches!((&self.update, &update), (Update::Working(_), Update::Failed(_))) {
+            self.usage_note(usage::FAILED);
+        }
         self.update = update;
         // The offer goes once there is nothing left to offer or to follow.
         if !matches!(self.update, Update::Available(_) | Update::Working(_) | Update::Failed(_)) && self.offer_in_front() {
@@ -83,7 +87,12 @@ impl App {
     /// The offer is in front, but not for long enough that a press can be an
     /// answer to it.
     pub(super) fn offer_unseen(&self) -> bool {
-        self.offer_in_front() && self.offer.seen.is_none_or(|s| s < SEEN)
+        self.unasked_in_front() && self.offer.seen.is_none_or(|s| s < SEEN)
+    }
+
+    /// A page that opened by itself is in front.
+    fn unasked_in_front(&self) -> bool {
+        matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::UpdateOffer | Kind::UsageAsk))
     }
 
     fn offer_in_front(&self) -> bool {
@@ -91,11 +100,11 @@ impl App {
     }
 
     /// Nothing would be cut short by an offer: no game, keyboard or slider
-    /// is in front, no alarm sounds, the keys are not locked, and Now
-    /// Playing is not being kept on the screen, dimmed, which goes dark
-    /// with any other page on it.
-    fn offer_fits(&self) -> bool {
-        let busy = matches!(self.top(), Screen::Game | Screen::Entry(_) | Screen::Slider(_) | Screen::Picker(_));
+    /// is in front, no question is being answered, no alarm sounds, the keys
+    /// are not locked, and Now Playing is not being kept on the screen,
+    /// dimmed, which goes dark with any other page on it.
+    pub(super) fn offer_fits(&self) -> bool {
+        let busy = matches!(self.top(), Screen::Game | Screen::Entry(_) | Screen::Slider(_) | Screen::Picker(_)) || self.usage_asking();
         let kept = self.shade(self.offer.untouched) == Shade::Dim;
         !busy && !kept && !self.locked && self.ringing().is_none()
     }
@@ -105,7 +114,10 @@ impl App {
     pub(super) fn tick_offer(&mut self, real_dt: f32) -> bool {
         self.offer.untouched += real_dt;
         // The tick that first finds it in sight holds the wait before it.
-        self.offer.seen = (self.offer_in_front() && !self.dimmed).then(|| self.offer.seen.map_or(0.0, |s| s + real_dt.min(SEEN_STEP)));
+        self.offer.seen = (self.unasked_in_front() && !self.dimmed).then(|| self.offer.seen.map_or(0.0, |s| s + real_dt.min(SEEN_STEP)));
+        if self.tick_usage(real_dt, self.offer.untouched) {
+            return true;
+        }
         if !self.offer.waiting || !matches!(self.update, Update::Available(_)) {
             // It may still come up after a look that is under way.
             self.offer.waiting &= matches!(self.update, Update::Checking);
@@ -130,7 +142,7 @@ impl App {
             return Some(self.offer.seen.map_or(0.01, |s| (SEEN - s).clamp(0.01, SEEN_STEP)));
         }
         let due = self.offer.waiting && matches!(self.update, Update::Available(_)) && self.offer_fits();
-        due.then(|| (QUIET - self.offer.untouched).max(0.01))
+        due.then(|| (QUIET - self.offer.untouched).max(0.01)).or_else(|| self.usage_wake(self.offer.untouched))
     }
 }
 

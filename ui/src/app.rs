@@ -359,6 +359,8 @@ mod outputs;
 mod rest;
 pub use local_room::{LocalMemory, LocalOut, LocalRow, LOCAL_UUID};
 mod scene_edit;
+mod usage;
+pub use usage::{Day, Usage};
 
 mod style_id {
     use serde::{Deserialize, Deserializer, Serializer};
@@ -1100,6 +1102,7 @@ pub struct App {
     /// The color each rating icon was last cut in, and the least size.
     rating_colors: HashMap<ImageId, (u32, u8, usize)>,
     offer: offer::Offer,
+    usage: usage::Statistics,
 }
 
 fn hash(text: &str) -> ImageId {
@@ -1370,6 +1373,7 @@ impl App {
             row_glyphs: crate::row_glyph::Tinted::default(),
             rating_colors: HashMap::new(),
             offer: Default::default(),
+            usage: Default::default(),
         };
         app.settings.style %= style::ALL.len();
         app.room = app.settings.room.clone();
@@ -1445,6 +1449,11 @@ impl App {
         self.charging
     }
 
+    /// The battery's charge, 0 to 1, where it is known.
+    pub fn battery(&self) -> Option<f32> {
+        self.battery
+    }
+
     fn display_sleep(&self, docked: bool) -> u32 {
         if docked { self.settings.display_sleep_docked } else { self.settings.display_sleep }
     }
@@ -1483,7 +1492,9 @@ impl App {
     }
 
     pub fn take_requests(&mut self) -> Vec<Request> {
-        std::mem::take(&mut self.requests)
+        let requests = std::mem::take(&mut self.requests);
+        self.usage_asked(&requests);
+        requests
     }
 
     /// Now Playing is about to move: a record out of its sleeve goes back
@@ -1774,6 +1785,8 @@ impl App {
             Kind::Output => Key::SayOutput,
             Kind::AboutSonora => Key::SayAboutPocketWords,
             Kind::Licenses => Key::SayLicensesWords,
+            Kind::Usage => Key::SayUsage,
+            Kind::UsageAsk => Key::UsageAsk,
             Kind::UpdateOffer => {
                 let Update::Available(version) = &self.update else { return None };
                 return Some(strings::fill(self.t(Key::AppUpdateWords), &[("version", version)]));
@@ -1848,6 +1861,7 @@ impl App {
             Kind::LocalRefused(detail) | Kind::Said(detail) => return detail.clone(),
             Kind::About => return self.about_prose(),
             Kind::Licenses => return crate::notices::words().to_owned(),
+            Kind::UsageSent => return self.usage_sent(),
             Kind::UpdateChanges => return crate::notices::changes(&self.update_changes, |version| strings::fill(self.t(Key::VersionOf), &[("version", version)])),
             Kind::Library(household) => {
                 let error = self.library.get(household).and_then(|l| l.get("index_error")).and_then(|v| v.as_str()).unwrap_or("").to_owned();
@@ -3760,11 +3774,16 @@ impl App {
                 }),
                 Entry::opens_plain(format!("{} ({})", t(Key::Language), strings::LOCALE_NAMES[strings::locale_index(&self.settings.locale)]), Kind::Languages)
                     .with(Action::Open(Kind::Languages, t(Key::Language).to_owned())),
+            ]
+            .into_iter()
+            .chain(self.usage_row())
+            .chain([
                 // A developer's switch, named as developers name it.
                 Entry::new("Debug", Action::Debug).value(self.on_off(self.settings.debug)).say(t(Key::SayDebugWords)),
                 Entry::opens_plain(t(Key::TurnOff), Kind::PowerAsk(false)),
                 Entry::opens_plain(t(Key::Restart), Kind::PowerAsk(true)),
-            ],
+            ])
+            .collect(),
             Kind::Account => match (&self.account_token, &self.account) {
                 (Some((_, true)), signed) => vec![Entry { dim: true, ..Entry::new(t(if matches!(signed, Some((true, _))) { Key::Loading } else { Key::SigningIn }), Action::None) }],
                 (_, Some((true, _))) => vec![Entry::new(t(Key::SignOut), Action::AccountSignOut)],
@@ -3929,6 +3948,7 @@ impl App {
                 rows.extend(self.speaker_update_rows());
                 rows
             }
+            Kind::Usage | Kind::UsageAsk => self.usage_rows(&list.kind),
             Kind::UpdateOffer => match &self.update {
                 Update::Available(version) => self
                     .changes_row()
@@ -3963,7 +3983,7 @@ impl App {
                 row(p.host.clone(), t(Key::Address));
                 rows
             }
-            Kind::About | Kind::AboutSonora | Kind::Licenses | Kind::UpdateChanges => Vec::new(),
+            Kind::About | Kind::AboutSonora | Kind::Licenses | Kind::UpdateChanges | Kind::UsageSent => Vec::new(),
             _ => Vec::new(),
         }
     }
@@ -8908,6 +8928,7 @@ impl App {
                 }
                 self.act(Action::Host(HostAction::InstallUpdate), Kind::Updates);
             }
+            Action::Usage(share) => self.usage_answer(share),
             Action::LyricsAgree => {
                 self.settings.lyrics_agreed = true;
                 self.changed_settings();

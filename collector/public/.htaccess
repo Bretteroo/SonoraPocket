@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# Everything is answered by index.php, but for what the host needs to renew
+# the certificate.
+Require all granted
+RewriteEngine On
+RewriteRule ^\.well-known/ - [L]
+RewriteRule ^index\.php$ - [L]
+RewriteRule ^ index.php [L]
+
+# The totals page's password, which Apache keeps from PHP otherwise.
+SetEnvIf Authorization "(.+)" HTTP_AUTHORIZATION=$1

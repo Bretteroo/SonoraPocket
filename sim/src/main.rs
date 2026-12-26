@@ -27,6 +27,9 @@
 //!   --fm              the player has an FM tuner, and "This device" to
 //!                     play it in: a search finds made-up stations at once
 //!   --fm-slow         the same, with a search that stays part way
+//!   --usage on        the owner shares usage statistics (unsaid: does not),
+//!                     or with `ask` the question whether to is in front.
+//!                     Nothing is ever sent from here
 //!   --settings FILE   keep settings in this file
 //!   --style ID        start in this style (basic-black, city-lights, ...)
 //!   --locale TAG      start in this language
@@ -356,6 +359,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         host.app.set_update(sonora_ui::app::Update::Available(version.clone()));
     }
+    let usage = value("--usage").map(String::as_str);
+    let share = match usage {
+        Some("on") => Some(true),
+        Some("ask") => None,
+        None => Some(false),
+        Some(other) => return Err(format!("--usage takes on or ask, not {other}").into()),
+    };
+    host.app.set_usage(sonora_ui::app::Usage { share, ..Default::default() }, true);
+    host.app.set_installed(Some("2026-12-23".into()));
     if flag("--fm") || flag("--fm-slow") {
         host.app.set_local_player();
         host.app.set_tuner();
@@ -404,6 +416,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(message) = value("--push").filter(|_| backend.is_none()) {
             let event = sonora_client::parse_message(message).ok_or_else(|| format!("not a message the app takes: {message}"))?;
             host.app.event(event);
+            wait(&mut host, settle);
+        }
+        if usage == Some("ask") {
+            host.app.ask_usage();
             wait(&mut host, settle);
         }
         let at: Option<f32> = value("--at").map(|v| v.parse()).transpose()?;

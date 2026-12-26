@@ -35,7 +35,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use sonora_runtime::foreground::Slot;
 use sonora_runtime::linux;
-use sonora_runtime::device::{BluetoothRadio, Device, Headphones, Key, KeyMap, Network, OtherApp, Panel, Platform, SoundCard, System, Tuner};
+use sonora_runtime::device::{BluetoothRadio, Clock, Device, Headphones, Key, KeyMap, Network, OtherApp, Panel, Platform, SoundCard, System, Tuner};
 use sonora_ui::device::Profile;
 
 /// The click wheel, the navigation buttons, the power key and the keypad.
@@ -110,6 +110,10 @@ impl Device for Y2 {
 
     fn system(&self) -> Option<System> {
         system::here()
+    }
+
+    fn clock(&self) -> Clock {
+        system::clock()
     }
 
     fn system_name(&self) -> Option<&'static str> {
