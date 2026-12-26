@@ -36,10 +36,12 @@ mod paint;
 pub mod pictures;
 mod spread;
 mod stage;
+mod sun;
 mod threads;
 mod waves;
 mod wheel;
 mod whole;
 
-pub use kept::let_go;
+pub use kept::{let_go, shared};
 pub use stage::*;
+pub use sun::sunlight;

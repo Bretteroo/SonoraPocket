@@ -48,6 +48,9 @@
 //!                    key, drawn a frame at a time at sixty a second
 //!   --settle SECONDS  with --snapshot: how long to wait for the backend
 //!                     after each key (default 1.5)
+//!   --clock SECONDS   with --snapshot or --film, and no backend: the moment it
+//!                     is, after 1970 began in UTC, for a style that goes by
+//!                     the sun (unsaid: 21:41:30 on a Sunday at home)
 //!   --boot-at SECONDS with --snapshot: show the screen coming on, this
 //!                     long after it starts
 //!   --film FOLDER     with --snapshot's --keys: write numbered frames, thirty
@@ -99,6 +102,9 @@ use winit::window::{Window, WindowId};
 /// The player redraws at about this rate while something moves.
 const FRAME: Duration = Duration::from_millis(16);
 const WINDOW_SCALE: u32 = 2;
+/// The moment it is for the made-up household in a picture or a film, so its
+/// frames are the same each time: 21:41:30 on a Sunday.
+const MOMENT: i64 = 1_797_198_090;
 
 /// The app and where its requests go.
 struct Host {
@@ -114,6 +120,8 @@ struct Host {
     /// Answers of the made-up household put in its place for a film: the
     /// start of a path, and the body to answer with.
     staged: Vec<(String, String)>,
+    /// The moment a snapshot or a film is of, without a backend.
+    moment: i64,
 }
 
 impl Host {
@@ -301,7 +309,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(id) => sonora_ui::device::by_id(id).ok_or_else(|| format!("no player {id}; known: {}", sonora_ui::device::ALL.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")))?,
         None => sonora_ui::device::ALL[0],
     };
-    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None, bluetooth: None, fm_slow: flag("--fm-slow"), staged: Vec::new() };
+    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None, bluetooth: None, fm_slow: flag("--fm-slow"), staged: Vec::new(), moment: MOMENT };
+    if let Some(moment) = value("--clock") {
+        host.moment = moment.parse()?;
+        host.app.set_clock(host.moment);
+    }
     host.app.set_can_sleep(true);
     if let Some(file) = value("--stage") {
         let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(file)?)?;
@@ -472,7 +484,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // A fixed moment, so the made-up household's frames are the
             // same each time: 21:41:30 on a Sunday.
             host.app.set_time(21, 41);
-            host.app.set_clock(1_797_198_090);
+            host.app.set_clock(host.moment);
         }
         host.app.tick(0.0);
         if let Some(at) = value("--boot-at") {
@@ -526,7 +538,7 @@ fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::err
         send(&mut host, &state)?;
     }
     host.app.set_time(21, 41);
-    host.app.set_clock(1_797_198_090);
+    host.app.set_clock(host.moment);
     let settle = |host: &mut Host| {
         for _ in 0..120 {
             host.pump();
@@ -542,7 +554,7 @@ fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::err
             filming = true;
             // A fixed moment, as a snapshot has.
             host.app.set_time(21, 41);
-            host.app.set_clock(1_797_198_090);
+            host.app.set_clock(host.moment);
             host.app.tick(0.0);
         } else if step == "firmware" {
             let wifi = Wifi { needed: true, fresh: true, ..Default::default() };

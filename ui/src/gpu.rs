@@ -65,6 +65,9 @@ struct Slot {
     h: u32,
 }
 
+/// The place of what was left out.
+const NOWHERE: Slot = Slot { x: 0, y: 0, w: 0, h: 0 };
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct MaskKey {
     stroke: bool,
@@ -135,13 +138,12 @@ impl Default for Tessellator {
 
 impl Tessellator {
     pub fn new() -> Tessellator {
-        let empty = Slot { x: 0, y: 0, w: 0, h: 0 };
         let mut t = Tessellator {
             shelves: Shelves::new(),
             glyphs: Quickly::default(),
             masks: HashMap::new(),
-            white: empty,
-            disc: empty,
+            white: NOWHERE,
+            disc: NOWHERE,
             vertices: Vec::new(),
             batches: Vec::new(),
             uploads: Vec::new(),
@@ -186,15 +188,21 @@ impl Tessellator {
     /// Turn a draw list into vertices and batches, and add what the atlas
     /// still lacks to `uploads`.
     pub fn build(&mut self, list: &DrawList, fonts: &Fonts) {
-        if self.try_build(list, fonts).is_err() {
-            // The atlas filled up. Start it over and lay this frame out
-            // again; one frame's worth always fits.
+        // Each time the atlas fills up, start it over and lay this frame out
+        // again. One frame's letters and shapes always fit. The shades some
+        // letters stand in are large: they get half of it at the most, and
+        // none if the rest needs more than the other half.
+        let mut shades = [Some(ATLAS_SIZE / 2), Some(0)].into_iter();
+        let mut built = self.try_build(list, fonts, None);
+        while let (Err(Full), Some(shades)) = (&built, shades.next()) {
             self.start_over();
-            let _ = self.try_build(list, fonts);
+            built = self.try_build(list, fonts, shades);
         }
     }
 
-    fn try_build(&mut self, list: &DrawList, fonts: &Fonts) -> Result<(), Full> {
+    /// `shades` is how far down the atlas shades may go, if not as far as
+    /// everything else.
+    fn try_build(&mut self, list: &DrawList, fonts: &Fonts, shades: Option<u32>) -> Result<(), Full> {
         self.vertices.clear();
         self.batches.clear();
         self.clip = None;
@@ -222,9 +230,14 @@ impl Tessellator {
                 }
                 Cmd::Glyph { x, y, key, color } => {
                     let slot = match self.glyphs.get(&key) {
+                        Some(Slot { w: 0, .. }) => continue,
                         Some(slot) => *slot,
                         None => {
                             let Some(bitmap) = fonts.bitmap(key) else { continue };
+                            if key.shade > 0 && shades.is_some_and(|end| self.shelves.y + bitmap.h > end) {
+                                self.glyphs.insert(key, NOWHERE);
+                                continue;
+                            }
                             let slot = self.shelves.take(bitmap.w, bitmap.h).ok_or(Full)?;
                             self.uploads.push(Upload { x: slot.x, y: slot.y, w: bitmap.w, h: bitmap.h, data: bitmap.data.clone() });
                             self.glyphs.insert(key, slot);
@@ -490,5 +503,30 @@ mod tests {
         t.build(&list, &fonts);
         assert!(t.reset);
         assert!(t.vertices.len() > 600);
+    }
+
+    #[test]
+    fn a_page_with_too_many_shades_still_has_all_its_letters() {
+        for (sizes, some) in [(12..28, true), (12..42, false)] {
+            let mut fonts = Fonts::new();
+            let mut list = DrawList::default();
+            for size in sizes {
+                fonts.draw(&mut list, "The quick brown fox jumps over 1234567890 lazy dogs", 0.0, 40.0, crate::text::TextStyle { size: size as f32, weight: 400, color: Color::WHITE });
+            }
+            let letters: Vec<(GlyphKey, Cmd)> = list.cmds.iter().filter_map(|cmd| if let Cmd::Glyph { key, .. } = *cmd { Some((key, cmd.clone())) } else { None }).collect();
+            list.cmds.clear();
+            fonts.make_shades(letters.iter().map(|(key, _)| *key), true);
+            list.cmds.extend(letters.iter().map(|(key, _)| Cmd::Glyph { x: 0, y: 0, key: key.shade(true), color: Color::BLACK }));
+            list.cmds.extend(letters.iter().map(|(_, cmd)| cmd.clone()));
+            let mut t = Tessellator::new();
+            t.build(&list, &fonts);
+            assert!(letters.iter().all(|(key, _)| t.glyphs[key].w > 0));
+            let shades = t.vertices.len() / 6 - letters.len();
+            assert!(shades < letters.len() && some == (shades > 0), "{shades} shades for {} letters", letters.len());
+            // And the next frame has nothing to do over.
+            t.uploaded();
+            t.build(&list, &fonts);
+            assert!(t.uploads.is_empty() && !t.reset && t.vertices.len() / 6 == letters.len() + shades);
+        }
     }
 }

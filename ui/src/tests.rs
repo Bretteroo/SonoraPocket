@@ -4150,6 +4150,46 @@ fn a_still_style_has_no_light_on_its_arc() {
 }
 
 #[test]
+fn light_type_over_a_picture_lighter_than_others_stands_in_a_shade() {
+    use crate::draw::Cmd;
+    let mut fonts = Fonts::new();
+    let mut drawn = |style: &str, inputs: &[Input]| {
+        let mut app = app();
+        app.settings.style = crate::style::index_of(style).unwrap();
+        app.refresh(|_| false);
+        keys(&mut app, inputs);
+        for _ in 0..4 {
+            app.tick(0.5);
+        }
+        let mut frame = DrawList::default();
+        app.draw(&mut frame, &mut fonts);
+        frame.cmds
+    };
+    let is_shade = |cmd: &Cmd| matches!(cmd, Cmd::Glyph { key, .. } if key.shade > 0);
+    assert!(!drawn("first-snow", &[]).iter().any(is_shade));
+    // A list's page has a pane of glass, and Now Playing none.
+    for (inputs, which, reach) in [(&[][..], 1, 7), (&[Input::Select][..], 2, 20)] {
+        let cmds = drawn("low-orbit", inputs);
+        let (mut light, mut dark) = (0, 0);
+        for (at, cmd) in cmds.iter().enumerate().filter(|(_, cmd)| !is_shade(cmd)) {
+            let Cmd::Glyph { x, y, key, color } = *cmd else { continue };
+            // All of a run's are under all of its letters.
+            let before = cmds[..at].iter().rev().skip_while(|cmd| matches!(cmd, Cmd::Glyph { .. }) && !is_shade(cmd)).take_while(|cmd| is_shade(cmd));
+            let mut shades = before.filter(|cmd| matches!(cmd, Cmd::Glyph { x: left, y: top, key: of, .. } if (left + reach, top + reach) == (x, y) && *of == crate::text::GlyphKey { shade: which, ..key }));
+            if crate::style::luminance(color) >= 0.18 {
+                assert!(shades.next().is_some(), "{cmd:?} has none");
+                light += 1;
+            } else {
+                assert!(shades.next().is_none(), "{cmd:?} has one");
+                dark += 1;
+            }
+        }
+        assert!(light > 40, "{light} letters");
+        assert!(which == 1 || dark > 0, "a tag with dark letters");
+    }
+}
+
+#[test]
 fn a_style_in_motion_goes_on_from_the_one_before() {
     let mut app = app();
     let mut wear = |name: &str| {

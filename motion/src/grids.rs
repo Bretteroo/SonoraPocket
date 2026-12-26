@@ -12,7 +12,6 @@ pub const USUAL: f32 = 2.0;
 
 pub fn of(name: &str) -> f32 {
     match name {
-        "loworbit" => 1.0,
         "silk" => 3.0,
         _ => USUAL,
     }

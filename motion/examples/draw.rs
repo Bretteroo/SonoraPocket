@@ -104,6 +104,7 @@ fn main() {
             screen: (W as u32, H as u32),
             time: one(job, "time"),
             hours: v2(hours[0], hours[1]),
+            sun: vector(job, "sun"),
             page: list(job, "page"),
             mv,
             place,

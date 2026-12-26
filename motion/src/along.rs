@@ -485,6 +485,7 @@ mod tests {
             screen: (480, 360),
             time: 0.0,
             hours: v2(0.0, 0.0),
+            sun: V3::ZERO,
             page: nothing,
             mv: nothing,
             place: 0.0,

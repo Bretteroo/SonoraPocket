@@ -54,6 +54,9 @@ pub struct Style {
     pub quiet: f32,
     pub hush: f32,
     pub foot: f32,
+    /// How strong a shade of the ground the type stands in, over a picture
+    /// that is lighter than others are.
+    pub shade: f32,
     /// The backdrop behind a list, as a JPEG the size of the screen.
     pub wall: Option<&'static [u8]>,
     /// The backdrop behind anything else.
@@ -81,7 +84,7 @@ pub fn calm_id(index: usize) -> ImageId {
     wall_id(index) | 1
 }
 
-fn luminance(c: Color) -> f32 {
+pub(crate) fn luminance(c: Color) -> f32 {
     let part = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
     0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
 }

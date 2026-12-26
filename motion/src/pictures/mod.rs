@@ -142,6 +142,7 @@ by_hand! {
     slotcanyon
     inkwater
     fiberoptic
+    loworbit
     // Sonora Pocket's own, which Sonora has since taken up.
     trails
 }

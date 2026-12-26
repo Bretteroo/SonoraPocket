@@ -60,12 +60,15 @@ pub struct GlyphKey {
     pub glyph: u16,
     pub size_steps: u16,
     pub weight: u16,
+    /// Which of its shades it is, by its place in `SHADES` and one more; the
+    /// letter itself is 0.
+    pub shade: u8,
 }
 
 impl Hash for GlyphKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let GlyphKey { font, glyph, size_steps, weight } = *self;
-        state.write_u64(u64::from(font) << 48 | u64::from(glyph) << 32 | u64::from(size_steps) << 16 | u64::from(weight));
+        let GlyphKey { font, glyph, size_steps, weight, shade } = *self;
+        state.write_u64(u64::from(font) << 56 | u64::from(shade) << 48 | u64::from(glyph) << 32 | u64::from(size_steps) << 16 | u64::from(weight));
     }
 }
 
@@ -92,6 +95,21 @@ impl Hasher for Quick {
 
 /// A map whose keys it hashes.
 pub type Quickly<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
+
+impl GlyphKey {
+    /// What this letter's shade is kept under, over a pane of glass or on a
+    /// `bare` picture.
+    pub fn shade(self, bare: bool) -> GlyphKey {
+        GlyphKey { shade: u8::from(bare) + 1, ..self }
+    }
+}
+
+/// The shades a letter may stand in, as CSS has the blurs they are laid over
+/// each other with, on CR300's screen: over a pane of glass, and where there
+/// is none. And how far each reaches past its letter here, in pixels.
+const SHADES: [(&[f32], u32); 2] = [(&[2.0, 3.0, 6.0], 7), (&[2.0, 3.0, 6.0, 10.0, 18.0], 20)];
+/// How large things are here against CR300's.
+const AGAINST: f32 = 0.8;
 
 /// A glyph's coverage, one byte per pixel.
 pub struct GlyphBitmap {
@@ -265,6 +283,50 @@ fn fill<F: Font>(face: &F, id: GlyphId, outline: Outline, size: f32) -> Cached {
     Cached { left: bounds.min.x.floor() as i32, top: bounds.min.y.floor() as i32, bitmap: Some(GlyphBitmap { w, h, data }) }
 }
 
+/// A letter blurred, once for each of `blurs`, and all of that laid over each
+/// other, on a picture that goes `reach` past the letter on every side. (In
+/// whole numbers, which a small processor adds up four at a time.)
+fn shaded(letter: &GlyphBitmap, blurs: &[f32], reach: u32) -> GlyphBitmap {
+    let (wide, high, reach) = (letter.w as usize, letter.h as usize, reach as usize);
+    let (w, h) = (wide + 2 * reach, high + 2 * reach);
+    // How much is still seen through it, out of 65,535.
+    let mut clear = vec![65_535u32; w * h];
+    for blur in blurs {
+        // (A blur in CSS spreads by half of what it is given.)
+        let spread = 0.5 * blur * AGAINST;
+        let far = ((3.0 * spread).ceil() as usize).min(reach);
+        let part = |i: usize| (-0.5 * (i as f32 / spread).powi(2)).exp();
+        let all: f32 = (1..=far).map(part).sum::<f32>() * 2.0 + 1.0;
+        // How much of a point goes to each of those around it, in 65,536ths.
+        let parts: Vec<u16> = (0..=2 * far).map(|i| (part(i.abs_diff(far)) / all * 65_536.0) as u16).collect();
+        // Across, and then down.
+        let span = wide + 2 * far;
+        let mut across = vec![0u32; span * high];
+        for (ink, row) in letter.data.chunks_exact(wide).zip(across.chunks_exact_mut(span)) {
+            for (x, &ink) in ink.iter().enumerate().filter(|(_, ink)| **ink > 0) {
+                for (to, &part) in row[x..].iter_mut().zip(&parts) {
+                    *to += u32::from(ink) * u32::from(part);
+                }
+            }
+        }
+        let across: Vec<u16> = across.iter().map(|v| (v >> 8) as u16).collect();
+        let mut sum = vec![0u32; span];
+        for y in 0..high + 2 * far {
+            sum.fill(0);
+            for from in (y.saturating_sub(2 * far)..high).take_while(|from| *from <= y) {
+                let part = parts[y - from];
+                for (sum, &ink) in sum.iter_mut().zip(&across[from * span..]) {
+                    *sum += u32::from(part) * u32::from(ink);
+                }
+            }
+            for (clear, sum) in clear[(y + reach - far) * w + reach - far..].iter_mut().zip(&sum) {
+                *clear = (*clear * (65_536 - (sum >> 16))) >> 16;
+            }
+        }
+    }
+    GlyphBitmap { w: w as u32, h: h as u32, data: clear.iter().map(|clear| ((65_535 - clear + 128) / 257) as u8).collect() }
+}
+
 /// A character of writing that runs on without spaces, where a line may
 /// break before any character.
 fn unspaced(ch: char) -> bool {
@@ -362,6 +424,24 @@ impl Fonts {
     /// The glyph's bitmap, if it has ink and is in the cache.
     pub fn bitmap(&self, key: GlyphKey) -> Option<&GlyphBitmap> {
         self.cache.get(&key).and_then(|c| c.bitmap.as_ref())
+    }
+
+    /// Have the soft shades ready that these drawn letters stand in, over a
+    /// pane of glass or on a `bare` picture, and say how far the picture of
+    /// one goes past its letter's on every side. The first frame of a page
+    /// may want a hundred, so the processor's cores share them.
+    pub fn make_shades(&mut self, of: impl Iterator<Item = GlyphKey>, bare: bool) -> i32 {
+        let (blurs, reach) = SHADES[usize::from(bare)];
+        let cache = &self.cache;
+        let mut new: HashMap<GlyphKey, Option<GlyphBitmap>> = of.map(|key| key.shade(bare)).filter(|key| !cache.contains_key(key)).map(|key| (key, None)).collect();
+        if !new.is_empty() {
+            sonora_motion::shared(new.iter_mut(), |(key, bitmap)| {
+                let letter = cache.get(&GlyphKey { shade: 0, ..*key }).and_then(|kept| kept.bitmap.as_ref());
+                *bitmap = letter.map(|letter| shaded(letter, blurs, reach));
+            });
+            self.cache.extend(new.into_iter().map(|(key, bitmap)| (key, Cached { left: 0, top: 0, bitmap })));
+        }
+        reach as i32
     }
 
     /// Drop every cached bitmap if there are too many. Call between
@@ -659,7 +739,7 @@ impl Fonts {
         if needs_shaping(text) {
             let layout = self.layout(text, style);
             for glyph in &layout.glyphs {
-                let key = GlyphKey { font: glyph.font, glyph: glyph.id.0, size_steps, weight };
+                let key = GlyphKey { font: glyph.font, glyph: glyph.id.0, size_steps, weight, shade: 0 };
                 let cached = self.cached(key, glyph.id, size);
                 if cached.bitmap.is_some() {
                     list.cmds.push(Cmd::Glyph { x: (x + glyph.x).round() as i32 + cached.left, y: (baseline - glyph.up).round() as i32 + cached.top, key, color: style.color });
@@ -673,7 +753,7 @@ impl Fonts {
             let step = self.step(prev, ch, weight);
             let (advance, kern) = step.at(size);
             pen += kern;
-            let key = GlyphKey { font: step.font, glyph: step.id.0, size_steps, weight };
+            let key = GlyphKey { font: step.font, glyph: step.id.0, size_steps, weight, shade: 0 };
             let cached = self.cached(key, step.id, size);
             if cached.bitmap.is_some() {
                 list.cmds.push(Cmd::Glyph {
@@ -719,7 +799,7 @@ impl Fonts {
         let (size, size_steps) = snap(style.size);
         let step = self.step(None, ch, style.weight);
         let (advance, _) = step.at(size);
-        let key = GlyphKey { font: step.font, glyph: step.id.0, size_steps, weight: style.weight };
+        let key = GlyphKey { font: step.font, glyph: step.id.0, size_steps, weight: style.weight, shade: 0 };
         let cached = self.cached(key, step.id, size);
         (cached.left, cached.top, cached.bitmap.as_ref(), advance)
     }
@@ -756,6 +836,28 @@ mod tests {
 
     fn style(size: f32) -> TextStyle {
         TextStyle { size, weight: 400, color: Color::WHITE }
+    }
+
+    #[test]
+    fn a_shade_is_soft_and_ends_before_its_picture_does() {
+        // Blurred once, a dot keeps all of its ink.
+        let dot = GlyphBitmap { w: 1, h: 1, data: vec![255] };
+        let one = shaded(&dot, &[6.0], 7);
+        assert_eq!((one.w, one.h), (15, 15));
+        let ink: u32 = one.data.iter().map(|&v| u32::from(v)).sum();
+        assert!((230..280).contains(&ink), "{ink}");
+        // The middle of something large is as dark as can be, and the shade is
+        // the same on every side and gone at its edges.
+        let block = GlyphBitmap { w: 30, h: 30, data: vec![255; 900] };
+        for (blurs, reach) in SHADES {
+            let all = shaded(&block, blurs, reach);
+            let (w, at) = (all.w, |x: u32, y: u32| all.data[(y * all.w + x) as usize]);
+            assert!(at(w / 2, w / 2) == 255 && at(reach, w / 2) > 200, "{} {}", at(w / 2, w / 2), at(reach, w / 2));
+            for i in 0..w {
+                assert!(at(0, i) < 4, "{} at its edge", at(0, i));
+                assert!([at(i, 0), at(w - 1, i), at(i, w - 1)].iter().all(|&v| v.abs_diff(at(0, i)) <= 1));
+            }
+        }
     }
 
     #[test]

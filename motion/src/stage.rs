@@ -34,6 +34,10 @@ pub struct Stage<'a> {
     /// The time of day, in seconds since midnight, and whether a clock goes
     /// round every twelve hours (1) or twenty-four (0).
     pub hours: V2,
+    /// Which way the sun is from the middle of the earth, one unit long: how
+    /// much toward the equator at 90 degrees east, the north pole, and the
+    /// equator at Greenwich.
+    pub sun: V3,
     /// The lens showing, a quiet page, music playing, how far through its song.
     pub page: [f32; 4],
     /// Pages deep, rows the wheel has gone, the wheel's stir, a new song's moment.

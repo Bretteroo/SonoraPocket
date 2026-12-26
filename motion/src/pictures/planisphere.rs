@@ -739,6 +739,7 @@ mod tests {
             screen: (480, 360),
             time,
             hours: v2(0.0, 1.0),
+            sun: V3::ZERO,
             page: [0.0; 4],
             mv: [1.0, rows, 0.0, 0.0],
             place: 0.0,

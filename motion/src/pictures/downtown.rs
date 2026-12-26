@@ -25,8 +25,8 @@ pub const PREPARE: Option<PrepareFn> = Some(prepare);
 /// From one avenue to the next, and half as wide as an avenue is.
 const LOT: f32 = 66.0;
 const WAY: f32 = 11.0;
-/// How far up the lines of sight begin. A building that would be taller has
-/// its roof there; Sonora's own picture shows such a one cut open.
+/// How far up the lines of sight begin, and as tall as a building gets: a
+/// taller one would be met from inside, with no roof.
 const TOP: f32 = 150.0;
 /// How far across the screen something goes for each step along the town.
 const LEAN: f32 = 0.866_025_4;

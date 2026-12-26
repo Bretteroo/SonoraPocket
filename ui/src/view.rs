@@ -9,7 +9,7 @@ use crate::drum::BASELINE_SHIFT;
 use crate::list::{Kind, STATUS_H};
 use crate::strings::{self, Key};
 use crate::style::{self, Style};
-use crate::text::{Fonts, TextStyle};
+use crate::text::{Fonts, GlyphKey, TextStyle};
 
 /// The screen's width and height, as the layout works with them.
 pub(crate) fn screen_w() -> f32 {
@@ -202,6 +202,9 @@ impl App {
         }
         if self.locked {
             self.draw_locked(list, fonts, style);
+        }
+        if style.shade > 0.0 && self.motion_frame().is_some() {
+            self.shade_type(list, fonts, style, ground.0);
         }
         if let Some(boot) = &self.boot {
             boot.draw(list, fonts, self.setup.as_ref().map_or(0.0, |s| s.lift()));
@@ -586,6 +589,40 @@ impl App {
                 list.fill(Rect::new(from + i as f32 * STEP, 0.0, STEP, h), 0.0, ground(style.hush * stage * k));
             }
             list.fill(Rect::new(to, 0.0, w - to, h), 0.0, ground(style.hush * stage));
+        }
+    }
+
+    /// Give the type drawn since `from` a soft shade of the ground to stand
+    /// in, if the style has that: a wider one on a page without a pane of
+    /// glass. What is written dark on something light stands on that,
+    /// and gets none.
+    fn shade_type(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, from: usize) {
+        use crate::draw::Cmd;
+        let bare = !matches!(self.top(), Screen::List(_));
+        let drawn = list.cmds.split_off(from);
+        // (Most of a page is in a few colors.)
+        let mut known = (Color::WHITE, true);
+        let lit: Vec<Option<GlyphKey>> = drawn
+            .iter()
+            .map(|cmd| {
+                let Cmd::Glyph { key, color, .. } = *cmd else { return None };
+                if color != known.0 {
+                    known = (color, style::luminance(color) >= 0.18);
+                }
+                known.1.then_some(key)
+            })
+            .collect();
+        let reach = fonts.make_shades(lit.iter().flatten().copied(), bare);
+        let mut lit = lit.into_iter();
+        for run in drawn.chunk_by(|a, b| matches!((a, b), (Cmd::Glyph { .. }, Cmd::Glyph { .. }))) {
+            for (cmd, lit) in run.iter().zip(&mut lit) {
+                let (Cmd::Glyph { x, y, color, .. }, Some(key)) = (cmd, lit) else { continue };
+                // (The lesser inks see through what they are drawn on, but
+                // their shade is as strong as any.)
+                let there = (color.a / style.faint).min(1.0);
+                list.cmds.push(Cmd::Glyph { x: x - reach, y: y - reach, key: key.shade(bare), color: style.ground_bottom.alpha(style.shade * there) });
+            }
+            list.cmds.extend_from_slice(run);
         }
     }
 

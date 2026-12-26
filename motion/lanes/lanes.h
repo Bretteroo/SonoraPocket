@@ -58,7 +58,7 @@ typedef struct { float x, y, z, w; } sv4;
 struct photo { int w, h; const uint8_t *px; };
 struct stage {
   float time, place, spin, seed, photoOn;
-  float hours[2], pan[2];
+  float hours[2], sun[3], pan[2];
   float page[4], move[4], art[4], ring[4], tune[4], look[4], rim[4], coverLook[4];
   float ground[3], c0[3], c1[3], c2[3], c3[3], c4[3], c5[3];
   // Tables: random numbers, how light is shown, and what is drawn from.

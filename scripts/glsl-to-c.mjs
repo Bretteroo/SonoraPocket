@@ -53,7 +53,7 @@ const VEC = { 1: 'float', 2: 'vec2', 3: 'vec3', 4: 'vec4' }
 /** What a picture is told (pictures.js, HEAD). In C each is a field of
  *  `stage` of the same name, less its u_. */
 const UNIFORMS = {
-  u_time: 'float', u_place: 'float', u_spin: 'float', u_seed: 'float', u_photoOn: 'float', u_hours: 'vec2', g_pan: 'vec2', u_page: 'vec4', u_move: 'vec4', u_art: 'vec4', u_ring: 'vec4',
+  u_time: 'float', u_place: 'float', u_spin: 'float', u_seed: 'float', u_photoOn: 'float', u_hours: 'vec2', u_sun: 'vec3', g_pan: 'vec2', u_page: 'vec4', u_move: 'vec4', u_art: 'vec4', u_ring: 'vec4',
   u_tune: 'vec4', u_look: 'vec4', u_rim: 'vec4', u_coverLook: 'vec4', u_ground: 'vec3', u_c0: 'vec3', u_c1: 'vec3', u_c2: 'vec3', u_c3: 'vec3', u_c4: 'vec3', u_c5: 'vec3',
 }
 /** The numbers every picture has (pictures.js, HEAD), as motion/src/lanes.h

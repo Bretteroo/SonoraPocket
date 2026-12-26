@@ -76,7 +76,7 @@ const drawing = await import(pathToFileURL(join(theme, 'pictures.js')).href)
 // player draws quicker that way (motion/src/pictures/). These say which of
 // Sonora's own each was made from, so that a change there is not missed.
 const CARRIED_OVER = {
-  HEAD: 'f890564f0259ada2', FOOT: 'efe16c6868fa63e2',
+  HEAD: '8979322e9bc2002f', FOOT: 'efe16c6868fa63e2',
   lights: 'a24842b8b619e330', field: '06b868361e1d4020', warp: '3490ebb3b1496f82', city: '06fef557c8aae6c8', cumulus: 'b61ffef111beb096', pool: '101659e61913c87d',
   ridges: '964025ad0e4eedcd', shore: 'e6b37f64c784672b', rain: '072dee30ca867ee2', snow: '26007a265773a03c', mobile: 'b1ebfeb6471db5d3', glass: '30476cefc194e242',
   pointillist: '511397e594ab6f56', curtain: 'd87b4243fbfc8084', scales: 'b7d627319d8253d7', planisphere: '04fb4b83e6e58720', linkedrings: 'a1b2f1d97f5b9fe0',
@@ -85,7 +85,7 @@ const CARRIED_OVER = {
   peloton: '56f15e79c986a333', serpent: 'd2d04dc0eff353d1', record: '26999717b50c824f', tiles: 'a22cbc2b2e6a5f75', halftone: '1b13f31bab165880', scope: '4b591f4852e6981c',
   orrery: '39fc28aac213f7c1', donuts: '16ce49afaf45082a', azulejos: '5655b70f437d5633', kites: '4f5f1d0852e78ca2', snapshots: '878c7326df1149ae', seigaiha: 'f78c549d2d4fea71',
   patchwork: 'af5fbe767e84704d', dancefloor: '2e72918b360abc32', balloons: '5328da735057375d', bauhaus: '1a28fc167b231ce9', saturn: 'abd8bdf98048d858',
-  solarflare: 'fcb1751f96ae6308', nightflight: '60f693b095ffe92a', rushhour: '76786a02655bec24', downtown: '8ddb70a1fb0d46e4', firstclass: '5012485c853fa568',
+  solarflare: 'fcb1751f96ae6308', nightflight: '60f693b095ffe92a', rushhour: '76786a02655bec24', downtown: 'b97ccbeaaf8acf20', firstclass: '5012485c853fa568',
   moonlight: '3409b2a1055e677b', lateshow: 'f25cb79c07163bf8', nightcab: '63800fa8727c9be1', laser: '28e044c41ff6b8c6', nighttrain: 'd324803d966cb602',
   synthwave: '1ba32f28ede228a0', headsup: '426a65322e3c5c95', incense: 'e6344324b41d874b', lava: 'f5773e5c3a8b2d90', holofoil: '4e8bd903ee0f4557', dapple: 'da6b64588cf20490',
   maelstrom: '1c373783f302a72f', inkwash: '7682bbfda602d308', slipstream: '756772b6e5ff8ba2', seasparkle: '8fd16ff064b3f7d3', plumage: 'e4aa81ce24cd64e7',
@@ -95,6 +95,7 @@ const CARRIED_OVER = {
   conservatory: '4928fd5e21de5962', jellies: 'fa9eccd68808dc43', parasol: '3c411de435f3127e', earthrise: '229490700178616a', lanterns: '59cb0d75aef7c0a4',
   windowcat: '62e3a7e72b597699', nixie: '3b8602f43b975714', cloudnine: 'c5e2de005c890b34', cloudsea: '22b5baf5a8d6bce0',
   loxodrome: '488d2486b6f948e1', chiffon: 'ac7641175e4f4cd3', rainrings: 'b19f754ec0f46eac', slotcanyon: '485aa5eb3d91b41d', inkwater: 'ce0acd6ddbda4180', fiberoptic: '4668d2bf02a5baf5',
+  loworbit: '0f00bada9953c1f2',
 }
 /** Whether a program is the one it was carried over from, comments aside. */
 function known(name, source) {
@@ -187,7 +188,11 @@ for (const style of sonora.STYLES) {
     }
     const pane = /fill-opacity="([\d.]+)"/.exec(decodeURIComponent(tokens['--c3-glass-pic'] || '').replaceAll("'", '"'))
     if (!pane) throw new Error(`${style.id}: the glass of its lens is not where it was (styles.js, --c3-glass-pic)`)
-    entry.veils = [Number(pane[1]), ...(style.drawn ? [read('--c3-quiet', 'its quiet'), read('--c3-hush', 'its hush'), paint.words || 0] : [0, 0, 0])]
+    entry.veils = [Number(pane[1]), ...(style.drawn ? [read('--c3-quiet', 'its quiet'), read('--c3-hush', 'its hush'), paint.words || 0] : [0, 0, 0]), paint.halo || 0]
+    // The shade its type stands in, if it has one: how soft that is, over the
+    // glass and where there is none, is in ui/src/text.rs.
+    const soft = (name) => (tokens[name] || '').split('px').slice(0, -1).map((part) => part.split(' ').at(-1)).join(' ')
+    if (paint.halo && (soft('--c3-halo') !== '2 3 6' || soft('--c3-halo-bare') !== '2 3 6 10 18')) throw new Error(`${style.id}: the shade of its type has changed (styles.js, --c3-halo)`)
   }
   // A style in motion: its picture, the six colors it is drawn in, its
   // bound of lightness, the light on the lens's rim, what it takes from the

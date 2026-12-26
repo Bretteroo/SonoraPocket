@@ -42,6 +42,7 @@ pub mod lanterns;
 pub mod lava;
 pub mod lie;
 pub mod lights;
+pub mod loworbit;
 pub mod loxodrome;
 pub mod maelstrom;
 pub mod marbled;

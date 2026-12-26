@@ -147,7 +147,7 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
         }
 
         let veil = |i: usize| style["veils"][i].as_f64().unwrap_or(0.0);
-        let (glass, quiet, hush, foot) = (veil(0), veil(1), veil(2), veil(3));
+        let (glass, quiet, hush, foot, shade) = (veil(0), veil(1), veil(2), veil(3), veil(4));
         // Where no picture is drawn the ground runs from head to foot.
         let (top, bottom) = match style["still"].as_array() {
             Some(still) => (color(still[0].as_str().unwrap()), color(still[1].as_str().unwrap())),
@@ -214,7 +214,7 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
         writeln!(code, "pub const {ident}: usize = {};", rows.lines().count()).unwrap();
         writeln!(
             rows,
-            "    Style {{ id: {id:?}, name: {:?}, light: {}, ground_top: {top}, ground_bottom: {bottom}, ink: {}, accent: {}, accent_from_cover: {}, dim: {:.2}, faint: {:.2}, band_fill: {}, band_line: {}, picture: {picture}, motion: {}, glass: {glass:.2}, quiet: {quiet:.2}, hush: {hush:.2}, foot: {foot:.2}, wall: {}, calm: {} }},",
+            "    Style {{ id: {id:?}, name: {:?}, light: {}, ground_top: {top}, ground_bottom: {bottom}, ink: {}, accent: {}, accent_from_cover: {}, dim: {:.2}, faint: {:.2}, band_fill: {}, band_line: {}, picture: {picture}, motion: {}, glass: {glass:.2}, quiet: {quiet:.2}, hush: {hush:.2}, foot: {foot:.2}, shade: {shade:.2}, wall: {}, calm: {} }},",
             text("name").unwrap(),
             style["light"].as_bool().unwrap(),
             color(text("ink").unwrap()),

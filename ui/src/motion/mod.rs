@@ -25,7 +25,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 
 use sonora_motion::glsl::*;
-use sonora_motion::{Gray, Picture, Row, Stage, pictures, shown};
+use sonora_motion::{Gray, Picture, Row, Stage, pictures, shown, sunlight};
 
 use crate::image::Image;
 
@@ -182,6 +182,8 @@ pub struct Want {
     /// The time of day, in seconds since midnight, and whether the clock
     /// counts twelve hours.
     pub hours: (i64, bool),
+    /// The time in UTC, in seconds since 1970.
+    pub utc: i64,
     /// The speakers have not been found yet, so what plays is not known.
     pub waiting: bool,
 }
@@ -369,6 +371,7 @@ pub struct Engine {
     clock: f32,
     /// The time of day, for a picture with a clock in it.
     hours: V2,
+    sun: V3,
     spin: f32,
     seed: f32,
     tune: (u32, u32, f32),
@@ -573,6 +576,7 @@ impl Engine {
             rim: [rim.x, rim.y, rim.z, motion.rim.1],
             clock: 60.0,
             hours: v2(0.0, 1.0),
+            sun: sunlight(0),
             spin: 0.0,
             seed,
             tune: (seed.floor() as u32 % FIGURES, 0, 1.0),
@@ -724,6 +728,7 @@ impl Engine {
         // The second it is, and how far into it, which nobody says.
         let second = want.hours.0 as f32;
         self.hours = v2((self.hours.x + dt).clamp(second, second + 0.99), want.hours.1 as u8 as f32);
+        self.sun = sunlight(want.utc);
         // The colors and the field, each a little nearer.
         for (now, to) in self.shown_colors.iter_mut().zip(self.colors) {
             *now = v3(ease(now.x, to.x, dt, HUE_S), ease(now.y, to.y, dt, HUE_S), ease(now.z, to.z, dt, HUE_S));
@@ -773,6 +778,7 @@ impl Engine {
             screen,
             time: self.clock,
             hours: self.hours,
+            sun: self.sun,
             page: [self.lens, quiet as u8 as f32, self.playing, self.progress],
             mv: [self.depth, self.rows, self.stir, self.moment],
             place: self.place,
@@ -1022,6 +1028,7 @@ mod tests {
                 (engine.depth, engine.rows) = (part() * 7.0, (part() - 0.5) * if part() < 0.1 { 100_000.0 } else { 1000.0 });
                 engine.clock = 60.0 + part() * if part() < 0.5 { 600.0 } else { WRAP - 60.0 };
                 engine.hours = v2(if part() < 0.1 { 86_399.9 } else { part() * 86_400.0 }, (part() * 2.0).floor());
+                engine.sun = sunlight(1_700_000_000 + (part() * 1e8) as i64);
                 (engine.seed, engine.spin, engine.out) = (part() * 1000.0, part() * TAU, part() * 60.0);
                 (engine.tune.0, engine.tune.1) = ((part() * FIGURES as f32) as u32, (part() * FIGURES as f32) as u32);
                 let quiet = part() < 0.5;

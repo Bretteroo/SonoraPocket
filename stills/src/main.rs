@@ -43,6 +43,7 @@ fn stage<'a>(style: &Value, none: &'a Tex) -> Stage<'a> {
         screen: (W, H),
         time: 0.0,
         hours: V2::ZERO,
+        sun: V3::ZERO,
         page: [0.0; 4],
         mv: [0.0; 4],
         place: 0.5,
