@@ -322,11 +322,11 @@ fn stand_in(colors: &[u32]) -> Read {
             let (px, py) = ((x as f32 + 0.5) / FINE as f32, (y as f32 + 0.5) / FINE as f32);
             let mut c = pick(0).mix(pick(1), ((px + py) / 2.0).clamp(0.0, 1.0));
             for &(sx, sy, r, n, ring) in &shapes {
+                // As much of the point as the shape covers, so that its edge is
+                // as smooth as a canvas draws it.
                 let d = ((px - sx).powi(2) + (py - sy).powi(2)).sqrt();
-                let inside = if ring { (d - r).abs() < 0.0175 } else { d < r };
-                if inside {
-                    c = pick(n);
-                }
+                let within = if ring { 0.0175 - (d - r).abs() } else { r - d };
+                c = c.mix(pick(n), (within * FINE as f32 + 0.5).clamp(0.0, 1.0));
             }
             sharp.push(c);
         }
@@ -1053,6 +1053,15 @@ mod tests {
         });
         let failed = failed.into_inner().unwrap();
         assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    /// The discs and rings that stand in for a cover have smooth edges: points
+    /// in between, all the way around each.
+    #[test]
+    fn what_stands_in_for_a_cover_is_smooth() {
+        let read = stand_in(&[0x000000, 0x000000, 0xffffff, 0x000000]);
+        let between = read.sharp.px.iter().filter(|c| c.x > 0.05 && c.x < 0.95).count();
+        assert!(between > 400, "{between} points between black and white");
     }
 
     /// A picture is moved by the wheel, its stir, the song's place, the cover,
