@@ -518,7 +518,7 @@ impl Default for Settings {
             sounds_volume: 10,
             library_contributing: false,
             folder_sort: "songNumber".to_owned(),
-            brightness: 8,
+            brightness: 6,
             display_sleep: 60,
             display_sleep_docked: 300,
             keep_now: 0,
