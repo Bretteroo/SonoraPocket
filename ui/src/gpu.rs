@@ -16,7 +16,7 @@ use crate::color::Color;
 use crate::draw::{Cmd, DrawList, Rect};
 use crate::image::ImageId;
 use crate::shape;
-use crate::text::{Fonts, GlyphKey};
+use crate::text::{Fonts, GlyphKey, Quickly};
 
 pub const ATLAS_SIZE: u32 = 1024;
 const DISC_SIZE: u32 = 64;
@@ -111,7 +111,7 @@ struct Full;
 
 pub struct Tessellator {
     shelves: Shelves,
-    glyphs: HashMap<GlyphKey, Slot>,
+    glyphs: Quickly<GlyphKey, Slot>,
     masks: HashMap<MaskKey, Slot>,
     white: Slot,
     disc: Slot,
@@ -138,7 +138,7 @@ impl Tessellator {
         let empty = Slot { x: 0, y: 0, w: 0, h: 0 };
         let mut t = Tessellator {
             shelves: Shelves::new(),
-            glyphs: HashMap::new(),
+            glyphs: Quickly::default(),
             masks: HashMap::new(),
             white: empty,
             disc: empty,
