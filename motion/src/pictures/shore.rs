@@ -1,209 +1,214 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! A beach seen from straight above at the edge of the sea: each wave runs
-//! up the sand quickly and draws back slowly, leaving the sand darker where
-//! it reached, with a lace of foam along its edge and the sun glinting in
-//! the shallows.
+//! Shore: a beach from above, and one wave after another running up it.
+//!
+//! The beach lies askew, and everything on it goes by two things: how far
+//! down it a point is, and how far along. Where the wave's edge is, the sea's
+//! own, and those of the sand they have wet, goes by the second alone, so a
+//! table has it, made once a frame. A row is then dry sand up to some point
+//! and open sea from another on, with the surf between them, and only there
+//! has the foam to be worked out.
 
+use std::sync::LazyLock;
+
+use crate::eights::shore::{BEFORE_SEA, BEFORE_WAVE, Edges, Line, PARTS, PAST, PAST_SEA, PAST_WAVE, PLACES_ALONG, Shore};
+use crate::eights::{ALL_NOISE, Even, Rows, fbm as fbm_along, noise as noise_along, part14, whole};
 use crate::glsl::*;
-use crate::{Stage, H, W};
+use crate::kept::Once;
+use crate::paint::{Bands, Strip};
+use crate::stage::{H, W};
+use crate::{Prep, PrepareFn, Row, Stage, prepared};
 
-use std::sync::Arc;
-
-use crate::{Prep, PrepareFn};
-
-/// What the picture works out once a frame.
 pub const PREPARE: Option<PrepareFn> = Some(prepare);
 
-fn shore_reach(s: &Stage, k: f32) -> f32 {
+/// How far across the beach falls as it goes down, and where about the sea
+/// begins.
+const ASKEW: f32 = 0.42;
+const SEA: f32 = 1.02;
+/// How far apart the sun's glints may be, and how large they are.
+const GLINT: f32 = 7.0;
+const GLINT_SIZE: f32 = 0.32 * GLINT;
+
+/// What there is of the wave and of the sea by how far past their edges.
+static EDGES: LazyLock<Edges> = LazyLock::new(|| {
+    let part = |v: f32| (v * 32767.0 + 0.5) as i16;
+    let water = |deep: f32| smoothstep(0.0, 0.035, deep) * (0.55 + 0.45 * smoothstep(0.0, 0.12, deep));
+    Edges {
+        wave: (0..PAST_WAVE).map(|n| {
+            let a = (n as f32 + 0.25) / PAST - BEFORE_WAVE;
+            // (The foam behind it is gone by where this ends.)
+            let trail = max((-14.0 * max(a, 0.0)).exp() - 0.0037, 0.0) * smoothstep(0.0, 0.02, a);
+            [smoothstep(0.018, 0.0, (a - 0.006).abs()), trail, water(a), clamp(20.0 * a, 0.0, 1.0)].map(part)
+        }).collect(),
+        sea: (0..PAST_SEA).map(|n| {
+            let deep = (n as f32 + 0.25) / PAST - BEFORE_SEA;
+            [smoothstep(0.011, 0.0, (deep - 0.004).abs()), water(deep)].map(part)
+        }).collect(),
+    }
+});
+
+/// How far up the beach a wave reaches.
+fn reach(s: &Stage, k: f32) -> f32 {
     0.16 + 0.1 * hash1(k + s.seed)
 }
 
-/// What sets the shape of one wave's edge.
-struct Shape {
-    k: f32,
-    tilt: f32,
-    o1: f32,
-    h: V2,
+/// How far short of that each part of it stops: some waves are long and
+/// even, some broken into tongues, and some run further at one end.
+fn bend(s: &Stage, along: f32, k: f32) -> f32 {
+    let h = hash22(v2(k, 7.0 + s.seed));
+    let tilt = 0.14 * (hash1(k * 3.1 + s.seed) - 0.5) * (along - s.own(1.0).x - 0.45);
+    let swell = (0.06 + 0.14 * h.y) * (fbm3(v2(along * (1.8 + 4.5 * h.x) + k * 1.7, 2.0 + k)) - 0.5);
+    swell + tilt + (0.006 + 0.012 * h.x) * noise(v2(along * (18.0 + 14.0 * h.y), k))
 }
-
-impl Shape {
-    fn new(s: &Stage, k: f32) -> Shape {
-        Shape { k, tilt: 0.14 * (hash1(k * 3.1 + s.seed) - 0.5), o1: s.own(1.0).x, h: hash22(v2(k, 7.0 + s.seed)) }
-    }
-
-    // The shape of wave k's edge, how far short of its reach each part of it stops: every wave its own,
-    // some long and even, some broken into tongues, some running further at one end than the other.
-    fn bend(&self, along: f32) -> f32 {
-        let (k, h) = (self.k, self.h);
-        let tilt = self.tilt * (along - self.o1 - 0.45);
-        let swell = (0.06 + 0.14 * h.y) * (fbm3(v2(along * (1.8 + 4.5 * h.x) + k * 1.7, 2.0 + k)) - 0.5);
-        swell + tilt + (0.006 + 0.012 * h.x) * noise(v2(along * (18.0 + 14.0 * h.y), k))
-    }
-}
-
-/// How many samples a unit of `along` is cut into for the tables below.
-const PER: f32 = 1024.0;
 
 struct Frame {
-    t: f32,
-    k: f32,
-    f: f32,
-    o1: f32,
-    reach: f32,
-    /// How far the wave has run at its middle and how much of it shows.
-    wash: f32,
-    shown: f32,
-    most: f32,
-    reach_before: f32,
-    shape: Shape,
-    shape_before: Shape,
-    /// The edge's still line, this wave's bend and the last wave's along
-    /// the beach, from `from` at `PER` samples a unit.
+    told: Shore,
+    along: Vec<[i16; 4]>,
+    /// From where along the beach the table is, and how many of its places
+    /// there are to one.
     from: f32,
-    table: Vec<[f32; 3]>,
+    over: f32,
+    glints: Vec<(V2, f32)>,
+    bands: Bands,
 }
 
-impl Frame {
-    fn along_values(&self, along: f32) -> [f32; 3] {
-        [1.02 + 0.03 * (fbm3(v2(along * 2.5, 5.0)) - 0.5), self.shape.bend(along), self.shape_before.bend(along)]
-    }
-
-    /// The three, between the two nearest samples.
-    fn along_at(&self, along: f32) -> [f32; 3] {
-        let x = (along - self.from) * PER;
-        let i = x.floor();
-        if i >= 0.0 && (i as usize) + 1 < self.table.len() {
-            let (a, b) = (self.table[i as usize], self.table[i as usize + 1]);
-            let u = x - i;
-            [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]
-        } else {
-            self.along_values(along)
-        }
-    }
+/// How far down the beach a place is, past where the sea begins, and how far
+/// along.
+fn place(s: &Stage, p: V2) -> V2 {
+    let q = p + 0.3 * s.pan;
+    v2((q.x * ASKEW + q.y) / H - SEA, (q.x - q.y * ASKEW) / W)
 }
 
-/// What is the same at every point of a frame: the wave's place in its
-/// time, and the shapes of this wave's edge and the last, sampled along the
-/// part of the beach the screen can show.
 pub fn prepare(s: &Stage) -> Prep {
     let t = s.time;
+    let own = s.own(1.0).x;
     let wave = t / 10.0 + s.own(2.0).x;
-    let k = wave.floor();
-    let f = fract(wave);
-    let reach = shore_reach(s, k);
-    // How far up the beach the wave has run through its time (0 to 1), and how much of it there
-    // is to see then: it comes up out of the sea, runs up the sand quickly, draws back slowly, and
-    // goes back under; and then for a while the sea is still before the next.
-    let wash = reach * (if f < 0.25 { smoothstep(0.0, 0.25, f) } else { 1.0 - smoothstep(0.25, 0.78, f) }) - 0.03 * smoothstep(0.76, 0.86, f);
-    let shown = smoothstep(0.0, 0.06, f) * (1.0 - smoothstep(0.78, 0.86, f));
-    let most = if f < 0.25 { reach * smoothstep(0.0, 0.25, f) } else { reach };
-    let o1 = s.own(1.0).x;
-    let q0 = v2(100.0, 0.0) + s.pan * 0.3;
-    let q1 = v2(700.0, 450.0) + s.pan * 0.3;
-    let lo = (q0.x - q1.y * 0.42) / W + o1 - 0.01;
-    let hi = (q1.x - q0.y * 0.42) / W + o1 + 0.01;
-    let mut frame = Frame {
-        t,
-        k,
-        f,
-        o1,
-        reach,
-        wash,
-        shown,
-        most,
-        reach_before: shore_reach(s, k - 1.0),
-        shape: Shape::new(s, k),
-        shape_before: Shape::new(s, k - 1.0),
-        from: lo,
-        table: Vec::new(),
-    };
-    let n = ((hi - lo) * PER).ceil() as usize + 2;
-    frame.table = (0..n).map(|i| frame.along_values(lo + i as f32 / PER)).collect();
-    Arc::new(frame)
-}
+    let (k, f) = (wave.floor(), fract(wave));
+    // The part of the beach there is to see, with a little to spare, so that
+    // it is the same while the wheel turns a little.
+    let (w, h) = (s.screen.0 as f32, s.screen.1 as f32);
+    let ends = (place(s, s.to_sonora(0.0, h)).y, place(s, s.to_sonora(w, 0.0)).y);
+    let from = (ends.0 * 8.0 - 0.01).floor() / 8.0;
+    let over = PLACES_ALONG as f32 / ((ends.1 * 8.0 + 0.01).ceil() / 8.0 - from);
+    static BENT: Once<[f32; 4], Vec<[f32; 3]>> = Once::new();
+    let bent = BENT.get([k, s.seed, from, over], || {
+        (0..PLACES_ALONG).map(|n| {
+            let along = own + from + (n as f32 + 0.5) / over;
+            [0.03 * (fbm3(v2(along * 2.5, 5.0)) - 0.5), bend(s, along, k), bend(s, along, k - 1.0)]
+        }).collect()
+    });
+    // It comes up out of the sea, runs up the sand quickly, draws back
+    // slowly, and goes back under; and then the sea is still for a while.
+    let far = reach(s, k);
+    let wash = far * if f < 0.25 { smoothstep(0.0, 0.25, f) } else { 1.0 - smoothstep(0.25, 0.78, f) } - 0.03 * smoothstep(0.76, 0.86, f);
+    let seen = smoothstep(0.0, 0.06, f) * (1.0 - smoothstep(0.78, 0.86, f));
+    let most = if f < 0.25 { far * smoothstep(0.0, 0.25, f) } else { far };
+    let before = reach(s, k - 1.0);
+    let along: Vec<[i16; 4]> = bent.iter().map(|&[still, bend, last]| {
+        [still, if seen > 0.0 { still - wash + bend * max(wash, 0.0) / far } else { still }, still - most + bend * most / far, still - before + last].map(|v| (v * PARTS) as i16)
+    }).collect();
 
-pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
-    let fr = s.prepared::<Frame>();
-    let (t, k, f) = (fr.t, fr.k, fr.f);
-    let q = p + s.pan * 0.3;
-    // How far down the beach: the sea lies to the lower right.
-    let down = (q.x * 0.42 + q.y) / H;
-    let along = (q.x - q.y * 0.42) / W + fr.o1;
-    let [still, bend, bend_before] = fr.along_at(along);
-    let now = v2(fr.wash - bend * fr.wash.max(0.0) / fr.reach, fr.shown);
-    // The sand it has wet so far, and the last wave's, drying.
-    let mark = still - fr.most + bend * fr.most / fr.reach;
-    let before = still - fr.reach_before + bend_before;
-    // The sand: dry and pale up the beach, darker where the wave has been and not yet dried.
-    let grain = noise(q * 0.9) * 0.5 + noise(q * 0.23) * 0.5;
-    let mut col = s.c[0].mix(s.c[1], 0.18 + 0.1 * grain);
-    let wet = (smoothstep(mark - 0.004, mark + 0.01, down) * (1.0 - 0.45 * smoothstep(0.25, 1.0, f)) * smoothstep(0.0, 0.06, f))
-        .max(smoothstep(before - 0.004, before + 0.01, down) * 0.55 * (1.0 - smoothstep(0.0, 1.0, f)));
-    col = col.mix(s.c[1], 0.75 * wet);
-    // The water: the sea itself, and the sheet a wave runs up the sand, so thin at its edge the sand
-    // shows through. Bluer as it deepens.
-    let deep = down - still;
-    let a = deep + now.x;
-    let mut water = smoothstep(0.0, 0.035, deep) * (0.55 + 0.45 * smoothstep(0.0, 0.12, deep));
-    water = water.max(smoothstep(0.0, 0.035, a) * (0.55 + 0.45 * smoothstep(0.0, 0.12, a)) * now.y);
-    // Dry sand has no water over it to color.
-    if water > 0.0 {
-        // The noise adds between 0 and 0.15, so deep enough water is the deep color without it.
-        let blue = if deep + 0.15 >= 0.45 { 1.0 } else { smoothstep(0.02, 0.45, deep + 0.15 + 0.15 * fbm3(v2(along * 2.0, down * 3.0) + t * 0.01)) };
-        let sea = s.c[2].mix(s.c[3], blue);
-        col = col.mix(sea, water);
-    }
-    // Foam along the wave's edge, broken into lace, and patches of it drifting behind. The lace is
-    // only worked out where some foam can show: near either edge, or behind the wave where the
-    // patches have not yet faded below a thousandth.
-    let wave_ = clamp(a * 20.0, 0.0, 1.0) * now.y;
-    let near_wave = now.y > 0.0 && (a - 0.006).abs() < 0.018;
-    let near_sea = (deep - 0.004).abs() < 0.011 && wave_ < 1.0;
-    let behind = now.y > 0.0 && a > 0.0 && a < 0.5;
-    if near_wave || near_sea || behind {
-        let lace = fbm3_step(v2(along * 40.0, down * 34.0) + v2(13.0 * k, t * 0.04), 0.45, 0.62);
-        let mut rim = smoothstep(0.018, 0.0, (a - 0.006).abs()) * now.y * (0.55 + 0.45 * lace);
-        // Where the sea itself meets the sand there is always a faint line of it, under a wave when one
-        // runs over it.
-        rim += 0.32 * smoothstep(0.011, 0.0, (deep - 0.004).abs()) * (0.6 + 0.4 * lace) * (1.0 - wave_);
-        let trail = if behind { lace * (-a.max(0.0) * 14.0).fexp() * smoothstep(0.0, 0.02, a) * now.y } else { 0.0 };
-        col = col.mix(s.c[4], clamp(0.9 * rim + 0.55 * trail, 0.0, 1.0));
-    }
-    let in_ = a.max(deep);
     // The sun on the water: a glint here and there, coming and going.
-    let mut glint = 0.0;
-    if in_ > 0.05 {
-        let shine = smoothstep(0.32, 0.0, (q / 7.0).fract().distance(v2(0.5, 0.5)));
-        if shine > 0.0 {
-            let cell = (q / 7.0).floor();
-            glint = step(0.993, hash2(cell + (t * 1.7 + hash2(cell) * 9.0).floor())) * smoothstep(0.05, 0.2, in_) * shine;
+    let cell = |p: V2| ((p + 0.3 * s.pan) / GLINT).floor();
+    let (low, high) = (cell(s.to_sonora(0.0, 0.0)), cell(s.to_sonora(w, h)));
+    let mut glints = Vec::new();
+    for y in low.y as i32..=high.y as i32 {
+        for x in low.x as i32..=high.x as i32 {
+            let c = v2(x as f32, y as f32);
+            if hash2(c + (t * 1.7 + hash2(c) * 9.0).floor()) < 0.993 {
+                continue;
+            }
+            let mid = (c + 0.5) * GLINT - 0.3 * s.pan;
+            let at = place(s, mid);
+            let edge = along[(((at.y - from) * over) as usize).min(PLACES_ALONG - 1)];
+            let light = 0.45 * smoothstep(0.05, 0.2, at.x - f32::from(edge[0].min(edge[1])) / PARTS);
+            if light > 0.0 {
+                glints.push((mid, light));
+            }
         }
     }
-    let spark = s3(0.45 * glint);
-    (col, spark)
+    let bands = Bands::sort(s, 8.0, glints.iter().map(|(mid, _)| (mid.y - GLINT_SIZE, mid.y + GLINT_SIZE)));
+    let part = |v: f32| (v * 32767.0 + 0.5) as i16;
+    let told = Shore {
+        sand: part14(s.c[0]),
+        to_wet: part14(s.c[1] - s.c[0]),
+        shallow: part14(s.c[2]),
+        to_deep: part14(s.c[3] - s.c[2]),
+        foam: part14(s.c[4]),
+        wet: part(0.75 * (1.0 - 0.45 * smoothstep(0.25, 1.0, f)) * smoothstep(0.0, 0.06, f)),
+        before: part(0.75 * 0.55 * (1.0 - smoothstep(0.0, 1.0, f))),
+        seen: part(seen),
+        down: Even::default(),
+        along: Even::default(),
+    };
+    prepared(Frame { told, along, from, over, glints, bands })
 }
 
-/// `smoothstep(e0, e1, fbm3(p))`, stopping early once the sizes still to
-/// come cannot carry the sum into the band between the edges: there the
-/// answer is 0 or 1 whatever they add.
-fn fbm3_step(mut p: V2, e0: f32, e1: f32) -> f32 {
-    // What the sizes still to come add at most, after the division fbm3
-    // ends with, and a little more for rounding.
-    const LEFT: [f32; 3] = [1.0 + 1e-4, 0.375 / 0.875 + 1e-4, 0.125 / 0.875 + 1e-4];
-    let mut v = 0.0;
-    let mut a = 0.5;
-    for left in LEFT {
-        let low = v / 0.875;
-        if low + left <= e0 {
-            return 0.0;
-        }
-        if low - 1e-4 >= e1 {
-            return 1.0;
-        }
-        v += a * noise(p);
-        p = mat2(1.6, 1.2, -1.2, 1.6, p) + 11.3;
-        a *= 0.5;
+pub fn row(s: &Stage, row: &mut Row) {
+    let frame = s.prepared::<Frame>();
+    let many = whole(row.rgba.len() / 4);
+    // Where the row is on the beach, and how much further each point is.
+    let from = place(s, v2(row.x, row.y));
+    let apart = place(s, v2(row.x + row.step, row.y)) - from;
+    let at = |i: usize| (((from.y - frame.from + i as f32 * apart.y) * frame.over) as usize).min(PLACES_ALONG - 1);
+    let told = Shore {
+        down: Even::new(f64::from(from.x * PARTS), f64::from(ASKEW * row.step / H * PARTS)),
+        along: Even::new(f64::from((from.y - frame.from) * frame.over * 8.0), f64::from(row.step / W * frame.over * 8.0)),
+        ..frame.told
+    };
+
+    // How deep the sea is, besides by how far down it is: drifting patches.
+    let mut broad = vec![0; whole(many / 8 + 1)];
+    let q = v2(row.x, row.y) + 0.3 * s.pan;
+    let mapped = |p: V2, by: V2| v2((p.x - p.y * ASKEW) / W * by.x, (p.x * ASKEW + p.y) / H * by.y);
+    fbm_along(mapped(q, v2(2.0, 3.0)) + v2(2.0 * s.own(1.0).x, 0.0) + s.time * 0.01, mapped(v2(8.0 * row.step, 0.0), v2(2.0, 3.0)), 3, &mut broad);
+    for (n, broad) in broad.iter_mut().enumerate() {
+        *broad = ((0.13 + 0.15 / ALL_NOISE * f32::from(*broad)) * PARTS) as i16 - frame.along[at(8 * n)][0];
     }
-    smoothstep(e0, e1, v / 0.875)
+
+    // Up to where it is dry sand, and from where on open sea.
+    const SLACK: i32 = 40;
+    let down = |i: usize| ((from.x + i as f32 * apart.x) * PARTS) as i32;
+    let near = |i: usize| (frame.along[at(i)], frame.along[at(i + 8)]);
+    let dry = |i: usize| {
+        let (one, two) = near(i);
+        (0..4).all(|k| down(i + 8) < i32::from(one[k].min(two[k])) - [57, 98, 33, 33][k] - SLACK)
+    };
+    let open = |i: usize| {
+        let (one, two) = near(i);
+        (0..2).all(|k| down(i) > i32::from(one[k].max(two[k])) + [983, 3277][k] + SLACK)
+    };
+    let from_ = (0..many).step_by(8).find(|i| !dry(*i)).unwrap_or(many);
+    let to = (from_..many).step_by(8).rev().find(|i| !open(*i)).map_or(from_, |i| i + 8);
+
+    let mut lace = vec![0; many];
+    if from_ < to {
+        let by = v2(40.0, 34.0);
+        let wave = (s.time / 10.0 + s.own(2.0).x).floor();
+        fbm_along(mapped(q + v2(from_ as f32 * row.step, 0.0), by) + v2(40.0 * s.own(1.0).x + 13.0 * wave, s.time * 0.04), mapped(v2(row.step, 0.0), by), 3, &mut lace[from_..to]);
+        for lace in &mut lace[from_..to] {
+            *lace = (smoothstep(0.45, 0.62, f32::from(*lace) / ALL_NOISE) * 32767.0) as i16;
+        }
+    }
+
+    static GRAIN: Rows<[f32; 2], Vec<i16>> = Rows::new();
+    let grain = GRAIN.get(s, row, [s.pan.x, s.pan.y], || {
+        let (mut fine, mut coarse) = (vec![0; many], vec![0; many]);
+        noise_along(q * 0.9, v2(0.9 * row.step, 0.0), &mut fine);
+        noise_along(q * 0.23, v2(0.23 * row.step, 0.0), &mut coarse);
+        fine.iter().zip(&coarse).map(|(fine, coarse)| 5898 + ((i32::from(*fine) + i32::from(*coarse)) * 1651 >> 15) as i16).collect()
+    });
+
+    let strip = Strip::place(row);
+    let mut light: Option<Vec<i16>> = None;
+    for n in frame.bands.at(row.y) {
+        let (mid, much) = frame.glints[*n as usize];
+        let down = row.y - mid.y;
+        for i in strip.within(mid.x - GLINT_SIZE, mid.x + GLINT_SIZE) {
+            let off = v2(strip.at(i) - mid.x, down).length();
+            light.get_or_insert_with(|| vec![0; many])[i] = (much * smoothstep(GLINT_SIZE, 0.0, off) * 16384.0) as i16;
+        }
+    }
+    let line = Line { grain: &grain, broad: &broad, lace: &lace, light: light.as_deref(), from: from_, to };
+    crate::eights::shore::row(s, &told, &frame.along, &EDGES, &line, row.rgba);
 }

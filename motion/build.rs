@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Compiles the pictures scripts/glsl-to-c.mjs has written.
+//! Compiles the pictures scripts/glsl-to-c.mjs has written, and what those
+//! written by hand have done for whole rows.
 
 use std::path::Path;
 
@@ -15,20 +16,25 @@ fn main() {
     if std::env::var_os("SONORA_CHECK").is_some() {
         println!("cargo:rustc-cfg=sonora_check");
     }
+    // No picture asks for more exactness than this gives; but a number added
+    // and taken away again has to be left in its place, as the way to the
+    // nearest whole number is that (lanes/functions.h). And whole numbers
+    // that run over come round again, as places round a circle are to.
+    let compile = |files: Vec<std::path::PathBuf>, name: &str| {
+        cc::Build::new().files(files).include(root.join("lanes")).std("gnu11").opt_level(3).flag("-ffast-math").flag("-fno-associative-math").flag("-fwrapv").warnings(false).compile(name);
+    };
+    let written = |folder: &std::path::Path| {
+        let list = std::fs::read_dir(folder).unwrap_or_else(|_| panic!("no pictures at {}. Run: node scripts/make-styles.mjs", folder.display()));
+        let mut files: Vec<_> = list.map(|entry| entry.expect("a file").path()).filter(|path| path.extension().is_some_and(|e| e == "c")).collect();
+        files.sort();
+        files
+    };
+    compile(written(&root.join("lanes")), "sonora_rows");
     let mut kinds = vec!["moving"];
     if std::env::var_os("CARGO_FEATURE_STILL").is_some() {
         kinds.push("still");
     }
     for kind in kinds {
-        let folder = root.join("made").join(kind);
-        let list = std::fs::read_dir(&folder).unwrap_or_else(|_| panic!("no pictures at {}. Run: node scripts/make-styles.mjs", folder.display()));
-        let mut files: Vec<_> = list.map(|entry| entry.expect("a file").path()).filter(|path| path.extension().is_some_and(|e| e == "c")).collect();
-        files.sort();
-        let mut build = cc::Build::new();
-        // No picture asks for more exactness than this gives; but a number
-        // added and taken away again has to be left in its place, as the way
-        // to the nearest whole number is that (lanes/functions.h).
-        build.files(files).include(root.join("lanes")).std("gnu11").opt_level(3).flag("-ffast-math").flag("-fno-associative-math").warnings(false);
-        build.compile(&format!("sonora_{kind}"));
+        compile(written(&root.join("made").join(kind)), &format!("sonora_{kind}"));
     }
 }

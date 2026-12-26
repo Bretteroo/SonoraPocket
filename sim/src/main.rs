@@ -393,6 +393,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let until = Instant::now() + Duration::from_secs_f32(if host.client.is_some() { seconds } else { 0.0 });
             loop {
                 host.pump();
+                if host.client.is_some() {
+                    host.app.set_clock(sonora_client::host::now_utc());
+                }
                 host.app.tick(1.0 / 30.0);
                 if Instant::now() >= until {
                     break;

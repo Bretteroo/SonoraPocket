@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::drum::{Mark, BEAT_RATE};
+use crate::drum::{bars_due, Mark};
 use crate::entry::{EntryScreen, Outcome, Purpose};
 use crate::model::{parse_time, Found};
 use crate::wifi::{self, Security, Wifi};
@@ -243,6 +243,17 @@ const MOTION_BUDGET_GLIDING_MS: f32 = 2.5;
 const MOTION_WORKER_GAP: f32 = 1.0 / 12.0;
 /// The same at the lowest frame rate, which a shorter wait would save little.
 const MOTION_WORKER_GAP_LOW: f32 = 1.0 / 6.0;
+/// Frames this close together, in seconds, fade in as they come.
+const MOTION_AT_ONCE: f32 = 0.05;
+/// The light on the arc is made again when it has gone a pixel further, but no
+/// sooner than this, in seconds, and no later than that.
+const MOTION_GLINT: (f32, f32) = (0.11, 1.0);
+/// How often a frame under way on its own thread is looked for.
+const MOTION_LOOK: f32 = 1.0 / 30.0;
+
+/// The longest from one drawing of the screen to the next while a frame of
+/// the picture fades in, in seconds, however little it changes.
+const FADE_GAP: f32 = 0.1;
 
 /// How the picture in motion is coming along.
 struct MotionRun {
@@ -255,11 +266,21 @@ struct MotionRun {
     row_ms: f32,
     /// Seconds since a frame was last asked of the worker.
     since_offer: f32,
+    /// Seconds since the light on the arc was last made again, and how long
+    /// that will do.
+    since_glint: f32,
+    glint_lasts: f32,
+    /// How far the newest frame may fade in from one drawing of the screen to
+    /// the next, and how far it was in at the last.
+    step: f32,
+    drawn: f32,
+    /// A frame was asked of the worker and is still to come.
+    awaited: bool,
 }
 
 impl Default for MotionRun {
     fn default() -> Self {
-        MotionRun { age: 0.0, period: 1.0, fade: 1.0, row_ms: 1.0, since_offer: 0.0 }
+        MotionRun { age: 0.0, period: 1.0, fade: 1.0, row_ms: 1.0, since_offer: 0.0, since_glint: 0.0, glint_lasts: 0.0, step: 1.0, drawn: 1.0, awaited: false }
     }
 }
 
@@ -1048,6 +1069,8 @@ pub struct App {
     veil_until: Option<u64>,
     /// The clock the playing bars move to, running while any are shown.
     pub(crate) beat: f32,
+    /// What it was when the screen was last drawn.
+    beat_drawn: f32,
     /// Where the light that runs along the song's progress is in its
     /// round, in seconds.
     pub(crate) glint: f32,
@@ -1346,6 +1369,7 @@ impl App {
             glint_at: (0.0, 0.0, 0.0, 0.0),
             veil_until: None,
             beat: 0.0,
+            beat_drawn: 0.0,
             glint: 0.0,
             ghost: Default::default(),
             ghost_wait: Default::default(),
@@ -1514,8 +1538,9 @@ impl App {
     }
 
     /// The style in motion: told what the screen shows and what plays, a
-    /// step on, and a new frame made of it.
-    fn run_motion(&mut self, dt: f32) {
+    /// step on, and a new frame made of it. Whether the screen is to be drawn
+    /// again, for it or because it is anyway.
+    fn run_motion(&mut self, dt: f32, mut draw: bool) -> bool {
         // Hidden while Now Playing moves with a record in its sleeve, and
         // until the frames drawn since come; then shown again.
         if self.veil_until.is_some_and(|f| self.motion_frame >= f) && self.stage_move.is_none() {
@@ -1525,7 +1550,7 @@ impl App {
         if self.motion_veil != veil {
             let step = dt / if veil > self.motion_veil { 0.3 } else { 0.08 };
             self.motion_veil = if veil > self.motion_veil { (self.motion_veil + step).min(1.0) } else { (self.motion_veil - step).max(0.0) };
-            self.dirty = true;
+            draw = true;
         }
         let playing = self.controlled().is_some_and(|z| now_lines::playing(&z.transport));
         let song = self.controlled().and_then(|z| {
@@ -1546,66 +1571,122 @@ impl App {
         let want = motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song, hours: (self.local_now().rem_euclid(86_400), self.locale() == 0), waiting: self.connecting() };
         // Less time for the picture while the list glides, so its frames come on time.
         let budget = if self.gliding() { MOTION_BUDGET_GLIDING_MS } else { MOTION_BUDGET_MS };
+        let ground = self.style().ground_bottom.hex();
         let images = &self.images;
-        let Some(engine) = &mut self.motion else { return };
+        let Some(engine) = &mut self.motion else { return draw };
         engine.subject(cover.and_then(|id| images.get(id).map(|image| (id, image))), &album, &room);
         engine.step(dt, &want);
         let (w, h) = engine.size(crate::view::screen_w() as u32, crate::view::screen_h() as u32);
-        let (screen_w, screen_h) = (crate::view::screen_w(), crate::view::screen_h());
         let m = &mut self.motion_run;
         m.age += dt;
         m.since_offer += dt;
+        m.since_glint += dt;
         m.fade = (m.fade + dt / m.period).min(1.0);
+        // How long the frame that comes now took, if one does.
+        let took = m.since_offer;
+        let wait = engine.wait();
+        // While the wheel or the page moves it, every drawing counts.
+        draw |= wait.is_none() || m.fade - m.drawn >= m.step || (m.fade >= 1.0 && m.drawn < 1.0);
+        // The light on the arc goes with another drawing if one comes soon,
+        // and what is under it may be moving.
+        let lasts = if wait.is_none() { MOTION_WORKER_GAP } else { m.glint_lasts };
+        let glint_due = m.since_glint >= if draw { 0.7 * lasts } else { lasts } && engine.glint_shown() > 0.004;
         let frame = if self.motion_frame == 0 {
             // The first frame at once, coarse, so the style is seen at once.
-            Some(engine.render((w / 2).max(1), (h / 2).max(1), screen_w, screen_h, quiet))
+            Some(engine.first((w / 2).max(1), (h / 2).max(1), quiet, ground))
         } else if let Some(worker) = &mut self.motion_worker {
             // Frames drawn on their own thread: take one that is done (and
-            // for this style), and offer the next once a little time has
-            // passed, so a quick picture does not keep the cores busy.
+            // for this style), and offer the next no sooner than the picture
+            // needs it, which for most leaves the cores nothing to do in
+            // between. While the wheel or the page moves it, that is at once.
             let generation = self.motion_generation;
             let done = worker.take().filter(|(g, _)| *g == generation).map(|(_, image)| image);
-            // Saving the battery, it is always that long: the pictures are
-            // most of the work, and each still fades into the next.
-            let sparing = self.settings.frame_rate < 60;
-            let gap = if self.settings.frame_rate < 30 { MOTION_WORKER_GAP_LOW } else { MOTION_WORKER_GAP };
-            if !worker.busy() && ((done.is_some() && !sparing) || self.motion_run.since_offer >= gap) {
-                worker.offer(generation, engine, w, h, screen_w, screen_h, quiet);
+            // Saving the battery, there is always some time between them: the
+            // pictures are most of the work, and each still fades into the next.
+            let gap = match self.settings.frame_rate {
+                60.. => wait,
+                30.. => Some(wait.unwrap_or(0.0).max(MOTION_WORKER_GAP)),
+                _ => Some(wait.unwrap_or(0.0).max(MOTION_WORKER_GAP_LOW)),
+            };
+            let due = gap.map_or(done.is_some() || took >= MOTION_WORKER_GAP, |gap| took >= gap);
+            if !worker.busy() && due {
+                worker.offer(generation, engine, w, h, quiet);
                 self.motion_run.since_offer = 0.0;
             }
+            self.motion_run.awaited = worker.awaited();
             done
         } else {
             // A few rows a tick, as many as fit the time a tick can spare.
             let m = &mut self.motion_run;
             let rows = ((budget / m.row_ms.max(0.01)) as u32).clamp(1, h);
             let started = std::time::Instant::now();
-            let frame = engine.work(w, h, screen_w, screen_h, quiet, rows);
+            let frame = engine.work(w, h, quiet, rows);
             let spent = started.elapsed().as_secs_f32() * 1000.0;
             m.row_ms = m.row_ms * 0.8 + spent / rows as f32 * 0.2;
             frame
         };
-        let Some(frame) = frame else { return };
-        // The new frame fades in over the time this one took, so the
-        // picture moves on smoothly however slow the frames come.
+        let Some(frame) = frame else {
+            // Between frames far apart, the light on the arc goes on.
+            if glint_due {
+                self.make_glint();
+            }
+            return draw || glint_due;
+        };
+        // The new frame fades in over the time since the last, so the
+        // picture moves on smoothly however slow the frames come. (The first
+        // one the wheel moves comes long after the last: the next will not.)
         let m = &mut self.motion_run;
         if self.motion_frame > 0 {
-            m.period = m.age.clamp(0.1, 4.0);
+            m.period = if wait.is_some() { m.age } else { m.age.min(took) }.clamp(0.03, 4.0);
         }
         m.age = 0.0;
+        // One that comes before the last is all the way in is a small jump.
+        draw |= self.motion_frame == 0 || m.drawn < 1.0;
         m.fade = if self.motion_frame == 0 { 1.0 } else { 0.0 };
+        m.drawn = m.fade;
+        // Where they come as soon as they can, each drawing of the screen
+        // has one, and it need not be known how far apart they are.
+        let was = self.images.get(motion::FRAME_ID + self.motion_frame % 3).filter(|_| wait.is_some() || m.period > MOTION_AT_ONCE);
+        m.step = was.map_or(1.0, |was| motion::fade_step(was, &frame)).min(FADE_GAP / m.period);
         // Three names in turn: the frame shown, the one it fades from, and
         // one free, so the screen sees each new frame as new.
         self.motion_frame += 1;
         self.images.insert(motion::FRAME_ID + self.motion_frame % 3, frame);
         self.images.remove(motion::FRAME_ID + (self.motion_frame + 1) % 3);
         self.make_glint();
+        draw || self.glint().is_some()
+    }
+
+    /// When the picture in motion has something to do next: a step of the
+    /// frame that fades in, one to ask for or to take, or the light on the arc.
+    /// None where none is shown.
+    fn motion_wake(&self) -> Option<f32> {
+        if self.style().picture == Picture::None || self.dimmed || matches!(self.top(), Screen::Game) {
+            return None;
+        }
+        let veil = if self.veil_until.is_some() { 0.0 } else { 1.0 };
+        let wait = self.motion.as_ref().and_then(|engine| engine.wait()).filter(|_| self.motion_frame > 0 && self.motion_worker.is_some() && self.motion_veil == veil);
+        let Some(wait) = wait else { return Some(0.0) };
+        let m = &self.motion_run;
+        let gap = match self.settings.frame_rate {
+            60.. => wait,
+            30.. => wait.max(MOTION_WORKER_GAP),
+            _ => wait.max(MOTION_WORKER_GAP_LOW),
+        };
+        let step = if m.fade < 1.0 { ((m.drawn + m.step).min(1.0) - m.fade) * m.period } else { gap };
+        // A frame under way is looked for now and then.
+        let next = if m.awaited { MOTION_LOOK } else { gap - m.since_offer };
+        let glint = if self.glint().is_some() { m.glint_lasts - m.since_glint } else { gap };
+        Some(step.min(next).min(glint).max(0.0))
     }
 
     /// The light on the arc made again, for where it has got to and the
     /// picture it now lies over.
     fn make_glint(&mut self) {
+        self.motion_run.since_glint = 0.0;
         let arc = self.arc_drawn();
         let Some(engine) = &self.motion else { return };
+        self.motion_run.glint_lasts = engine.glint_lasts().clamp(MOTION_GLINT.0, MOTION_GLINT.1);
         let frame = self.images.get(motion::FRAME_ID + self.motion_frame % 3);
         let (x0, y0) = arc.unwrap_or((crate::view::screen_w() / 2.0, crate::view::screen_h() / 2.0));
         let made = engine.glint(|x, y| {
@@ -1641,6 +1722,15 @@ impl App {
     /// shared among `threads` cores, instead of a few rows each tick.
     pub fn draw_motion_apart(&mut self, threads: usize) {
         self.motion_worker = Some(motion::worker::Worker::start(threads.max(1)));
+    }
+
+    /// Wait for the style's next frame, if one is being drawn: a test's time
+    /// is not the clock's.
+    #[cfg(test)]
+    pub fn settle_motion(&mut self) {
+        if let Some(worker) = &mut self.motion_worker {
+            worker.settle();
+        }
     }
 
     /// The frames of the style in motion to draw: the one fading in, how
@@ -2643,6 +2733,7 @@ impl App {
             // A style in motion starts its picture, or goes on from the one
             // before; another stops it.
             let was = self.motion.take();
+            sonora_motion::let_go();
             self.motion = chosen.motion.and_then(|m| {
                 let (y, mo, d) = zones::date_of(self.now_utc + self.utc_offset().unwrap_or(0) as i64 * 60);
                 motion::Engine::new(m, chosen.light, chosen.ground_bottom.hex(), &format!("{y}-{mo}-{d}"))
@@ -10159,11 +10250,6 @@ impl App {
         }
         dirty |= self.tick_ring(dt);
         dirty |= self.tick_offer(real_dt);
-        // The game covers the screen: the style's picture waits under it.
-        if self.motion.is_some() && !self.dimmed && !matches!(self.top(), Screen::Game) {
-            self.run_motion(dt);
-            dirty = true;
-        }
         if let Some((_, left)) = &mut self.fading {
             *left -= real_dt;
             dirty = true;
@@ -10225,9 +10311,8 @@ impl App {
         }
         // The playing bars move a few times a second while any are shown.
         if self.bars_shown() && !self.dimmed {
-            let before = (self.beat * BEAT_RATE) as i64;
             self.beat += dt;
-            dirty |= (self.beat * BEAT_RATE) as i64 != before;
+            dirty |= bars_due(self.beat_drawn, self.beat) <= 0.0;
             let beat = self.beat;
             if let Some(Screen::List(list)) = self.stack.last_mut() {
                 list.drum.beat = beat;
@@ -10257,9 +10342,17 @@ impl App {
                 dirty = true;
             }
         }
+        // The game covers the screen: the style's picture waits under it.
+        if self.motion.is_some() && !self.dimmed && !matches!(self.top(), Screen::Game) {
+            dirty = self.run_motion(dt, dirty);
+        }
         if dirty {
             self.wear();
             self.shown_second = self.position as i64;
+            // What moves a little at a time waits from this drawing on.
+            self.beat_drawn = self.beat;
+            self.home.drawn();
+            self.motion_run.drawn = self.motion_run.fade;
             self.frame += 1;
             self.want_art();
         }
@@ -10298,7 +10391,14 @@ impl App {
         moving || turning || self.fading.is_some()
     }
 
+    /// How soon the app has something to do or to draw, in seconds.
     pub fn wake_in(&self) -> Option<f32> {
+        let rest = self.wake_but_motion();
+        self.motion_wake().map(|motion| rest.map_or(motion, |rest| rest.min(motion))).or(rest)
+    }
+
+    /// The same, but for the style's picture in motion.
+    fn wake_but_motion(&self) -> Option<f32> {
         if !self.held_replies.is_empty() {
             return Some(0.0);
         }
@@ -10312,11 +10412,11 @@ impl App {
             return Some(if self.dirty { 0.0 } else { 0.01 });
         }
         let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || self.spin_dim > 0.0 || (self.say_on.0 != 0 && self.say_age < SAY_IN);
-        if self.dirty || moving || turning || (self.style().picture != Picture::None && !self.dimmed) || self.fading.is_some() || self.boot.is_some() || self.setup.as_ref().is_some_and(|s| s.moving()) {
+        if self.dirty || moving || turning || self.fading.is_some() || self.boot.is_some() || self.setup.as_ref().is_some_and(|s| s.moving()) {
             return Some(0.0);
         }
         if self.ring_shown() {
-            if self.home.turning() || (crate::ring::Home::pulsing(&self.ring_view()) && !self.dimmed) {
+            if self.home.turning() {
                 return Some(0.0);
             }
             if self.wheel_run.2 < home_ring::SELECT_REST {
@@ -10338,6 +10438,11 @@ impl App {
         }
         let mut wake: Option<f32> = None;
         let mut sooner = |t: f32| wake = Some(wake.map_or(t, |w: f32| w.min(t)));
+        if self.ring_shown() && !self.dimmed {
+            if let Some(due) = self.home.halo_due(&self.ring_view()) {
+                sooner(due);
+            }
+        }
         if self.glinting() {
             sooner(if self.glint_way().is_some() { 1.0 / 30.0 } else { GLINT_EVERY - self.glint_time });
         }
@@ -10388,7 +10493,7 @@ impl App {
             }
         }
         if self.bars_shown() && !self.dimmed {
-            sooner((1.0 - (self.beat * BEAT_RATE).fract()) / BEAT_RATE);
+            sooner(bars_due(self.beat_drawn, self.beat));
         }
         if self.glint_shown() {
             sooner((GLINT_WAIT * GLINT_ROUND - self.glint).max(0.0));

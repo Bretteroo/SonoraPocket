@@ -3,233 +3,282 @@
 //! The sky a long way out: three depths of stars drifting past at three
 //! paces, the brightest with the glint a lens gives them, and gas and dust
 //! behind.
+//!
+//! The clouds are soft, so they are worked out once a frame at every fourth
+//! pixel both ways (what is large in them at every eighth), as they are shown,
+//! and a pixel is what is between (../eights/field.rs). A star has a square of
+//! its own and never leaves it, so a row has only those to draw whose squares
+//! it crosses, over the clouds.
 
+use std::ops::Range;
+use std::sync::OnceLock;
+
+use crate::eights::field::{Clouds, Drift, Made, Noise};
 use crate::glsl::*;
-use crate::Stage;
-use crate::{Prep, PrepareFn};
+use crate::kept::Once;
+use crate::spread::{Adding, Grid, Looks, adding};
+use crate::{H, Prep, PrepareFn, Row, SHOWN_STEPS, Stage, prepared};
 
-use std::sync::Arc;
-
-/// What the picture works out once a frame.
 pub const PREPARE: Option<PrepareFn> = Some(prepare);
 
-/// The whole part of a number toward minus infinity, for numbers well
-/// inside an i32, without a call to the library's floor.
-#[inline(always)]
-fn whole(x: f32) -> f32 {
-    let t = x as i32 as f32;
-    if t > x {
-        t - 1.0
-    } else {
-        t
-    }
+/// The clouds and the stars, once it is known how the rows lie.
+struct Frame(OnceLock<(Clouds, [Sky; 3])>);
+
+pub fn prepare(_: &Stage) -> Prep {
+    prepared(Frame(OnceLock::new()))
 }
 
-/// The side of noise's grid of corner values.
-const LATTICE: usize = 256;
+/// How finely a place within a pixel is told, and how many steps there are
+/// from a star's middle to its edge, by how far off they are times itself.
+const WITHIN: f32 = 256.0;
+const ONE: i32 = WITHIN as i32;
+const STEPS: usize = 1024;
 
-/// The four corner values of each cell of noise's grid, the same values
-/// `noise` reads, kept together so a cell is one read.
-pub(super) fn lattice() -> &'static [[f32; 4]] {
-    static TABLE: std::sync::OnceLock<Vec<[f32; 4]>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        let at = |x: usize, y: usize| hash2(v2((x % LATTICE) as f32, (y % LATTICE) as f32));
-        let mut t = Vec::with_capacity(LATTICE * LATTICE);
-        for y in 0..LATTICE {
-            for x in 0..LATTICE {
-                t.push([at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)]);
-            }
-        }
-        t
-    })
-}
+/// The light too faint to be seen.
+const FAINT: f32 = 1e-4;
 
-/// `noise`, step for step, with the quicker whole part.
-#[inline(always)]
-fn noise_q(t: &[[f32; 4]], p: V2) -> f32 {
-    let (mut x, mut y) = (p.x as i32, p.y as i32);
-    if x as f32 > p.x {
-        x -= 1;
-    }
-    if y as f32 > p.y {
-        y -= 1;
-    }
-    let f = v2(p.x - x as f32, p.y - y as f32);
-    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let m = LATTICE as i32 - 1;
-    let [a, b, c, d] = t[((y & m) as usize) * LATTICE + (x & m) as usize];
-    mix(mix(a, b, u.x), mix(c, d, u.x), u.y)
-}
+/// The two colors of stars, in parts of one.
+const HUES: [[i32; 3]; 2] = [[23_593, 26_870, 32_768], [32_768, 27_525, 21_627]];
 
-/// `fbm` (five sizes) and `fbm3` (three), step for step.
-#[inline(always)]
-pub(super) fn fbm_q(t: &[[f32; 4]], mut p: V2, sizes: usize) -> f32 {
-    let mut v = 0.0;
-    let mut a = 0.5;
-    for _ in 0..sizes {
-        v += a * noise_q(t, p);
-        p = mat2(1.6, 1.2, -1.2, 1.6, p) + 11.3;
-        a *= 0.5;
-    }
-    v / if sizes == 5 { 0.96875 } else { 0.875 }
-}
-
-/// `fbm_q` for a value that only matters between `lo` and `hi`: the sizes
-/// still to come can add at most their own weights, so once the sum is sure
-/// to stay under `lo` or has passed `hi`, the rest are skipped and that end
-/// returned.
-#[inline(always)]
-pub(super) fn fbm_within(t: &[[f32; 4]], mut p: V2, sizes: usize, lo: f32, hi: f32) -> f32 {
-    let norm = if sizes == 5 { 0.96875 } else { 0.875 };
-    let mut v = 0.0;
-    let mut a = 0.5;
-    let last = if sizes == 5 { 0.03125 } else { 0.125 };
-    for i in 0..sizes {
-        v += a * noise_q(t, p);
-        if i + 1 < sizes {
-            // What the remaining sizes could add: their weights, a halved
-            // each time down to the last.
-            let rest = a - last;
-            if (v + rest) / norm < lo - 1e-5 {
-                return lo;
-            }
-            if v / norm >= hi {
-                return hi;
-            }
-        }
-        p = mat2(1.6, 1.2, -1.2, 1.6, p) + 11.3;
-        a *= 0.5;
-    }
-    v / norm
-}
-
-/// One cell of a depth of stars at one moment: where its star is, its
-/// size, its color and twinkle together, the share of its core and of its
-/// glint; nothing where the cell has none.
-#[derive(Clone, Copy, Default)]
+/// A star, which never leaves its square: where it is and where that begins,
+/// both from the first square of its sky on; how far it goes out; the share
+/// of its core and of its glint; and how it twinkles.
 struct Star {
-    on: bool,
     at: V2,
+    square: f32,
     r: f32,
     core: f32,
     rays: f32,
-    hue: V3,
+    pace: f32,
+    turn: f32,
+    warm: bool,
 }
 
-fn star(s: &Stage, cell: V2, seed: f32, t: f32, glint: f32) -> Star {
-    // One cell in five holds a star, so the sky keeps its dark and the
-    // stars fall unevenly.
-    let there = step(0.8, hash2(cell + seed + 57.0 + s.seed));
-    if there == 0.0 {
-        return Star::default();
+impl Star {
+    fn new(s: &Stage, cell: V2, seed: f32, size: f32) -> Option<Star> {
+        // One in five holds a star, so the sky keeps its dark and the stars
+        // fall unevenly.
+        if hash2(cell + seed + 57.0 + s.seed) < 0.8 {
+            return None;
+        }
+        let h = hash22(cell + seed + s.seed);
+        let h4 = h.x * h.x * h.x * h.x;
+        let mag = h4 * h4;
+        Some(Star { at: (0.22 + 0.56 * hash22(cell + seed + 19.0)) * size, square: 0.0, r: 1.15 + 1.5 * mag, core: 0.07 + 0.93 * mag, rays: 0.5 * mag * mag, pace: 0.35 + 1.3 * h.y, turn: 50.0 * h.y, warm: h.y >= 0.72 })
     }
-    let h = hash22(cell + seed + s.seed);
-    let at = 0.22 + 0.56 * hash22(cell + seed + 19.0);
-    let h2 = h.x * h.x;
-    let h4 = h2 * h2;
-    let mag = h4 * h4;
-    let twinkle = 0.72 + 0.28 * (t * (0.35 + 1.3 * h.y) + 50.0 * h.y).fsin();
-    let hue = v3(0.72, 0.82, 1.0).mix(v3(1.0, 0.84, 0.66), step(0.72, h.y));
-    Star { on: true, at, r: 1.15 + 1.5 * mag, core: 0.07 + 0.93 * mag, rays: glint * mag * mag, hue: hue * twinkle }
 }
 
-/// The cells of one depth of stars over all the screen can reach, worked
-/// out once a frame.
+/// The same in a frame, by its pixels.
+struct Now {
+    /// In parts of a pixel.
+    x: i32,
+    y: i32,
+    out: i32,
+    /// How far it goes out times itself, and one over that.
+    around: u32,
+    near: u32,
+    /// Which pixels are in its square.
+    square: Range<i32>,
+    /// By 16384ths of full light, and the glint as a part of it.
+    core: i32,
+    rays: f32,
+    /// How much is left at the first pixel to its right, and to its left, of
+    /// a glint that stands and of one that lies.
+    sides: [[f32; 2]; 2],
+    hue: &'static [i32; 3],
+}
+
+/// One depth of stars.
 struct Sky {
+    /// Which row of pixels the first row of squares begins at, and how many
+    /// of those a square has.
+    top: f32,
+    size: f32,
+    /// What is left of a glint from one pixel to the next (`Now::sides`).
+    less: [f32; 2],
+    /// Which of the stars are in each row of squares, and from which row of
+    /// pixels to which there is any light of each.
+    rows: Vec<Range<usize>>,
+    spans: Vec<[i16; 2]>,
+    stars: Vec<Now>,
+}
+
+/// Which sky it is: how large its squares are, where its numbers begin, how
+/// far it drifts in a second, and how far with what is nearest; and how
+/// bright it is, and its glints.
+struct Depth {
     size: f32,
     seed: f32,
+    pace: [f64; 2],
+    slides: f64,
+    much: f32,
     glint: f32,
-    x0: f32,
-    y0: f32,
-    w: usize,
-    h: usize,
-    cells: Vec<Star>,
 }
+
+const DEPTHS: [Depth; 3] = [
+    Depth { size: 9.0, seed: 0.0, pace: [1.4, 0.4], slides: 0.15, much: 0.34, glint: 0.0 },
+    Depth { size: 19.0, seed: 40.0, pace: [2.8, 0.8], slides: 0.4, much: 0.6, glint: 0.0 },
+    Depth { size: 43.0, seed: 80.0, pace: [5.0, 1.5], slides: 1.0, much: 0.9, glint: 1.0 },
+];
+
+/// The stars of so many squares, row after row, and which each row has.
+type Squares = (Vec<Star>, Vec<Range<usize>>);
 
 impl Sky {
-    fn new(s: &Stage, size: f32, seed: f32, glint: f32, shift: V2) -> Sky {
-        let lo = (v2(100.0, 0.0) + shift - 2.0) / size;
-        let hi = (v2(700.0, 450.0) + shift + 2.0) / size;
-        let (x0, y0) = (lo.x.floor(), lo.y.floor());
-        let (w, h) = ((hi.x.floor() - x0) as usize + 1, (hi.y.floor() - y0) as usize + 1);
-        let mut cells = Vec::with_capacity(w * h);
-        for j in 0..h {
-            for i in 0..w {
-                cells.push(star(s, v2(x0 + i as f32, y0 + j as f32), seed, s.time, glint));
+    fn new(s: &Stage, row: &Row, n: usize) -> Sky {
+        /// The first square, how many there are, and the seed.
+        type Key = ([i32; 2], [i32; 2], f32);
+        static KEPT: [Once<Key, Squares>; 3] = [const { Once::new() }; 3];
+        let Depth { size, seed, pace, slides, much, glint } = DEPTHS[n];
+        let (step, many) = (row.step, (row.rgba.len() / 4) as i32);
+        let square = |at: f32, gone: f64| ((f64::from(at) + gone) / f64::from(size)).floor() as i32;
+        let gone = [f64::from(s.time) * pace[0] + f64::from(s.pan.x) * slides, f64::from(s.time) * pace[1] + f64::from(s.pan.y) * slides];
+        let first = [square(row.x, gone[0]), square(0.0, gone[1])];
+        let all = [square(row.x + many as f32 * step, gone[0]) - first[0] + 1, square(H, gone[1]) - first[1] + 1];
+        let squares = KEPT[n].get((first, all, s.seed), || {
+            let mut stars = Vec::with_capacity((all[0] * all[1] / 4 + 8) as usize);
+            let rows = (0..all[1]).map(|j| {
+                let before = stars.len();
+                stars.extend((0..all[0]).filter_map(|i| {
+                    let corner = v2(i as f32, j as f32) * size;
+                    let star = Star::new(s, v2((first[0] + i) as f32, (first[1] + j) as f32), seed, size)?;
+                    Some(Star { at: star.at + corner, square: corner.x, ..star })
+                }));
+                before..stars.len()
+            }).collect();
+            (stars, rows)
+        });
+        // Where the first square begins, from the first pixel on.
+        let from = |k: usize, pixel: f32| ((f64::from(first[k]) * f64::from(size) - gone[k]) as f32 - pixel) / step;
+        let (left, top, over) = (from(0, row.x), from(1, 0.5 * step), 1.0 / step);
+        let lit = much * (1.0 + 0.6 * s.mv[3]);
+        let parts = |v: f32| (v * WITHIN) as i32;
+        // The first pixel at such a place or past it.
+        let past = |parts: i32| (parts + ONE - 1).div_euclid(ONE);
+        let (mut stars, mut spans) = (Vec::with_capacity(squares.0.len()), Vec::with_capacity(squares.0.len()));
+        for (j, range) in squares.1.iter().enumerate() {
+            let above = [j, j + 1].map(|j| past(parts(top + j as f32 * size * over)));
+            for star in &squares.0[range.clone()] {
+                let light = lit * (0.72 + 0.28 * (s.time * star.pace + star.turn).fsin());
+                let (x, y, r, rays) = (left + star.at.x * over, parts(top + star.at.y * over), star.r * over, star.rays * glint * light);
+                let around = r * r * WITHIN * WITHIN;
+                let mut now = Now {
+                    x: parts(x), y, out: parts(r), around: around as u32, near: ((1u32 << 31) as f32 / around) as u32,
+                    square: past(parts(left + star.square * over)).max(0)..past(parts(left + (star.square + size) * over)).min(many),
+                    core: (star.core * light * SHOWN_STEPS as f32) as i32, rays: 0.0, sides: [[0.0; 2]; 2], hue: &HUES[usize::from(star.warm)],
+                };
+                let mut reach = now.out;
+                if rays > FAINT {
+                    // (A glint that stands is seen as far as this.)
+                    reach = reach.max(parts((rays / FAINT).ln() / 0.16 * over));
+                    let right = (now.x.div_euclid(ONE) + 1) as f32 * step - x * step;
+                    now.rays = rays;
+                    now.sides = [right, step - right].map(|wide| [(-wide * 2.2).fexp(), (-wide * 0.16).fexp()]);
+                }
+                spans.push([past(y - reach).max(above[0]), past(y + reach).min(above[1])].map(|n| n as i16));
+                stars.push(now);
             }
         }
-        Sky { size, seed, glint, x0, y0, w, h, cells }
+        Sky { top, size: size * over, less: [(-2.2 * step).fexp(), (-0.16 * step).fexp()], rows: squares.1.clone(), spans, stars }
     }
 
-    fn at(&self, s: &Stage, cell: V2) -> Star {
-        let (i, j) = (cell.x - self.x0, cell.y - self.y0);
-        if i >= 0.0 && j >= 0.0 && (i as usize) < self.w && (j as usize) < self.h {
-            self.cells[j as usize * self.w + i as usize]
-        } else {
-            star(s, cell, self.seed, s.time, self.glint)
+    /// Those that have light in a row of pixels.
+    fn at(&self, n: i32) -> impl Iterator<Item = &Now> {
+        let square = ((n as f32 - self.top) / self.size).max(0.0) as usize;
+        let which = self.rows.get(square).cloned().unwrap_or_default();
+        self.spans[which.clone()].iter().zip(&self.stars[which]).filter(move |([from, to], _)| (i32::from(*from)..i32::from(*to)).contains(&n)).map(|(_, star)| star)
+    }
+}
+
+/// How the light of a star falls off, by how far off times itself.
+fn fall() -> &'static [u16; STEPS] {
+    static FALL: OnceLock<[u16; STEPS]> = OnceLock::new();
+    FALL.get_or_init(|| std::array::from_fn(|n| (smoothstep(1.0, 0.0, ((n as f32 + 0.5) / STEPS as f32).sqrt()) * 32768.0) as u16))
+}
+
+impl Now {
+    /// How much there is of its core so far from its middle.
+    #[inline(always)]
+    fn core(&self, fall: &[u16; STEPS], dx: i32, dy: i32) -> i32 {
+        let far = (dx * dx + dy * dy) as u32;
+        if far < self.around { self.core * i32::from(fall[(far * self.near >> 21) as usize % STEPS]) >> 15 } else { 0 }
+    }
+
+    /// Add its light to a row of pixels, each `step` of Sonora's from the
+    /// next. (`less`: `Sky::less`.)
+    fn draw(&self, (fall, adding): (&[u16; STEPS], &Adding), n: i32, step: f32, less: [f32; 2], rgba: &mut [u8]) {
+        let dy = n * ONE - self.y;
+        if self.rays == 0.0 {
+            let (from, to) = (((self.x - self.out) / ONE).max(self.square.start), ((self.x + self.out) / ONE + 1).min(self.square.end));
+            for i in from..to {
+                let much = self.core(fall, i * ONE - self.x, dy);
+                if much > 0 {
+                    adding.put(&mut rgba[4 * i as usize..][..3], much, self.hue);
+                }
+            }
+            return;
+        }
+        // One with a glint goes to the ends of its square: from its middle
+        // out, to either side. What there is in this row of the glint that
+        // stands, and of that which lies:
+        let (high, rays) = (dy.abs() as f32 * step / WITHIN, self.rays * SHOWN_STEPS as f32);
+        let (stands, lies) = (rays * (-high * 0.16).fexp(), rays * (-high * 2.2).fexp());
+        let middle = self.x.div_euclid(ONE) + 1;
+        for (mut i, on, [stand, lie]) in [(middle, 1, self.sides[0]), (middle - 1, -1, self.sides[1])] {
+            let (mut stands, mut lies) = (stands * stand, lies * lie);
+            // (Its middle is in its square, but may be past the screen.)
+            while i < self.square.end && on > 0 || i >= self.square.start && on < 0 {
+                let (dx, light) = (i * ONE - self.x, (stands + lies) as i32);
+                if light == 0 && dx.abs() > self.out {
+                    break;
+                }
+                if self.square.contains(&i) {
+                    adding.put(&mut rgba[4 * i as usize..][..3], self.core(fall, dx, dy) + light, self.hue);
+                }
+                (stands, lies) = (stands * less[0], lies * less[1]);
+                i += on;
+            }
         }
     }
 }
 
-fn stars(s: &Stage, p: V2, sky: &Sky) -> V3 {
-    let size = sky.size;
-    let g = p / size;
-    let cell = v2(whole(g.x), whole(g.y));
-    let st = sky.at(s, cell);
-    if !st.on {
-        return V3::default();
+fn clouds(s: &Stage, row: &Row) -> Clouds {
+    static GLOW: Once<(Grid, [f32; 3]), Vec<i16>> = Once::new();
+    static KEPT: [Once<(Grid, [i32; 2]), Vec<i16>>; 3] = [const { Once::new() }; 3];
+    // (About five of Sonora's units apart.)
+    let apart = if row.step > 1.5 { 2 } else if row.step > 0.75 { 4 } else { 8 };
+    let grid = Grid::new(row, (H / row.step).round() as usize, [apart; 2], 16);
+    let (own, gone) = (s.own(1.0), [0.0072, 0.0019].map(|pace| f64::from(s.time) * pace));
+    let corner = [own.x - (400.0 - s.pan.x * 0.08) / 225.0, own.y - (225.0 - s.pan.y * 0.08) / 225.0].map(f64::from);
+    let noise = |near: f64, drifts: f64, on: [f64; 2], stir: f64| Noise { near: near / 225.0, from: [0, 1].map(|k| corner[k] * near + gone[k] * drifts + on[k]), stir };
+    let drift = |n: usize, noise: Noise| {
+        let drift = Drift::new(&noise, &grid);
+        let kept = KEPT[n].get((grid, drift.first), || drift.keep(&grid));
+        (drift, kept)
+    };
+    let made = Made {
+        drifts: [drift(0, noise(0.9, 1.0, [3.0; 2], 0.0)), drift(1, noise(0.9, 1.0, [-5.0; 2], 0.0)), drift(2, noise(2.3, 2.0, [14.0; 2], 0.0))],
+        gases: [noise(0.8, 1.0, [0.0; 2], 1.9), noise(1.1, -1.4, [9.0, 2.0], 1.2)],
+        // (Where there is no dust they are 1.2 times as light; and what plays
+        // has a faint light of its own about it.)
+        colors: [s.c[0] * 1.2, s.c[1] * (1.2 * 0.5), s.c[2] * (1.2 * 0.42), (s.c[1] + s.c[2]) * (0.2 * s.art[3])],
+    };
+    let most = made.colors[0] + made.colors[1] + made.colors[2] + made.colors[3];
+    let looks = Looks::of(s, most.x.max(most.y).max(most.z));
+    let glow = (s.art[3] != 0.0).then(|| GLOW.get((grid, [s.art[0], s.art[1], s.art[2]]), || {
+        grid.places().map(|p| (32767.0 * (-s.cover_edge(p, 0.0).max(0.0) / 46.0).fexp()) as i16).collect()
+    }));
+    Clouds::new(grid, &made, &looks, glow.as_ref().map(|glow| &glow[..]))
+}
+
+pub fn row(s: &Stage, row: &mut Row) {
+    let (clouds, skies) = s.prepared::<Frame>().0.get_or_init(|| (clouds(s, row), std::array::from_fn(|n| Sky::new(s, row, n))));
+    let n = (row.y / row.step) as usize;
+    clouds.row(n, row.rgba);
+    let tables = (fall(), adding());
+    for sky in skies {
+        for star in sky.at(n as i32) {
+            star.draw(tables, n as i32, row.step, sky.less, row.rgba);
+        }
     }
-    let f = g - cell;
-    let d = (f - st.at) * size;
-    let core = smoothstep(st.r, 0.0, d.length());
-    // The glint only where it can reach a ten thousandth.
-    let rays = if st.rays > 1e-5 { st.rays * ((-d.x.abs() * 2.2 - d.y.abs() * 0.16).fexp() + (-d.y.abs() * 2.2 - d.x.abs() * 0.16).fexp()) } else { 0.0 };
-    st.hue * (core * st.core + 0.5 * rays)
-}
-
-struct Frame {
-    skies: [Sky; 3],
-    own: V2,
-}
-
-/// The stars' cells, with their hashes and twinkle, worked out once a frame
-/// for every point to read.
-pub fn prepare(s: &Stage) -> Prep {
-    let t = s.time;
-    let _ = lattice();
-    Arc::new(Frame {
-        skies: [
-            Sky::new(s, 9.0, 0.0, 0.0, v2(t * 1.4, t * 0.4) + s.pan * 0.15),
-            Sky::new(s, 19.0, 40.0, 0.0, v2(t * 2.8, t * 0.8) + s.pan * 0.4),
-            Sky::new(s, 43.0, 80.0, 1.0, v2(t * 5.0, t * 1.5) + s.pan),
-        ],
-        own: s.own(1.0),
-    })
-}
-
-pub fn picture(s: &Stage, p: V2) -> (V3, V3) {
-    let t = s.time;
-    let frame = s.prepared::<Frame>();
-    let lt = lattice();
-    let q = (p - v2(400.0, 225.0) + s.pan * 0.08) / 225.0 + frame.own;
-    let drift = v2(t * 0.0072, t * 0.0019);
-    let w = v2(fbm_q(lt, q * 0.9 + drift + 3.0, 3), fbm_q(lt, q * 0.9 + drift - 5.0, 3));
-    // The gas, the second gas and the dust each show only between two
-    // values, so their sums stop once they are sure to be outside them.
-    let gas = fbm_within(lt, q * 0.8 + drift + w * 1.9, 5, 0.46, 0.92);
-    let more = fbm_within(lt, q * 1.1 - drift * 1.4 + v2(9.0, 2.0) + w * 1.2, 5, 0.52, 0.95);
-    let dust = fbm_within(lt, q * 2.3 + drift * 2.0 + 14.0, 3, 0.25, 0.75);
-    let mut col = s.c[0];
-    col += s.c[1] * (smoothstep(0.46, 0.92, gas) * 0.5);
-    col += s.c[2] * (smoothstep(0.52, 0.95, more) * 0.42);
-    col *= 0.4 + 0.8 * smoothstep(0.25, 0.75, dust);
-    // What plays has a faint light of its own about it.
-    if s.art[3] != 0.0 {
-        col += (s.c[1] + s.c[2]) * (0.2 * s.art[3] * (-s.cover_edge(p, 0.0).max(0.0) / 46.0).fexp());
-    }
-    let lit = 1.0 + 0.6 * s.mv[3];
-    let mut spark = stars(s, p + v2(t * 1.4, t * 0.4) + s.pan * 0.15, &frame.skies[0]) * (0.34 * lit);
-    spark += stars(s, p + v2(t * 2.8, t * 0.8) + s.pan * 0.4, &frame.skies[1]) * (0.6 * lit);
-    spark += stars(s, p + v2(t * 5.0, t * 1.5) + s.pan, &frame.skies[2]) * (0.9 * lit);
-    (col, spark)
 }

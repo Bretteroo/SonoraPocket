@@ -1620,14 +1620,20 @@ fn the_playing_bars_move_while_shown_and_rest_otherwise() {
     }
     let _ = app.tick(0.0);
     let wake = app.wake_in().expect("the bars ask for another frame");
-    assert!(wake <= 1.0 / 60.0 + 0.001);
+    assert!(wake <= 0.2);
     let before = playing_bars(app.beat);
-    let mut drawn = 0;
+    let (mut drawn, mut shown) = (0, None);
     for _ in 0..30 {
-        drawn += app.tick(1.0 / 60.0) as u32;
+        let tall = playing_bars(app.beat).map(|share| (12.0 * share).round());
+        if app.tick(1.0 / 60.0) {
+            drawn += 1;
+            shown = None;
+        } else if let Some(shown) = shown.replace(tall) {
+            assert_eq!(shown, tall, "drawn again as soon as a bar is taller or shorter");
+        }
     }
-    // Half a second at sixty a second.
-    assert!((29..=30).contains(&drawn), "{drawn}");
+    // Half a second of them, sixty looks a second.
+    assert!((12..=25).contains(&drawn), "{drawn}");
     assert_ne!(playing_bars(app.beat), before);
     assert!(playing_bars(app.beat).iter().all(|h| (0.3..=1.0).contains(h)));
 
@@ -1788,6 +1794,52 @@ fn the_words_turn_to_the_next_line_and_the_turn_is_shown() {
         app.tick(1.0 / 60.0);
     }
     assert!(!list(&app).drum.moving());
+}
+
+/// Four seconds of `app` as a player's loop runs them, after four to settle:
+/// how many times it woke, and how many times it drew the screen.
+fn four_seconds(app: &mut App) -> (usize, usize) {
+    let mut counted = (0, 0);
+    for settled in [false, true] {
+        let mut left = 4.0f32;
+        while left > 0.0 {
+            let slept = app.wake_in().unwrap_or(1.0).clamp(1.0 / 60.0, left.max(1.0 / 60.0));
+            left -= slept;
+            app.settle_motion();
+            let drew = app.tick(slept);
+            if settled {
+                counted = (counted.0 + 1, counted.1 + drew as usize);
+            }
+        }
+    }
+    counted
+}
+
+#[test]
+fn the_screen_is_drawn_no_more_often_than_what_moves_on_it_needs() {
+    let app = |id: &str| {
+        let mut app = app();
+        app.settings.style = crate::style::ALL.iter().position(|s| s.id == id).unwrap();
+        app.draw_motion_apart(2);
+        app.refresh(|_| false);
+        focus(&mut app, "Settings");
+        keys(&mut app, &[Input::Select]);
+        app
+    };
+    // On a page where nothing else moves, a still style draws nothing, a
+    // slow picture only for its fade and the light on the arc, and a quick
+    // one as often as the screen can.
+    assert_eq!(four_seconds(&mut app("basic-black")).1, 0);
+    let (_, slow) = four_seconds(&mut app("midnight-silk"));
+    assert!((30..=80).contains(&slow), "{slow}");
+    let (_, quick) = four_seconds(&mut app("swell"));
+    assert!(quick >= 200, "{quick}");
+    // Home, where a room plays: its halo and bars.
+    let mut home = app("basic-black");
+    keys(&mut home, &[Input::Back]);
+    assert!(home.ring_shown());
+    let (_, still) = four_seconds(&mut home);
+    assert!((100..=200).contains(&still), "{still}");
 }
 
 #[test]
@@ -4102,6 +4154,7 @@ fn a_style_in_motion_goes_on_from_the_one_before() {
     let mut app = app();
     let mut wear = |name: &str| {
         app.settings.style = crate::style::index_of(name).unwrap();
+        app.refresh(|_| false);
         app.tick(0.0);
         let from = app.motion.as_ref().map(|m| m.clock());
         for _ in 0..20 {

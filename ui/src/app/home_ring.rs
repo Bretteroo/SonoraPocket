@@ -172,7 +172,7 @@ impl App {
         let view = self.ring_view();
         // Dimmed, the halo holds still.
         let mut dirty = self.home.follow(&view, if self.dimmed { 0.0 } else { dt });
-        dirty |= ring::Home::pulsing(&view) && !self.dimmed;
+        dirty |= !self.dimmed && self.home.halo_due(&view).is_some_and(|due| due <= 0.0);
         let style = *self.style();
         self.home.prepare(&view, &style, &mut self.images);
         // The room the wheel rests on is the room in hand: the volume keys

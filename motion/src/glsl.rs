@@ -110,8 +110,6 @@ macro_rules! ops {
             #[inline(always)]
             pub fn maxs(self, o: f32) -> $t { self.map(|v| max(v, o)) }
             #[inline(always)]
-            pub fn mins(self, o: f32) -> $t { self.map(|v| min(v, o)) }
-            #[inline(always)]
             pub fn clamp(self, lo: f32, hi: f32) -> $t { self.map(|v| clamp(v, lo, hi)) }
             #[inline(always)]
             pub fn fpowf(self, e: f32) -> $t { self.map(|v| v.fpowf(e)) }
@@ -227,10 +225,12 @@ pub fn step(edge: f32, x: f32) -> f32 {
     if x < edge { 0.0 } else { 1.0 }
 }
 
-/// As GLSL's, including with the edges the wrong way round.
+/// As GLSL's, including with the edges the wrong way round. (Most edges are
+/// constants, and one over the way between them is then worked out as this
+/// is compiled: dividing is slow.)
 #[inline(always)]
 pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    let t = clamp((x - e0) * (1.0 / (e1 - e0)), 0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -369,24 +369,69 @@ impl Quick for f32 {
 const ROUND1: usize = 719;
 const ROUND2: usize = 149;
 
+/// How many are kept of the random numbers asked for at whole numbers: for one
+/// after another, and each way across a grid; and how far apart the rows of
+/// corners are, which is less than the grid is wide with room beside it.
+pub(crate) const FIRSTS: usize = 1024;
+pub(crate) const PLACES: usize = 256;
+pub(crate) const CORNERS: usize = 320;
+
+/// The random numbers a picture asks for at whole numbers, worked out once,
+/// for the pictures here and for those in C (lanes.rs) alike. Each table
+/// begins again where it ends, with the numbers before nothing (a quarter of
+/// them) at its end. Sonora's come again sooner, but all it shows of one is a
+/// few dozen across. They are fixed in size, so that they are read unchecked.
+pub(crate) struct Numbers {
+    pub(crate) firsts: Box<[f32; FIRSTS]>,
+    /// With one more each way, the first again, as noise reads two at once.
+    pub(crate) corners: Box<[f32; (PLACES + 1) * CORNERS]>,
+    pub(crate) pairs: Box<[V2; PLACES * PLACES]>,
+}
+
+pub(crate) fn numbers() -> &'static Numbers {
+    static NUMBERS: std::sync::OnceLock<Numbers> = std::sync::OnceLock::new();
+    NUMBERS.get_or_init(|| {
+        fn all<T, const N: usize>(of: impl Fn(usize) -> T) -> Box<[T; N]> {
+            (0..N).map(of).collect::<Vec<T>>().into_boxed_slice().try_into().unwrap_or_else(|_| unreachable!())
+        }
+        let at = |i: usize, round: usize| if i < round / 4 * 3 { i as i32 } else { i as i32 - round as i32 };
+        // (Those for a place come again after ROUND2 of them each way, and
+        // `hash2` is the first of `hash22`'s two, so each is worked out once.)
+        let once: Vec<V2> = (0..ROUND2 * ROUND2).map(|i| hash22_of(v2((i % ROUND2) as f32, (i / ROUND2) as f32))).collect();
+        let round = |i: usize| at(i % PLACES, PLACES).rem_euclid(ROUND2 as i32) as usize;
+        let place = |x: usize, y: usize| once[round(y) * ROUND2 + round(x)];
+        Numbers {
+            firsts: all(|i| hash1_of(at(i, FIRSTS) as f32)),
+            corners: all(|i| place(i % CORNERS, i / CORNERS).x),
+            pairs: all(|i| place(i % PLACES, i / PLACES)),
+        }
+    })
+}
+
+/// Where a whole number is in a table of so many, which it goes round.
+#[inline(always)]
+fn within(x: i32, many: usize) -> usize {
+    x as usize & (many - 1)
+}
+
 /// A number between 0 and 1 for a number: always the same one for the same,
 /// and nothing like its neighbor's. It is as Sonora reckons it, with a true
 /// sine (each graphics card has a rougher one of its own, and so its own
 /// numbers). That is slow, so the numbers for whole ones, which are what is
-/// mostly asked for, are kept.
+/// mostly asked for, are kept; for the others it is made without a sine, as
+/// the pictures in C make theirs.
 #[inline(always)]
 pub fn hash1(n: f32) -> f32 {
     let i = n as i32;
-    if i as f32 == n && (i as u32) < ROUND1 as u32 {
-        return firsts()[i as usize];
+    if i as f32 == n {
+        return numbers().firsts[within(i, FIRSTS)];
     }
-    hash1_of(n)
+    alike(s3(modf(n, ROUND1 as f32))).x
 }
 
-#[inline(never)]
-pub(crate) fn hash1_of(n: f32) -> f32 {
+fn hash1_of(n: f32) -> f32 {
     let n = modf(n, ROUND1 as f32);
-    if cfg!(sonora_check) { alike(v3(n, n, n)).x } else { fract((n * 91.3458 + 7.13).sin() * 47_453.547) }
+    if cfg!(sonora_check) { alike(s3(n)).x } else { fract((n * 91.3458 + 7.13).sin() * 47_453.547) }
 }
 
 /// The same for a place.
@@ -394,15 +439,10 @@ pub(crate) fn hash1_of(n: f32) -> f32 {
 pub fn hash2(p: V2) -> f32 {
     let (x, y) = (p.x as i32, p.y as i32);
     if x as f32 == p.x && y as f32 == p.y {
-        return lattice()[corner(round(x), round(y))];
+        return numbers().corners[within(y, PLACES) * CORNERS + within(x, PLACES)];
     }
-    hash2_of(p)
-}
-
-#[inline(never)]
-pub(crate) fn hash2_of(p: V2) -> f32 {
     let p = p.modf(ROUND2 as f32);
-    if cfg!(sonora_check) { alike(v3(p.x, p.y, p.x)).x } else { fract(p.dot(v2(127.1, 311.7)).sin() * 43_758.547) }
+    alike(v3(p.x, p.y, p.x)).x
 }
 
 /// Two numbers for a place, neither like the other.
@@ -410,13 +450,14 @@ pub(crate) fn hash2_of(p: V2) -> f32 {
 pub fn hash22(p: V2) -> V2 {
     let (x, y) = (p.x as i32, p.y as i32);
     if x as f32 == p.x && y as f32 == p.y {
-        return pairs()[corner(round(x), round(y))];
+        return numbers().pairs[within(y, PLACES) * PLACES + within(x, PLACES)];
     }
-    hash22_of(p)
+    let p = p.modf(ROUND2 as f32);
+    alike(v3(p.x, p.y, p.x))
 }
 
-#[inline(never)]
-pub(crate) fn hash22_of(p: V2) -> V2 {
+/// (The first of them is `hash2`'s.)
+fn hash22_of(p: V2) -> V2 {
     let p = p.modf(ROUND2 as f32);
     if cfg!(sonora_check) {
         return alike(v3(p.x, p.y, p.x));
@@ -425,61 +466,14 @@ pub(crate) fn hash22_of(p: V2) -> V2 {
 }
 
 /// Two numbers that come out alike on any machine, as those made with a sine
-/// do not. With these in their place on both sides, a picture drawn here can
-/// be held against the same one drawn by a browser, point for point
+/// do not. With these in their place everywhere, a picture drawn here can be
+/// held against the same one drawn by a browser, point for point
 /// (scripts/check-pictures.py).
+#[inline(never)]
 fn alike(p: V3) -> V2 {
     let q = (p * 0.1031).fract();
     let q = q + q.dot(v3(q.y, q.z, q.x) + 33.33);
     v2(fract((q.x + q.y) * q.z), fract((q.x + q.z) * q.y))
-}
-
-/// The side of the tables of numbers for a grid, more than once round, and
-/// how far before nothing they begin: nearly every place a picture asks
-/// after is within them as it stands.
-pub(crate) const LATTICE: usize = 256;
-const BEFORE: i32 = 64;
-
-/// Where a corner of the grid is in a table of them all.
-#[inline(always)]
-fn corner(x: i32, y: i32) -> usize {
-    const M: i32 = LATTICE as i32 - 1;
-    ((y + BEFORE) & M) as usize * LATTICE + ((x + BEFORE) & M) as usize
-}
-
-/// The same place on the grid, where the tables have it and its neighbor.
-#[inline(always)]
-fn round(x: i32) -> i32 {
-    if ((x + BEFORE) as u32) < LATTICE as u32 - 1 { x } else { x.rem_euclid(ROUND2 as i32) }
-}
-
-/// Something for each corner of the grid, worked out once.
-fn grid<T: Copy>(of: impl Fn(V2) -> T) -> Box<[T; LATTICE * LATTICE]> {
-    let at = |i: usize| (i as i32 - BEFORE).rem_euclid(ROUND2 as i32) as f32;
-    let all: Vec<T> = (0..LATTICE * LATTICE).map(|i| of(v2(at(i % LATTICE), at(i / LATTICE)))).collect();
-    all.into_boxed_slice().try_into().unwrap_or_else(|_| unreachable!())
-}
-
-/// The value at each corner of noise's grid. Fixed in size, so a picture
-/// with its own copy of `noise` reads it unchecked.
-pub(crate) type Lattice = [f32; LATTICE * LATTICE];
-
-#[inline(always)]
-pub(crate) fn lattice() -> &'static Lattice {
-    static TABLE: std::sync::OnceLock<Box<Lattice>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| grid(hash2_of))
-}
-
-#[inline(always)]
-fn pairs() -> &'static [V2; LATTICE * LATTICE] {
-    static TABLE: std::sync::OnceLock<Box<[V2; LATTICE * LATTICE]>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| grid(hash22_of))
-}
-
-#[inline(always)]
-fn firsts() -> &'static [f32; ROUND1] {
-    static TABLE: std::sync::OnceLock<[f32; ROUND1]> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| std::array::from_fn(|i| hash1_of(i as f32)))
 }
 
 /// Noise between 0 and 1: a value at each corner of a grid, eased between.
@@ -493,11 +487,11 @@ pub fn noise(p: V2) -> f32 {
         y -= 1;
     }
     let (fx, fy) = (p.x - x as f32, p.y - y as f32);
-    let (x, y) = (round(x), round(y));
     let ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
     let uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
-    let t = lattice();
-    let (a, b, c, d) = (t[corner(x, y)], t[corner(x + 1, y)], t[corner(x, y + 1)], t[corner(x + 1, y + 1)]);
+    let t = &numbers().corners;
+    let i = within(y, PLACES) * CORNERS + within(x, PLACES);
+    let (a, b, c, d) = (t[i], t[i + 1], t[i + CORNERS], t[i + CORNERS + 1]);
     let (top, bottom) = (a + (b - a) * ux, c + (d - c) * ux);
     top + (bottom - top) * uy
 }
@@ -623,6 +617,24 @@ impl Tex {
         }
         at(n).mix(at(n + 1), lod - n as f32)
     }
+
+    /// The whole of it as soft as `level` reads it, to be read at once.
+    pub fn softened(&self, lod: f32) -> Tex {
+        let n = (lod.max(0.0) as usize).min(self.levels.len());
+        let (w, h) = if n == 0 { (self.w, self.h) } else { (self.levels[n - 1].w, self.levels[n - 1].h) };
+        let px = (0..w * h).map(|i| self.level(v2(((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32), lod)).collect();
+        Tex::new(w, h, px)
+    }
+
+    /// `sample`, for a place that is within it.
+    #[inline(always)]
+    pub fn within(&self, uv: V2) -> V3 {
+        let (x, y) = (max(uv.x * self.w as f32 - 0.5, 0.0), max(uv.y * self.h as f32 - 0.5, 0.0));
+        let (left, top) = ((x as usize).min(self.w - 2), (y as usize).min(self.h - 2));
+        let (x, y) = (min(x - left as f32, 1.0), min(y - top as f32, 1.0));
+        let four = &self.px[top * self.w + left..][..self.w + 2];
+        four[0].mix(four[1], x).mix(four[self.w].mix(four[self.w + 1], x), y)
+    }
 }
 
 #[cfg(test)]
@@ -635,12 +647,14 @@ mod tests {
         assert_eq!(fract(-0.25), 0.75);
         assert_eq!(smoothstep(1.0, 0.0, 0.25), 0.84375);
         assert_eq!(mat2(1.6, 1.2, -1.2, 1.6, v2(1.0, 0.0)), v2(1.6, 1.2));
-        // What is kept is what would be worked out, once round and past it.
-        for (x, y) in [(0.0, 0.0), (3.0, 148.0), (149.0, 7.0), (-1.0, -64.0), (-70.0, 400.0)] {
-            assert_eq!(hash2(v2(x, y)), hash2_of(v2(x, y)));
+        // What is kept is what would be worked out, before nothing too, and
+        // comes again where the tables end.
+        for (x, y) in [(0.0, 0.0), (3.0, 148.0), (149.0, 7.0), (-1.0, -64.0), (191.0, 2.0)] {
+            assert_eq!(hash2(v2(x, y)), hash22_of(v2(x, y)).x);
             assert_eq!(hash22(v2(x, y)), hash22_of(v2(x, y)));
+            assert_eq!(hash2(v2(x - 256.0, y + 512.0)), hash22_of(v2(x, y)).x);
         }
-        assert_eq!(hash1(718.0), hash1_of(718.0));
+        assert_eq!((hash1(718.0), hash1(-3.0), hash1(1030.0)), (hash1_of(718.0), hash1_of(-3.0), hash1_of(6.0)));
     }
 
     #[test]

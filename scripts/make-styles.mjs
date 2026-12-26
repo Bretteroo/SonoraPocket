@@ -72,15 +72,29 @@ const rgba = (text) => {
 const drawing = await import(pathToFileURL(join(theme, 'pictures.js')).href)
 
 // What every picture starts from and is finished with is written by hand in
-// Rust (motion/src/glsl.rs and stage.rs), and so are the first pictures there
-// were (motion/src/pictures/). These say which of Sonora's own each was made
-// from, so that a change there is not missed.
+// Rust (motion/src/glsl.rs and stage.rs), and so are the pictures that a
+// player draws quicker that way (motion/src/pictures/). These say which of
+// Sonora's own each was made from, so that a change there is not missed.
 const CARRIED_OVER = {
   HEAD: 'f890564f0259ada2', FOOT: 'efe16c6868fa63e2',
-  lava: 'f5773e5c3a8b2d90', lights: 'a24842b8b619e330', field: '06b868361e1d4020', warp: '3490ebb3b1496f82', silk: '9eab2f02241bbdd5', city: '06fef557c8aae6c8',
-  scope: '4b591f4852e6981c', record: '26999717b50c824f', cumulus: 'b61ffef111beb096', pool: '101659e61913c87d', ridges: '964025ad0e4eedcd', shore: 'e6b37f64c784672b',
-  rain: '072dee30ca867ee2', snow: '26007a265773a03c', mobile: 'b1ebfeb6471db5d3', kaleidoscope: '1c325b70e69b43f8', glass: '30476cefc194e242', halftone: '1b13f31bab165880',
-  tiles: 'a22cbc2b2e6a5f75', pointillist: '511397e594ab6f56', curtain: 'd87b4243fbfc8084', scales: 'b7d627319d8253d7',
+  lights: 'a24842b8b619e330', field: '06b868361e1d4020', warp: '3490ebb3b1496f82', city: '06fef557c8aae6c8', cumulus: 'b61ffef111beb096', pool: '101659e61913c87d',
+  ridges: '964025ad0e4eedcd', shore: 'e6b37f64c784672b', rain: '072dee30ca867ee2', snow: '26007a265773a03c', mobile: 'b1ebfeb6471db5d3', glass: '30476cefc194e242',
+  pointillist: '511397e594ab6f56', curtain: 'd87b4243fbfc8084', scales: 'b7d627319d8253d7', planisphere: '04fb4b83e6e58720', linkedrings: 'a1b2f1d97f5b9fe0',
+  nightblossoms: '52e27cda1c713b21', freshtracks: '09020fe0f9b3b89d', sundial: '6cc93e0aec713260', murmuration: 'edf88f3870c44289', koi: 'a590bb427f8c511c',
+  snowglobe: '6cd97b02e0751d30', kaleidoscope: '1c325b70e69b43f8', blocks: 'a2e5a7c1f98bfe97', coil: 'cd1963827d4cce95', gondolas: 'c45142667528e87a',
+  peloton: '56f15e79c986a333', serpent: 'd2d04dc0eff353d1', record: '26999717b50c824f', tiles: 'a22cbc2b2e6a5f75', halftone: '1b13f31bab165880', scope: '4b591f4852e6981c',
+  orrery: '39fc28aac213f7c1', donuts: '16ce49afaf45082a', azulejos: '5655b70f437d5633', kites: '4f5f1d0852e78ca2', snapshots: '878c7326df1149ae', seigaiha: 'f78c549d2d4fea71',
+  patchwork: 'af5fbe767e84704d', dancefloor: '2e72918b360abc32', balloons: '5328da735057375d', bauhaus: '1a28fc167b231ce9', saturn: 'abd8bdf98048d858',
+  solarflare: 'fcb1751f96ae6308', nightflight: '60f693b095ffe92a', rushhour: '76786a02655bec24', downtown: '8ddb70a1fb0d46e4', firstclass: '5012485c853fa568',
+  moonlight: '3409b2a1055e677b', lateshow: 'f25cb79c07163bf8', nightcab: '63800fa8727c9be1', laser: '28e044c41ff6b8c6', nighttrain: 'd324803d966cb602',
+  synthwave: '1ba32f28ede228a0', headsup: '426a65322e3c5c95', incense: 'e6344324b41d874b', lava: 'f5773e5c3a8b2d90', holofoil: '4e8bd903ee0f4557', dapple: 'da6b64588cf20490',
+  maelstrom: '1c373783f302a72f', inkwash: '7682bbfda602d308', slipstream: '756772b6e5ff8ba2', seasparkle: '8fd16ff064b3f7d3', plumage: 'e4aa81ce24cd64e7',
+  galaxy: '0afe8bb80f6f0fe9', marbled: '3c4a039334caa00f', swell: '7ff121e98dedbdc1', terraincognita: '831456ac9fb48e3c', plasma: '1b38740821ddadc5', guilloche: '99496bf0ac97fe14',
+  pursuit: '134ae547d6e71b96', penrose: 'bf65b7a6d9b24aec', curvestitch: 'd8828dbc597315b7', torsion: '9799e840920ca045', helix: '5db5b68948325d38', ruledsurface: '63ca3e01cf60b456',
+  mainframe: 'a9931f6e48660f90', knotwork: '4039a4770e3caa80', rosewindow: 'ab75348968daee2d', harmonics: '1bfc36b11f4e4db9', impossible: 'ec18b2d7ac35f302',
+  conservatory: '4928fd5e21de5962', jellies: 'fa9eccd68808dc43', parasol: '3c411de435f3127e', earthrise: '229490700178616a', lanterns: '59cb0d75aef7c0a4',
+  windowcat: '62e3a7e72b597699', nixie: '3b8602f43b975714', cloudnine: 'c5e2de005c890b34', cloudsea: '22b5baf5a8d6bce0',
+  loxodrome: '488d2486b6f948e1', chiffon: 'ac7641175e4f4cd3', rainrings: 'b19f754ec0f46eac', slotcanyon: '485aa5eb3d91b41d', inkwater: 'ce0acd6ddbda4180', fiberoptic: '4668d2bf02a5baf5',
 }
 /** Whether a program is the one it was carried over from, comments aside. */
 function known(name, source) {

@@ -6,7 +6,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use crate::glsl::*;
-use crate::lanes::Lanes;
+use crate::lanes::{Finish, Lanes};
 
 /// Sonora's screen, the space every picture is worked out in.
 pub const W: f32 = 800.0;
@@ -27,7 +27,8 @@ pub fn scale(screen: (u32, u32)) -> f32 {
 
 /// Everything a picture is told, for one frame.
 pub struct Stage<'a> {
-    /// The player's screen, in its own pixels.
+    /// The frame, in points of its own: the player's screen, or one that is
+    /// drawn coarser and spread over it.
     pub screen: (u32, u32),
     pub time: f32,
     /// The time of day, in seconds since midnight, and whether a clock goes
@@ -111,18 +112,13 @@ impl Stage<'_> {
         (self.sleeve_mix(uv, self.cover_look[1]) * self.cover_look[2]).clamp(0.0, 1.0)
     }
 
-    /// The photograph at a softness (texture2D's bias, taken as a level).
-    pub fn photo_at(&self, uv: V2, lod: f32) -> V3 {
-        self.photo.level(uv, lod)
-    }
-
     /// What the picture's `prepare` made for this frame.
     #[inline(always)]
     pub fn prepared<T: 'static>(&self) -> &T {
         self.prep.as_ref().and_then(|p| p.downcast_ref::<T>()).expect("the picture's prepare ran for this frame")
     }
 
-    /// Where a point of the player's screen is on Sonora's.
+    /// Where a point of the frame is on Sonora's screen.
     pub fn to_sonora(&self, x: f32, y: f32) -> V2 {
         to_sonora(self.screen, x, y)
     }
@@ -137,41 +133,10 @@ impl Stage<'_> {
         self.edge_of(p, self.art, more)
     }
 
-    fn rings(&self, p: V2, art: [f32; 4], circle: f32) -> f32 {
-        let large = smoothstep(84.0, 150.0, art[2]);
-        let d = mix(self.edge_of(p, art, 0.0), (p - v2(art[0], art[1])).length() - art[2] * 1.16, circle.max(0.5 * large));
-        let mut swell = 0.5 + 0.5 * ((d - self.time * 12.0) / 15.0).fsin();
-        swell *= swell;
-        swell *= swell;
-        art[3] * (1.0 - 0.3 * large) * swell * (-d.max(0.0) / 58.0).fexp() * smoothstep(5.0, 34.0, d)
-    }
-
-    /// The finished color of one point (pictures.js, FOOT): the picture,
-    /// the rings, and the bound. The light on the lens's rim, which is
-    /// there too in Sonora, goes with the arc instead.
-    #[inline(always)]
-    pub fn finish(&self, (col, spark): (V3, V3), p: V2) -> V3 {
-        let mut col = col.maxs(0.0);
-        let rim = v3(self.rim[0], self.rim[1], self.rim[2]);
-        // The rings, where a cover is there to send them out.
-        let strength = self.look[1] * self.page[2];
-        if strength > 1e-4 {
-            let mut rings = 0.0;
-            if self.art[3] > 1e-4 {
-                rings += self.rings(p, self.art, 0.0);
-            }
-            if self.ring[3] > 1e-4 {
-                rings += 0.7 * self.rings(p, self.ring, 1.0);
-            }
-            col += rim * (strength * rings);
-        }
-        let col = self.bound(col);
-        if self.look[3] < 0.5 { col + spark } else { (col + spark).mins(1.0) }
-    }
-
     /// The bound of lightness: no lighter than the style's most on a dark
-    /// screen, no darker than its least on a light one.
-    #[inline(always)]
+    /// screen, no darker than its least on a light one. (Every point of a
+    /// picture is given it in lanes/lanes.h; this is for what is laid over
+    /// one.)
     pub fn bound(&self, col: V3) -> V3 {
         let l = luma(col);
         if self.look[3] < 0.5 {
@@ -276,19 +241,10 @@ pub struct Row<'a> {
 }
 
 impl Row<'_> {
-    /// Draw it with a picture, given as what is at a point: the light there,
-    /// and what of it is too small to matter to the type over it. Each
-    /// picture has this loop to itself, so whatever in it goes by the row
-    /// alone is worked out once a row.
-    #[inline(always)]
-    pub fn draw(&mut self, stage: &Stage, picture: impl Fn(V2) -> (V3, V3)) {
-        for (i, px) in self.rgba.chunks_exact_mut(4).enumerate() {
-            let p = v2(self.x + i as f32 * self.step, self.y);
-            let c = stage.finish(picture(p), p);
-            px[0] = shown(c.x);
-            px[1] = shown(c.y);
-            px[2] = shown(c.z);
-        }
+    /// Put down a row whose light is all worked out: at each point, and what of
+    /// it is too small to matter to the type over it.
+    pub fn finish(&mut self, stage: &Stage, col: &[V3], spark: &[V3]) {
+        Finish::new(stage).put(self.rgba, col, spark, v2(self.x, self.y), self.step);
     }
 }
 
@@ -303,14 +259,16 @@ pub fn shown_exactly(v: f32) -> u8 {
 /// the darkest, steepest part is still within a step of the exact value.
 pub const SHOWN_STEPS: usize = 16_384;
 
-/// The same from a table worked out once, as every point of every frame
-/// needs three of these.
-#[inline(always)]
+type Shown = [u8; SHOWN_STEPS + 1];
+
+/// The same from the table.
 pub fn shown(v: f32) -> u8 {
-    shown_table()[(clamp(v, 0.0, 1.0) * SHOWN_STEPS as f32 + 0.5) as usize]
+    shown_table()[((v * SHOWN_STEPS as f32 + 0.5) as usize).min(SHOWN_STEPS)]
 }
 
-pub fn shown_table() -> &'static [u8] {
-    static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| (0..=SHOWN_STEPS).map(|i| shown_exactly(i as f32 / SHOWN_STEPS as f32)).collect())
+/// The table, worked out once, as every point of every frame reads it three
+/// times. (Asking for it takes as long as reading it, so a row asks once.)
+pub fn shown_table() -> &'static Shown {
+    static TABLE: std::sync::OnceLock<Box<Shown>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| Box::new(std::array::from_fn(|i| shown_exactly(i as f32 / SHOWN_STEPS as f32))))
 }

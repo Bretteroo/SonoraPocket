@@ -2,13 +2,15 @@
 
 //! Every picture, by the name Sonora has for it.
 //!
-//! Those here were carried over by hand, each a file and its program line
-//! for line, before there were enough of them to have it done by a script.
-//! A picture takes a point of Sonora's 800 by 450 screen and gives the light
-//! there and, apart, its points of light too small to matter to the type
-//! over them (`spark`), which the bound leaves alone.
+//! Nearly every one that moves is written by hand: it paints a row at a time,
+//! thing by thing, each only where it is (../paint.rs), and hands what is worth
+//! doing eight points at a time to C (../../lanes), which reaches the vector
+//! unit of a 32-bit ARM as Rust cannot yet. The others are written by a script,
+//! as C that works out four points at once. That suits one that stands still,
+//! as it is drawn only once, and it is what a new picture has until somebody
+//! writes it.
 
-use crate::{Drawn, Picture, PrepareFn, Row, Stage};
+use crate::{Drawn, Picture};
 
 /// The pictures scripts/glsl-to-c.mjs has written, with the same `get`.
 mod made {
@@ -27,18 +29,12 @@ const LX: f32 = 475.0;
 const WY: f32 = 242.5;
 
 macro_rules! by_hand {
-    ($($name:ident $grid:literal;)+) => {
+    ($($name:ident)+) => {
         $(mod $name;)+
 
         fn by_hand(name: &str) -> Option<Picture> {
             match name {
-                $(stringify!($name) => {
-                    const PREPARE: Option<PrepareFn> = $name::PREPARE;
-                    fn row(stage: &Stage, row: &mut Row) {
-                        row.draw(stage, |p| $name::picture(stage, p));
-                    }
-                    Some(Picture { drawn: Drawn::ByHand(row, PREPARE), grid: $grid })
-                })+
+                $(stringify!($name) => Some(Picture { drawn: Drawn::ByHand($name::row, $name::PREPARE), grid: 1.0 }),)+
                 _ => None,
             }
         }
@@ -48,32 +44,106 @@ macro_rules! by_hand {
     };
 }
 
-// How many pixels each way a point of each is spread over.
 by_hand! {
-    lava 3.0;
-    lights 2.0;
-    field 2.0;
-    warp 2.0;
-    silk 3.0;
-    city 3.0;
-    scope 2.0;
-    record 2.0;
-    shore 2.0;
-    cumulus 3.0;
-    pool 2.0;
-    ridges 2.0;
-    snow 2.0;
-    mobile 2.0;
-    kaleidoscope 2.0;
-    glass 2.0;
-    halftone 2.0;
-    tiles 2.0;
-    pointillist 2.0;
-    curtain 2.0;
-    scales 2.0;
-    rain 2.0;
+    lights
+    field
+    warp
+    city
+    shore
+    cumulus
+    pool
+    ridges
+    snow
+    mobile
+    glass
+    pointillist
+    curtain
+    scales
+    rain
+    planisphere
+    linkedrings
+    nightblossoms
+    freshtracks
+    sundial
+    murmuration
+    koi
+    snowglobe
+    kaleidoscope
+    blocks
+    coil
+    gondolas
+    peloton
+    serpent
+    record
+    tiles
+    halftone
+    scope
+    orrery
+    donuts
+    azulejos
+    kites
+    snapshots
+    seigaiha
+    patchwork
+    dancefloor
+    balloons
+    bauhaus
+    saturn
+    solarflare
+    nightflight
+    rushhour
+    downtown
+    firstclass
+    moonlight
+    lateshow
+    nightcab
+    laser
+    nighttrain
+    synthwave
+    headsup
+    incense
+    lava
+    holofoil
+    dapple
+    maelstrom
+    inkwash
+    slipstream
+    seasparkle
+    plumage
+    galaxy
+    marbled
+    swell
+    terraincognita
+    plasma
+    guilloche
+    pursuit
+    penrose
+    curvestitch
+    torsion
+    helix
+    ruledsurface
+    mainframe
+    knotwork
+    rosewindow
+    harmonics
+    impossible
+    conservatory
+    jellies
+    parasol
+    earthrise
+    lanterns
+    windowcat
+    nixie
+    cloudnine
+    cloudsea
+    loxodrome
+    chiffon
+    rainrings
+    slotcanyon
+    inkwater
+    fiberoptic
     // Sonora Pocket's own, which Sonora has since taken up.
-    trails 2.0;
+    trails
 }
 
 /// A picture by its name.

@@ -43,6 +43,9 @@ const BEAD: f32 = 2.2 * S;
 const BEAD_STEP: f32 = 7.0;
 const HALO: f32 = 16.0 * S;
 const HALO_TIME: f32 = 2.4;
+/// How far it grows from one drawing of it to the next, as a share of all it
+/// grows: a third of a pixel, which can't be seen.
+const HALO_STEP: f32 = 1.0 / (3.0 * 1.1 * HALO);
 /// The cover in the middle, and with two rings.
 pub const COVER: f32 = 148.0 * S;
 pub const COVER_SPLIT: f32 = 132.0 * S;
@@ -167,6 +170,7 @@ impl Turn {
 pub struct Home {
     turns: HashMap<&'static str, Turn>,
     halo: f32,
+    halo_drawn: f32,
     gauge_for: Option<(i32, bool, u32, u32, u32)>,
     glyphs_for: HashMap<(&'static str, u32), u32>,
 }
@@ -225,9 +229,24 @@ impl Home {
         moving
     }
 
-    /// Whether a halo pulses, so frames are wanted.
-    pub fn pulsing(view: &View) -> bool {
-        view.rings.iter().any(|r| r.marks.iter().any(|m| m.playing && m.glyph.is_none()))
+    /// Seconds until the halo has grown enough to be drawn again, if one
+    /// pulses.
+    pub fn halo_due(&self, view: &View) -> Option<f32> {
+        if !view.rings.iter().any(|r| r.marks.iter().any(|m| m.playing && m.glyph.is_none())) {
+            return None;
+        }
+        let (now, was) = (self.halo / HALO_TIME, self.halo_drawn / HALO_TIME);
+        // Begun again since.
+        if now < was {
+            return Some(0.0);
+        }
+        let left = (1.0 - was) * (1.0 - was) - HALO_STEP;
+        Some((1.0 - left.max(0.0).sqrt() - now).max(0.0) * HALO_TIME)
+    }
+
+    /// The screen is drawn with the halo as it is.
+    pub fn drawn(&mut self) {
+        self.halo_drawn = self.halo;
     }
 
     /// Whether a ring is still turning.

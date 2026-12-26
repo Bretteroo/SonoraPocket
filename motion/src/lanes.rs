@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The way to the pictures scripts/glsl-to-c.mjs has written, which are C
-//! (lanes/lanes.h says why).
+//! (lanes/lanes.h says why), and to what finishes the others.
 
 use std::sync::{Arc, OnceLock};
 
-use crate::glsl::{self, Tex, V2, V3, v2};
+use crate::eights::{Bound, Held, bound};
+use crate::glsl::{self, Tex, V2, V3};
 use crate::{Prep, Row, SHOWN_STEPS, Stage, shown_table};
 
 /// The most sizes of a photograph a picture is given.
@@ -51,36 +52,6 @@ pub struct Told {
     photo_lod: f32,
 }
 
-/// How many random numbers are kept, for one whole number after another and
-/// each way across a grid, and how far apart the rows of corners are.
-const FIRSTS: usize = 1024;
-const PLACES: usize = 256;
-const CORNERS: usize = 320;
-
-/// The random numbers a picture asks for at whole numbers, worked out once.
-/// Each table begins again where it ends, with the numbers before nothing
-/// (a quarter of them) at its end. Sonora's come again sooner, but all it
-/// shows of one is a few dozen across.
-struct Tables {
-    firsts: Vec<f32>,
-    /// With one more each way, the first again, as noise reads two at once.
-    corners: Vec<f32>,
-    pairs: Vec<V2>,
-}
-
-fn tables() -> &'static Tables {
-    static TABLES: OnceLock<Tables> = OnceLock::new();
-    TABLES.get_or_init(|| {
-        let at = |i: usize, round: usize| if i < round / 4 * 3 { i as f32 } else { i as f32 - round as f32 };
-        let place = |x: usize, y: usize| v2(at(x % PLACES, PLACES), at(y % PLACES, PLACES));
-        Tables {
-            firsts: (0..FIRSTS).map(|i| glsl::hash1_of(at(i, FIRSTS))).collect(),
-            corners: (0..(PLACES + 1) * CORNERS).map(|i| glsl::hash2_of(place(i % CORNERS, i / CORNERS))).collect(),
-            pairs: (0..PLACES * PLACES).map(|i| glsl::hash22_of(place(i % PLACES, i / PLACES))).collect(),
-        }
-    })
-}
-
 /// What a picture leaves for itself once a frame: as much room as it asks
 /// for, and nothing said of what is in it.
 type Frame = Vec<f32>;
@@ -98,8 +69,8 @@ fn square(tex: &Tex, side: usize) -> *const f32 {
 }
 
 impl Told {
-    fn of(stage: &Stage) -> Told {
-        let tables = tables();
+    pub(crate) fn of(stage: &Stage) -> Told {
+        let numbers = glsl::numbers();
         let of3 = |c: V3| [c.x, c.y, c.z];
         let mut photos = [Photo { w: 0, h: 0, px: std::ptr::null() }; PHOTOS];
         let levels = stage.gray.map_or(&[][..], |gray| &gray.levels[..]);
@@ -125,9 +96,9 @@ impl Told {
             cover_look: stage.cover_look,
             ground: of3(stage.ground),
             c: stage.c.map(of3),
-            firsts: tables.firsts.as_ptr(),
-            corners: tables.corners.as_ptr(),
-            pairs: tables.pairs.as_ptr().cast(),
+            firsts: numbers.firsts.as_ptr(),
+            corners: numbers.corners.as_ptr(),
+            pairs: numbers.pairs.as_ptr().cast(),
             shown: shown_table().as_ptr(),
             cover: square(stage.cover, 32),
             sleeve: square(stage.sleeve, 128),
@@ -170,3 +141,50 @@ impl Lanes {
 }
 
 const _: () = assert!(SHOWN_STEPS == 16_384);
+
+impl Told {
+    /// Two random numbers for each place on a grid of 256 by 256.
+    pub(crate) fn pairs(&self) -> *const f32 {
+        self.pairs
+    }
+}
+
+unsafe extern "C" {
+    fn sonora_finish(told: *const Told, col: *const f32, spark: *const f32, x: f32, y: f32, step: f32, n: i32, rgba: *mut u8);
+    fn sonora_finish_quick(told: *const Told, bound: *const Bound, col: *const f32, spark: *const f32, n: i32, rgba: *mut u8);
+}
+
+/// What is done to the light of every point alike (pictures.js, FOOT): the
+/// rings a cover sends out, the bound, and what the screen shows it as. (The
+/// light on the lens's rim, which is there too in Sonora, goes with the arc
+/// instead.)
+pub(crate) struct Finish<'a> {
+    stage: &'a Stage<'a>,
+    told: Told,
+    /// For a style without rings, which most are: what bounds it, for a way
+    /// to do all this that is quicker.
+    held: Option<Arc<Held>>,
+}
+
+impl<'a> Finish<'a> {
+    pub fn new(stage: &'a Stage<'a>) -> Finish<'a> {
+        Finish { stage, told: Told::of(stage), held: (stage.look[1] <= 0.0).then(|| Held::of(stage)) }
+    }
+
+    /// The finished pixels of points in a row, by the light at each, from
+    /// `at` on, `step` apart.
+    pub fn put(&self, rgba: &mut [u8], col: &[V3], spark: &[V3], at: V2, step: f32) {
+        let n = rgba.len() / 4;
+        assert!(col.len() >= n && spark.len() >= n);
+        // SAFETY: it reads three numbers for each of `n` points from both
+        // (which is what a `V3` is) and writes four bytes for each, and what
+        // `Told` points at outlives this. It asks for no more of `held` than an
+        // eighth of the most sixteen bits hold, which is how much there is.
+        unsafe {
+            match &self.held {
+                Some(held) => sonora_finish_quick(&self.told, &bound(self.stage, held), col.as_ptr().cast(), spark.as_ptr().cast(), n as i32, rgba.as_mut_ptr()),
+                None => sonora_finish(&self.told, col.as_ptr().cast(), spark.as_ptr().cast(), at.x, at.y, step, n as i32, rgba.as_mut_ptr()),
+            }
+        }
+    }
+}

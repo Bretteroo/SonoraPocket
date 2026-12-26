@@ -109,9 +109,6 @@ const SNAP_PX: f32 = 0.6;
 /// middle of a line.
 pub const BASELINE_SHIFT: f32 = 0.34;
 
-/// How many times a second the playing bars are redrawn.
-pub const BEAT_RATE: f32 = 60.0;
-
 /// The heights of the three playing bars at `beat` seconds, each as a
 /// share of its full height: from 0.3 to whole and back over 900 ms, eased
 /// each way, each bar 300 ms ahead of the one before.
@@ -122,6 +119,18 @@ pub fn playing_bars(beat: f32) -> [f32; 3] {
         0.3 + 0.7 * crate::ease::ease_in_out(half)
     };
     [bar(0.0), bar(0.3), bar(0.6)]
+}
+
+/// How tall each bar is drawn, in pixels.
+fn bars_drawn(beat: f32) -> [u8; 3] {
+    playing_bars(beat).map(|share| (12.0 * share).round() as u8)
+}
+
+/// Seconds after `beat` until a bar is drawn taller or shorter than it was
+/// at `was`: 0 if one is already.
+pub fn bars_due(was: f32, beat: f32) -> f32 {
+    let drawn = bars_drawn(was);
+    (0..12).map(|n| n as f32 / 60.0).find(|after| bars_drawn(beat + after) != drawn).unwrap_or(0.2)
 }
 
 /// What a row shows at its right edge.

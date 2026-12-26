@@ -12,9 +12,8 @@ pub const USUAL: f32 = 2.0;
 
 pub fn of(name: &str) -> f32 {
     match name {
-        "bauhaus" | "dancefloor" | "earthrise" | "holofoil" | "loworbit" | "blocks" | "coil" | "headsup" | "knotwork" | "loxodrome" | "mainframe" | "moonlight" | "patchwork" | "rosewindow" | "seasparkle" | "seigaiha" | "serpent" => 1.0,
-        "azulejos" | "balloons" | "conservatory" | "donuts" | "downtown" | "fiberoptic" | "firstclass" | "galaxy" | "helix" | "impossible" | "laser" | "lateshow" | "maelstrom" | "marbled" | "nightcab" | "nixie" | "orrery" | "parasol" | "peloton" | "pursuit" | "ruledsurface" | "rushhour" | "saturn" | "slipstream" | "swell" | "synthwave" | "terraincognita" | "lanterns" => 1.5,
-        "chiffon" | "cloudnine" | "cloudsea" | "dapple" | "inkwater" | "rainrings" | "slotcanyon" => 3.0,
+        "loworbit" => 1.0,
+        "silk" => 3.0,
         _ => USUAL,
     }
 }
