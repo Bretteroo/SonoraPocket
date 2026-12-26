@@ -44,8 +44,8 @@ pub fn id(index: usize, near: bool) -> ImageId {
     ID + index as ImageId * 4 + near as ImageId
 }
 
-/// The image of a glyph in the color that stands on the accent (a tick's
-/// check).
+/// The image of a glyph in the color that stands on the accent: made only
+/// for the check of a tick.
 pub fn on_accent(index: usize) -> ImageId {
     ID + index as ImageId * 4 + 2
 }
@@ -87,25 +87,22 @@ impl Tinted {
     /// row at rest, `near` for the row on the line.
     pub fn tint(&mut self, images: &mut Images, rest: Color, near: Color, over: Color, ink: Color) {
         let want = (key(rest), key(near), key(over), key(ink));
-        if self.made == Some(want) && images.contains(id(0, false)) {
+        if self.made == Some(want) && images.contains(id(0, true)) {
             return;
         }
         self.made = Some(want);
         for (i, g) in ROW_GLYPHS.iter().enumerate() {
+            // Each in the colors it is shown in, and no other: a preview is
+            // never at rest, and it is most of the pixels.
+            let check = g.drawn == LIST && g.name == "Check";
             let reaction = g.drawn == LIST && REACTIONS.iter().any(|(_, name)| *name == g.name);
-            for (image, color) in [(id(i, false), rest), (id(i, true), near), (on_accent(i), over)].into_iter().chain(reaction.then_some((in_ink(i), ink))) {
-                let mut rgba = Vec::with_capacity(g.coverage.len() * 4);
-                for &a in g.coverage {
-                    rgba.extend_from_slice(&[byte(color.r), byte(color.g), byte(color.b), byte(a as f32 / 255.0 * color.a)]);
+            for (image, color, shown) in [(id(i, false), rest, g.drawn != PREVIEW), (id(i, true), near, true), (on_accent(i), over, check), (in_ink(i), ink, reaction)] {
+                if shown {
+                    images.insert(image, Image::of_shape(g.side, g.coverage, color));
                 }
-                images.insert(image, Image { w: g.side, h: g.side, rgba });
             }
         }
     }
-}
-
-fn byte(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 #[cfg(test)]
@@ -118,5 +115,24 @@ mod tests {
             assert!(find(g.name, LIST).is_some() && find(g.name, MENU).is_some() && find(g.name, PREVIEW).is_some(), "{}", g.name);
             assert!(g.coverage.iter().filter(|&&a| a > 128).count() > 10, "{} at {}", g.name, g.drawn);
         }
+    }
+
+    #[test]
+    fn a_glyph_is_there_in_every_color_it_is_shown_in() {
+        let (mut images, mut tinted) = (Images::default(), Tinted::default());
+        let mut tint = |images: &mut Images, near| tinted.tint(images, Color::WHITE, near, Color::BLACK, Color::WHITE);
+        tint(&mut images, Color::WHITE);
+        for (i, g) in ROW_GLYPHS.iter().enumerate() {
+            assert!(images.contains(id(i, true)) && images.contains(id(i, false)) == (g.drawn != PREVIEW), "{} at {}", g.name, g.drawn);
+        }
+        assert!(images.contains(on_accent(find("Check", LIST).unwrap())));
+        assert!(REACTIONS.iter().all(|(_, name)| images.contains(in_ink(find(name, LIST).unwrap()))));
+        // They are made again for another color, and only then.
+        let made = |images: &Images| images.generation(id(0, true));
+        let first = made(&images);
+        tint(&mut images, Color::WHITE);
+        assert_eq!(made(&images), first);
+        tint(&mut images, Color::BLACK);
+        assert_ne!(made(&images), first);
     }
 }

@@ -5,46 +5,65 @@
 //! few cores, and hands it back. The tick only offers work and takes what
 //! is done, so the wheel never waits on a frame, and a slow picture gets
 //! all the time the cores have to spare instead of a sliver of each tick.
+//! A style about to be put on is made ready there too.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
 use std::thread;
 
+use super::fitting::{Fitted, Fitting};
 use super::Engine;
 use crate::image::Image;
 
-/// A frame to draw: whose (the engine's generation), and how.
-struct Job {
-    generation: u64,
-    engine: Box<Engine>,
-    w: u32,
-    h: u32,
-    quiet: bool,
+/// What there is to do.
+enum Job {
+    /// A frame of the picture as it stands: `w` by `h`, on a page of words
+    /// or not, and how long after the one before it, in seconds, that is.
+    Frame { engine: Box<Engine>, w: u32, h: u32, quiet: bool, after: f32 },
+    /// A style to make ready.
+    Fit(Box<Fitting>),
 }
 
-/// A frame that was drawn, or nothing where its picture failed, and whose.
-type Done = (u64, Option<Image>);
+/// What was done.
+pub enum Done {
+    /// A frame, and how long after the one before it it shows the picture.
+    Frame(Image, f32),
+    Fitted(Box<Fitted>),
+}
 
 pub struct Worker {
-    jobs: Sender<Job>,
-    done: Receiver<Done>,
-    /// Frames offered and not yet taken back.
+    /// Each with whom it is for (the engine's generation).
+    jobs: Sender<(u64, Job)>,
+    /// Nothing where the picture failed, or was not wanted any more.
+    done: Receiver<(u64, Option<Done>)>,
+    /// Jobs given and not yet taken back.
     waiting: usize,
-    /// One a test has waited for.
+    /// The newest engine there was a job for: what is still to be done for
+    /// one before it is not wanted any more.
+    newest: Arc<AtomicU64>,
+    /// What a test has waited for (`settle`).
     #[cfg(test)]
-    ready: Option<Done>,
+    ready: Option<(u64, Option<Done>)>,
 }
 
 impl Worker {
     /// A thread that draws each frame among `threads` cores.
     pub fn start(threads: usize) -> Worker {
-        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (jobs, inbox) = mpsc::channel::<(u64, Job)>();
         let (outbox, done) = mpsc::channel();
+        let newest = Arc::new(AtomicU64::new(0));
+        let wanted = newest.clone();
         thread::Builder::new()
             .name("motion".into())
             .spawn(move || {
-                while let Ok(job) = inbox.recv() {
-                    let image = job.engine.try_render_on(job.w, job.h, job.quiet, threads);
-                    if outbox.send((job.generation, image)).is_err() {
+                while let Ok((generation, job)) = inbox.recv() {
+                    let done = match job {
+                        _ if generation < wanted.load(Ordering::Relaxed) => None,
+                        Job::Frame { engine, w, h, quiet, after } => engine.try_render_on(w, h, quiet, threads).map(|image| Done::Frame(image, after)),
+                        Job::Fit(fitting) => Some(Done::Fitted(Box::new(fitting.fit(threads)))),
+                    };
+                    if outbox.send((generation, done)).is_err() {
                         return;
                     }
                 }
@@ -54,6 +73,7 @@ impl Worker {
             jobs,
             done,
             waiting: 0,
+            newest,
             #[cfg(test)]
             ready: None,
         }
@@ -66,45 +86,58 @@ impl Worker {
         self.waiting >= 2
     }
 
-    /// Whether a frame is still to come.
+    /// Whether something is still to come.
     pub fn awaited(&self) -> bool {
         self.waiting > 0
     }
 
-    /// Draw the picture as it stands now, unless it has all it can take.
-    pub fn offer(&mut self, generation: u64, engine: &Engine, w: u32, h: u32, quiet: bool) {
-        if self.busy() {
-            return;
+    /// Draw the picture as it stands now, `after` seconds from the one before,
+    /// unless it has all it can take.
+    pub fn offer(&mut self, generation: u64, engine: &Engine, w: u32, h: u32, quiet: bool, after: f32) {
+        if !self.busy() {
+            self.send(generation, Job::Frame { engine: Box::new(engine.clone()), w, h, quiet, after });
         }
-        let job = Job { generation, engine: Box::new(engine.clone()), w, h, quiet };
-        if self.jobs.send(job).is_ok() {
+    }
+
+    /// Make a style ready, next after what is being done now.
+    pub fn fit(&mut self, generation: u64, fitting: Fitting) {
+        self.send(generation, Job::Fit(Box::new(fitting)));
+    }
+
+    fn send(&mut self, generation: u64, job: Job) {
+        self.newest.store(generation, Ordering::Relaxed);
+        if self.jobs.send((generation, job)).is_ok() {
             self.waiting += 1;
         }
     }
 
-    /// The frame just finished, with the generation it was drawn for. (Of one
-    /// that failed there is nothing, and the one before it stays.)
-    pub fn take(&mut self) -> Option<(u64, Image)> {
-        #[cfg(test)]
-        if let Some((generation, image)) = self.ready.take() {
-            self.waiting -= 1;
-            return image.map(|image| (generation, image));
-        }
-        match self.done.try_recv() {
-            Ok((generation, image)) => {
-                self.waiting = self.waiting.saturating_sub(1);
-                image.map(|image| (generation, image))
-            }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                self.waiting = 0;
-                None
+    /// What was finished last, with the generation it was done for. (What
+    /// failed, or was not wanted any more, is passed over.)
+    pub fn take(&mut self) -> Option<(u64, Done)> {
+        loop {
+            // In a test it is done when the test has waited for it.
+            #[cfg(test)]
+            let done = self.ready.take().ok_or(TryRecvError::Empty);
+            #[cfg(not(test))]
+            let done = self.done.try_recv();
+            match done {
+                Ok((generation, done)) => {
+                    self.waiting = self.waiting.saturating_sub(1);
+                    if let Some(done) = done {
+                        return Some((generation, done));
+                    }
+                }
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    self.waiting = 0;
+                    return None;
+                }
             }
         }
     }
 
-    /// Wait for the frame being drawn, if there is one: a test's time is not
-    /// the clock's.
+    /// Wait for what is being done, if there is anything: a test's time is
+    /// not the clock's.
     #[cfg(test)]
     pub fn settle(&mut self) {
         if self.waiting > 0 && self.ready.is_none() {

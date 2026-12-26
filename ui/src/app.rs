@@ -3,7 +3,7 @@
 //! The app: its state, what input and backend events do to it, and what it
 //! asks of the backend in return.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +11,7 @@ use crate::drum::{bars_due, Mark};
 use crate::entry::{EntryScreen, Outcome, Purpose};
 use crate::model::{parse_time, Found};
 use crate::wifi::{self, Security, Wifi};
-use crate::image::{ImageId, Images};
+use crate::image::{Image, ImageId, Images};
 use crate::input::Input;
 use crate::alarm::{self, Form};
 use crate::info::{Info, Line};
@@ -23,7 +23,7 @@ use crate::strings::{self, Key, LOCALES};
 use crate::sound::{Sound, Wanted};
 use crate::style::{self, Picture, Style};
 use crate::zones;
-use crate::motion;
+use crate::motion::{self, fitting::{Fitted, Fitting, Scene}, worker::Done};
 use crate::lyrics::{self, Answer};
 use crate::now_lines::{self, Provider, Say};
 
@@ -248,8 +248,11 @@ const MOTION_AT_ONCE: f32 = 0.05;
 /// The light on the arc is made again when it has gone a pixel further, but no
 /// sooner than this, in seconds, and no later than that.
 const MOTION_GLINT: (f32, f32) = (0.11, 1.0);
-/// How often a frame under way on its own thread is looked for.
-const MOTION_LOOK: f32 = 1.0 / 30.0;
+/// How often a frame that is late is looked for.
+const MOTION_LOOK: f32 = 1.0 / 60.0;
+/// How much quicker than its own time a frame fades in while another waits
+/// behind it: too little to see, and enough that none waits for long.
+const MOTION_CATCH_UP: f32 = 0.9;
 
 /// The longest from one drawing of the screen to the next while a frame of
 /// the picture fades in, in seconds, however little it changes.
@@ -257,8 +260,8 @@ const FADE_GAP: f32 = 0.1;
 
 /// How the picture in motion is coming along.
 struct MotionRun {
-    /// Seconds since the last frame was handed over, and how long the one
-    /// before took; how far the newest frame has faded in.
+    /// Seconds since the last frame was handed over; how long the newest takes
+    /// to fade in, and how far it has.
     age: f32,
     period: f32,
     fade: f32,
@@ -274,14 +277,30 @@ struct MotionRun {
     /// the next, and how far it was in at the last.
     step: f32,
     drawn: f32,
-    /// A frame was asked of the worker and is still to come.
+    /// A frame was asked of the worker and is still to come; and whether it
+    /// has all it can take.
     awaited: bool,
+    busy: bool,
+    /// Frames that are done and wait for the newest to be all the way in,
+    /// each with how long after the one before it, in seconds, it shows the
+    /// picture.
+    held: VecDeque<(Image, f32)>,
 }
 
 impl Default for MotionRun {
     fn default() -> Self {
-        MotionRun { age: 0.0, period: 1.0, fade: 1.0, row_ms: 1.0, since_offer: 0.0, since_glint: 0.0, glint_lasts: 0.0, step: 1.0, drawn: 1.0, awaited: false }
+        MotionRun { age: 0.0, period: 1.0, fade: 1.0, row_ms: 1.0, since_offer: 0.0, since_glint: 0.0, glint_lasts: 0.0, step: 1.0, drawn: 1.0, awaited: false, busy: false, held: VecDeque::new() }
     }
+}
+
+/// A style on its way: made ready away from the tick (`Fitting`), while the
+/// one before it stays on.
+struct Coming {
+    index: usize,
+    /// Which job of the worker's it is.
+    generation: u64,
+    /// It, once it is ready.
+    fitted: Option<Box<Fitted>>,
 }
 
 /// Lyrics: how long a hand on them keeps them where it left them; a song
@@ -984,6 +1003,11 @@ pub struct App {
     time_asked: f32,
     /// The style faded out of, and how much of it is still showing.
     fading: Option<(usize, f32)>,
+    /// That style as it was worn, and how many panes of glass there have been.
+    gone: Style,
+    panes: u64,
+    /// The style chosen, while it is not on yet.
+    coming: Option<Coming>,
     art: HashMap<ImageId, (Art, u64)>,
     frame: u64,
     /// Seconds into the track, counted locally between reports.
@@ -1325,6 +1349,9 @@ impl App {
             time_token: None,
             time_asked: f32::MAX,
             fading: None,
+            gone: style::ALL[style::BASIC_BLACK],
+            panes: 0,
+            coming: None,
             art: HashMap::new(),
             frame: 0,
             position: 0.0,
@@ -1529,12 +1556,40 @@ impl App {
         let Some(engine) = self.motion.as_mut().filter(|e| e.sleeves()) else { return };
         engine.sleeve(goal);
         self.motion_generation += 1;
+        self.motion_run.held.clear();
         self.veil_until = Some(self.motion_frame + 2);
     }
 
     /// How much of the style's moving picture shows.
     pub(crate) fn motion_veil(&self) -> f32 {
         self.motion_veil
+    }
+
+    /// What a style in motion is told: where the screen is, and how the music
+    /// goes.
+    fn motion_want(&self) -> motion::Want {
+        let playing = self.controlled().is_some_and(|z| now_lines::playing(&z.transport));
+        let song = self.controlled().and_then(|z| {
+            let length = Some(now_lines::duration(&z.transport)).filter(|d| *d > 0.0)?;
+            Some(((self.position / length).min(1.0), if z.transport.is_playing && !z.transport.position_waiting { 1.0 / length } else { 0.0 }))
+        });
+        let (lens, quiet, place) = match self.top() {
+            Screen::List(l) => (true, false, if l.entries.len() > 1 { l.drum.focus() as f32 / (l.entries.len() - 1) as f32 } else { 0.0 }),
+            Screen::Entry(_) => (false, true, 0.0),
+            Screen::Now => (false, false, 0.0),
+            Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => (false, true, 0.0),
+        };
+        // While a record is in its sleeve for the move, its cover is
+        // already where it is going; it comes out once the cover is there.
+        let art = if self.veil_until.is_some() && self.motion.as_ref().is_some_and(|e| e.sleeves()) { self.now_cover_goal() } else { self.now_cover_place() };
+        motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song, hours: (self.local_now().rem_euclid(86_400), self.locale() == 0), utc: self.now_utc, waiting: self.connecting() }
+    }
+
+    /// What plays, for a style in motion: its cover once that is here, its
+    /// album, and the room.
+    fn motion_subject(&self) -> (Option<ImageId>, String, String) {
+        let (album, room) = self.controlled().map(|z| (now_lines::motion_subject(&z.transport).to_owned(), z.uuid.clone())).unwrap_or_default();
+        (self.cover().filter(|c| c.1).map(|c| c.0), album, room)
     }
 
     /// The style in motion: told what the screen shows and what plays, a
@@ -1552,23 +1607,9 @@ impl App {
             self.motion_veil = if veil > self.motion_veil { (self.motion_veil + step).min(1.0) } else { (self.motion_veil - step).max(0.0) };
             draw = true;
         }
-        let playing = self.controlled().is_some_and(|z| now_lines::playing(&z.transport));
-        let song = self.controlled().and_then(|z| {
-            let length = Some(now_lines::duration(&z.transport)).filter(|d| *d > 0.0)?;
-            Some(((self.position / length).min(1.0), if z.transport.is_playing && !z.transport.position_waiting { 1.0 / length } else { 0.0 }))
-        });
-        let (album, room) = self.controlled().map(|z| (now_lines::motion_subject(&z.transport).to_owned(), z.uuid.clone())).unwrap_or_default();
-        let cover = self.cover().filter(|c| c.1).map(|c| c.0);
-        let (lens, quiet, place) = match self.top() {
-            Screen::List(l) => (true, false, if l.entries.len() > 1 { l.drum.focus() as f32 / (l.entries.len() - 1) as f32 } else { 0.0 }),
-            Screen::Entry(_) => (false, true, 0.0),
-            Screen::Now => (false, false, 0.0),
-            Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => (false, true, 0.0),
-        };
-        // While a record is in its sleeve for the move, its cover is
-        // already where it is going; it comes out once the cover is there.
-        let art = if self.veil_until.is_some() && self.motion.as_ref().is_some_and(|e| e.sleeves()) { self.now_cover_goal() } else { self.now_cover_place() };
-        let want = motion::Want { lens, quiet, depth: (self.stack.len() - 1) as f32, place, art, playing, song, hours: (self.local_now().rem_euclid(86_400), self.locale() == 0), utc: self.now_utc, waiting: self.connecting() };
+        let want = self.motion_want();
+        let quiet = want.quiet;
+        let (cover, album, room) = self.motion_subject();
         // Less time for the picture while the list glides, so its frames come on time.
         let budget = if self.gliding() { MOTION_BUDGET_GLIDING_MS } else { MOTION_BUDGET_MS };
         let ground = self.style().ground_bottom.hex();
@@ -1581,26 +1622,29 @@ impl App {
         m.age += dt;
         m.since_offer += dt;
         m.since_glint += dt;
-        m.fade = (m.fade + dt / m.period).min(1.0);
+        // (Past 1 is time the next frame could have been coming in.)
+        let waited = m.fade >= 1.0;
+        m.fade += dt / m.period;
         // How long the frame that comes now took, if one does.
         let took = m.since_offer;
         let wait = engine.wait();
-        // While the wheel or the page moves it, every drawing counts.
-        draw |= wait.is_none() || m.fade - m.drawn >= m.step || (m.fade >= 1.0 && m.drawn < 1.0);
-        // The light on the arc goes with another drawing if one comes soon,
-        // and what is under it may be moving.
-        let lasts = if wait.is_none() { MOTION_WORKER_GAP } else { m.glint_lasts };
-        let glint_due = m.since_glint >= if draw { 0.7 * lasts } else { lasts } && engine.glint_shown() > 0.004;
+        // The frame to go on to, if there is one, and how long it takes to
+        // fade in.
         let frame = if self.motion_frame == 0 {
-            // The first frame at once, coarse, so the style is seen at once.
-            Some(engine.first((w / 2).max(1), (h / 2).max(1), quiet, ground))
+            // The first frame at once, so that the style is seen at once.
+            Some((engine.first(w, h, quiet, ground, motion::CORES), m.period))
         } else if let Some(worker) = &mut self.motion_worker {
             // Frames drawn on their own thread: take one that is done (and
             // for this style), and offer the next no sooner than the picture
             // needs it, which for most leaves the cores nothing to do in
             // between. While the wheel or the page moves it, that is at once.
+            // While another style is made ready there, this one stands still.
             let generation = self.motion_generation;
-            let done = worker.take().filter(|(g, _)| *g == generation).map(|(_, image)| image);
+            let alone = self.coming.is_none();
+            let done = if alone { worker.take() } else { None };
+            let done = done.filter(|(g, _)| *g == generation).and_then(|(_, done)| if let Done::Frame(image, after) = done { Some((image, after)) } else { None });
+            let came = done.is_some();
+            m.held.extend(done);
             // Saving the battery, there is always some time between them: the
             // pictures are most of the work, and each still fades into the next.
             let gap = match self.settings.frame_rate {
@@ -1608,59 +1652,78 @@ impl App {
                 30.. => Some(wait.unwrap_or(0.0).max(MOTION_WORKER_GAP)),
                 _ => Some(wait.unwrap_or(0.0).max(MOTION_WORKER_GAP_LOW)),
             };
-            let due = gap.map_or(done.is_some() || took >= MOTION_WORKER_GAP, |gap| took >= gap);
-            if !worker.busy() && due {
-                worker.offer(generation, engine, w, h, quiet);
-                self.motion_run.since_offer = 0.0;
+            let due = gap.map_or(came || took >= MOTION_WORKER_GAP, |gap| took >= gap);
+            if alone && !worker.busy() && due {
+                worker.offer(generation, engine, w, h, quiet, took);
+                m.since_offer = 0.0;
             }
-            self.motion_run.awaited = worker.awaited();
-            done
+            (m.awaited, m.busy) = (worker.awaited(), worker.busy());
+            if wait.is_none() {
+                // The newest at once, over the time it took. (The first one
+                // the wheel moves comes long after the last: the next will
+                // not.)
+                let newest = m.held.pop_back();
+                m.held.clear();
+                newest.map(|(image, _)| (image, m.age.min(took).max(0.03)))
+            } else if m.fade >= 1.0 {
+                // Each in its turn, once the last is all the way in, over the
+                // time that lies between the two: so the picture moves on
+                // evenly, however unevenly its frames get done.
+                m.held.pop_front().map(|(image, after)| (image, if m.held.is_empty() { after } else { after * MOTION_CATCH_UP }))
+            } else {
+                None
+            }
         } else {
             // A few rows a tick, as many as fit the time a tick can spare.
-            let m = &mut self.motion_run;
             let rows = ((budget / m.row_ms.max(0.01)) as u32).clamp(1, h);
             let started = std::time::Instant::now();
             let frame = engine.work(w, h, quiet, rows);
             let spent = started.elapsed().as_secs_f32() * 1000.0;
             m.row_ms = m.row_ms * 0.8 + spent / rows as f32 * 0.2;
-            frame
+            frame.map(|image| (image, m.age.max(0.03)))
         };
-        let Some(frame) = frame else {
-            // Between frames far apart, the light on the arc goes on.
-            if glint_due {
-                self.make_glint();
-            }
-            return draw || glint_due;
-        };
-        // The new frame fades in over the time since the last, so the
-        // picture moves on smoothly however slow the frames come. (The first
-        // one the wheel moves comes long after the last: the next will not.)
-        let m = &mut self.motion_run;
-        if self.motion_frame > 0 {
-            m.period = if wait.is_some() { m.age } else { m.age.min(took) }.clamp(0.03, 4.0);
+        let fresh = frame.is_some();
+        if let Some((frame, period)) = frame {
+            // How long it could have been coming in already: not at all where
+            // the last one stood still until it came, or it is shown at once.
+            let over = if waited || wait.is_none() || self.motion_worker.is_none() { 0.0 } else { (m.fade - 1.0) * m.period };
+            m.period = period.clamp(0.01, 4.0);
+            m.age = 0.0;
+            m.fade = if self.motion_frame == 0 { 1.0 } else { (over / m.period).min(1.0) };
+            // What the screen still lacks of the last one counts as well.
+            m.drawn -= 1.0;
+            // Where they come as soon as they can, each drawing of the screen
+            // has one, and it need not be known how far apart they are.
+            let was = self.images.get(motion::FRAME_ID + self.motion_frame % 3).filter(|_| wait.is_some() || m.period > MOTION_AT_ONCE);
+            m.step = was.map_or(1.0, |was| motion::fade_step(was, &frame)).min(FADE_GAP / m.period);
+            // Three names in turn: the frame shown, the one it fades from, and
+            // one free, so the screen sees each new frame as new.
+            self.motion_frame += 1;
+            self.images.insert(motion::FRAME_ID + self.motion_frame % 3, frame);
+            self.images.remove(motion::FRAME_ID + (self.motion_frame + 1) % 3);
         }
-        m.age = 0.0;
-        // One that comes before the last is all the way in is a small jump.
-        draw |= self.motion_frame == 0 || m.drawn < 1.0;
-        m.fade = if self.motion_frame == 0 { 1.0 } else { 0.0 };
-        m.drawn = m.fade;
-        // Where they come as soon as they can, each drawing of the screen
-        // has one, and it need not be known how far apart they are.
-        let was = self.images.get(motion::FRAME_ID + self.motion_frame % 3).filter(|_| wait.is_some() || m.period > MOTION_AT_ONCE);
-        m.step = was.map_or(1.0, |was| motion::fade_step(was, &frame)).min(FADE_GAP / m.period);
-        // Three names in turn: the frame shown, the one it fades from, and
-        // one free, so the screen sees each new frame as new.
-        self.motion_frame += 1;
-        self.images.insert(motion::FRAME_ID + self.motion_frame % 3, frame);
-        self.images.remove(motion::FRAME_ID + (self.motion_frame + 1) % 3);
-        self.make_glint();
-        draw || self.glint().is_some()
+        // With none to go on to, the last one stays.
+        m.fade = m.fade.min(1.0);
+        // While the wheel or the page moves it, every drawing counts.
+        draw |= wait.is_none() || m.fade - m.drawn >= m.step || (m.fade >= 1.0 && m.drawn < 1.0);
+        // The light on the arc goes with another drawing if one comes soon,
+        // and what is under it may be moving. Between frames far apart it
+        // goes on by itself.
+        let lasts = if wait.is_none() { MOTION_WORKER_GAP } else { m.glint_lasts };
+        let glint_due = m.since_glint >= if draw { 0.7 * lasts } else { lasts } && engine.glint_shown() > 0.004;
+        if fresh || glint_due {
+            self.make_glint();
+        }
+        draw || glint_due || (fresh && self.glint().is_some())
     }
 
     /// When the picture in motion has something to do next: a step of the
     /// frame that fades in, one to ask for or to take, or the light on the arc.
     /// None where none is shown.
     fn motion_wake(&self) -> Option<f32> {
+        if self.coming.is_some() {
+            return Some(MOTION_LOOK);
+        }
         if self.style().picture == Picture::None || self.dimmed || matches!(self.top(), Screen::Game) {
             return None;
         }
@@ -1673,9 +1736,22 @@ impl App {
             30.. => wait.max(MOTION_WORKER_GAP),
             _ => wait.max(MOTION_WORKER_GAP_LOW),
         };
-        let step = if m.fade < 1.0 { ((m.drawn + m.step).min(1.0) - m.fade) * m.period } else { gap };
-        // A frame under way is looked for now and then.
-        let next = if m.awaited { MOTION_LOOK } else { gap - m.since_offer };
+        // The next step of the fade, which may lie in the frame after.
+        let goal = m.drawn + m.step;
+        let step = match m.held.front() {
+            None if m.fade >= 1.0 => gap,
+            Some((_, after)) if goal > 1.0 => (1.0 - m.fade) * m.period + (goal - 1.0) * after,
+            _ => (goal.min(1.0) - m.fade) * m.period,
+        };
+        // A frame is taken when the last is all the way in, and looked for
+        // often if it is late by then.
+        let next = if m.awaited && m.fade >= 1.0 {
+            MOTION_LOOK
+        } else if m.busy {
+            gap
+        } else {
+            gap - m.since_offer
+        };
         let glint = if self.glint().is_some() { m.glint_lasts - m.since_glint } else { gap };
         Some(step.min(next).min(glint).max(0.0))
     }
@@ -2682,12 +2758,15 @@ impl App {
         &self.worn
     }
 
-    /// Put on the chosen style: its backdrop among the pictures, and its
-    /// highlight. Nothing happens if neither the style nor the cover has
-    /// changed.
-    /// The style on the screen: the one tried, or else the one kept.
-    pub(crate) fn worn_index(&self) -> usize {
+    /// The style to have on: the one tried, or else the one kept.
+    fn chosen_index(&self) -> usize {
         self.tried.unwrap_or(self.settings.style) % style::ALL.len()
+    }
+
+    /// The style on the screen, which is the one chosen as soon as that is
+    /// ready.
+    pub(crate) fn worn_index(&self) -> usize {
+        self.worn_from.0.min(style::ALL.len() - 1)
     }
 
     /// The style being faded out of, with how much of it shows.
@@ -2695,65 +2774,143 @@ impl App {
         self.fading.map(|(index, left)| (index, (left / STYLE_FADE).clamp(0.0, 1.0)))
     }
 
+    /// The colors to draw in: those of the style that is on, with what is left
+    /// in them of the one being faded out of.
+    pub(crate) fn colors(&self) -> Style {
+        self.fading().map_or(self.worn, |(_, left)| self.worn.toward(&self.gone, left))
+    }
+
+    /// The name of the pane of glass of the style that is on.
+    pub(crate) fn pane(&self) -> ImageId {
+        crate::drum::PANE_ID + self.panes % 2
+    }
+
+    /// Put on the chosen style, if there is nothing to make it ready while the
+    /// one before stays on (`dress`), and see to the highlight, which a style
+    /// may take from the cover. Nothing happens if neither the style nor the
+    /// cover has changed.
     fn wear(&mut self) {
-        let index = self.worn_index();
-        let chosen = &style::ALL[index];
+        let index = self.chosen_index();
+        let first = self.worn_from.0 >= style::ALL.len();
+        if self.worn_from.0 != index && (first || self.motion_worker.is_none()) {
+            let fitted = self.fitting(index, false).fit(motion::CORES);
+            self.put_on(index, fitted);
+        }
+        let chosen = &style::ALL[self.worn_from.0];
         let cover = match self.cover() {
             Some((id, true)) if chosen.accent_from_cover => Some(id),
             _ => None,
         };
-        if self.worn_from == (index, cover) {
-            return;
+        if self.worn_from.1 != cover {
+            self.worn = *chosen;
+            if let Some(accent) = cover.and_then(|id| self.images.get(id)).and_then(|image| style::cover_accent(image, chosen)) {
+                self.worn.accent = accent;
+            }
+            self.worn_from.1 = cover;
+            self.dirty = true;
         }
-        if self.worn_from.0 != index {
-            // One style fades into the next. The one before is kept until
-            // it has gone; one faded out of earlier goes now.
-            if let Some((gone, _)) = self.fading.take() {
-                if gone != index {
-                    for id in [style::wall_id(gone), style::calm_id(gone)] {
-                        self.images.remove(id);
-                    }
-                }
-            }
-            if self.worn_from.0 < style::ALL.len() {
-                self.fading = Some((self.worn_from.0, STYLE_FADE));
-            }
-            for (id, picture) in [(style::wall_id(index), chosen.wall), (style::calm_id(index), chosen.calm)] {
-                if let Some(image) = picture.and_then(style::decode) {
-                    self.images.insert(id, image);
-                }
-            }
+    }
+
+    /// Where there is a thread for it, the chosen style is made ready there
+    /// while the one before stays on, and put on once that is all the way in
+    /// itself. Whether it was put on now.
+    fn dress(&mut self) -> bool {
+        if self.motion_worker.is_none() || self.worn_from.0 >= style::ALL.len() {
+            return false;
         }
-        if self.worn_from.0 != index {
-            if chosen.glass > 0.0 {
-                self.images.insert(crate::drum::PANE_ID, crate::drum::pane(chosen));
-            } else {
-                self.images.remove(crate::drum::PANE_ID);
+        let index = self.chosen_index();
+        // While the wheel turns on, it has left the one it last rested on.
+        let turning = matches!(self.stack.last(), Some(Screen::List(l)) if matches!(l.kind, Kind::StyleGroup(_))) && self.wheel_run.2 < STYLE_REST;
+        if self.worn_from.0 == index || turning {
+            // One given up before it was ready.
+            if self.coming.take().is_some() {
+                self.motion_generation += 1;
             }
-            // A style in motion starts its picture, or goes on from the one
-            // before; another stops it.
-            let was = self.motion.take();
-            sonora_motion::let_go();
-            self.motion = chosen.motion.and_then(|m| {
-                let (y, mo, d) = zones::date_of(self.now_utc + self.utc_offset().unwrap_or(0) as i64 * 60);
-                motion::Engine::new(m, chosen.light, chosen.ground_bottom.hex(), &format!("{y}-{mo}-{d}"))
-            });
-            if let (Some(now), Some(was)) = (&mut self.motion, &was) {
-                now.go_on_from(was);
-            }
-            for id in [motion::FRAME_ID, motion::FRAME_ID + 1, motion::FRAME_ID + 2, motion::GLINT_ID] {
-                self.images.remove(id);
-            }
-            self.motion_frame = 0;
-            self.motion_run = MotionRun::default();
+            return false;
+        }
+        if self.coming.as_ref().is_none_or(|c| c.index != index) {
+            let fitting = self.fitting(index, true);
             self.motion_generation += 1;
+            self.coming = Some(Coming { index, generation: self.motion_generation, fitted: None });
+            if let Some(worker) = &mut self.motion_worker {
+                worker.fit(self.motion_generation, fitting);
+            }
         }
-        self.worn = *chosen;
-        if let Some(accent) = cover.and_then(|id| self.images.get(id)).and_then(|image| style::cover_accent(image, chosen)) {
-            self.worn.accent = accent;
+        let (Some(coming), Some(worker)) = (&mut self.coming, &mut self.motion_worker) else { return false };
+        while let Some((generation, done)) = worker.take() {
+            if let Done::Fitted(fitted) = done {
+                if generation == coming.generation {
+                    coming.fitted = Some(fitted);
+                }
+            }
         }
-        self.worn_from = (index, cover);
+        if self.fading.is_some() || coming.fitted.is_none() {
+            return false;
+        }
+        let Some(fitted) = self.coming.take().and_then(|c| c.fitted) else { return false };
+        self.put_on(index, *fitted);
+        true
+    }
+
+    /// What it takes to make a style ready: with its first frame, for the
+    /// screen as it is now, or without.
+    fn fitting(&self, index: usize, first: bool) -> Fitting {
+        let (y, mo, d) = zones::date_of(self.now_utc + self.utc_offset().unwrap_or(0) as i64 * 60);
+        let scene = first.then(|| {
+            let (cover, album, room) = self.motion_subject();
+            let cover = cover.and_then(|id| self.images.get(id).map(|i| (id, Image { w: i.w, h: i.h, rgba: i.rgba.clone() })));
+            Scene { want: self.motion_want(), cover, album, room }
+        });
+        Fitting { style: &style::ALL[index], day: format!("{y}-{mo}-{d}"), was: self.motion.clone(), scene }
+    }
+
+    /// Put a style on, once it is ready. The one before is kept until it has
+    /// been faded out of; one faded out of earlier goes now.
+    fn put_on(&mut self, index: usize, fitted: Fitted) {
+        self.put_away();
+        let was = self.worn_from.0;
+        if was < style::ALL.len() {
+            // One in motion as it last was.
+            let last = self.motion_frame().filter(|_| self.motion_veil >= 1.0).map(|(id, ..)| id);
+            if let Some(last) = last.and_then(|id| self.images.take(id)) {
+                self.images.insert(motion::GONE_ID, last);
+            }
+            (self.fading, self.gone) = (Some((was, STYLE_FADE)), self.worn);
+        }
+        self.panes += 1;
+        for (id, image) in [(style::wall_id(index), fitted.wall), (style::calm_id(index), fitted.calm), (self.pane(), fitted.pane)] {
+            match image {
+                Some(image) => self.images.insert(id, image),
+                None => self.images.remove(id),
+            }
+        }
+        for id in [motion::FRAME_ID, motion::FRAME_ID + 1, motion::FRAME_ID + 2, motion::GLINT_ID] {
+            self.images.remove(id);
+        }
+        // A style in motion starts its picture, or goes on from the one
+        // before; another stops it.
+        self.motion = fitted.motion;
+        self.motion_run = MotionRun::default();
+        self.motion_frame = 0;
+        self.motion_generation += 1;
+        if let Some(first) = fitted.first {
+            self.motion_frame = 1;
+            self.images.insert(motion::FRAME_ID + 1, first);
+        }
+        (self.veil_until, self.motion_veil) = (None, 1.0);
+        self.worn = style::ALL[index];
+        self.worn_from = (index, None);
         self.dirty = true;
+    }
+
+    /// Put away the style that was faded out of.
+    fn put_away(&mut self) {
+        self.images.remove(motion::GONE_ID);
+        self.images.remove(self.pane() ^ 1);
+        if let Some((gone, _)) = self.fading.take().filter(|(gone, _)| *gone != self.worn_from.0) {
+            self.images.remove(style::wall_id(gone));
+            self.images.remove(style::calm_id(gone));
+        }
     }
 
     pub fn locale(&self) -> usize {
@@ -9973,10 +10130,12 @@ impl App {
             self.ring_age = (self.ring_age + real_dt).min(0.4);
             dirty = true;
         }
-        let (accent, ink) = (self.style().accent, self.style().ink);
+        // The icons go over to another style's colors half way through the fade
+        // to it.
+        let Style { accent, ink, dim, .. } = if self.fading().is_some_and(|(_, left)| left > 0.5) { self.gone } else { self.worn };
         self.room_icons.tint(&mut self.images, accent, ink);
         // A row's glyph is dim at rest and in the accent on the line.
-        let dim = ink.alpha(self.style().dim);
+        let dim = ink.alpha(dim);
         let over = if crate::style::contrast(crate::color::Color::BLACK, accent) >= crate::style::contrast(crate::color::Color::WHITE, accent) { crate::color::Color::BLACK } else { crate::color::Color::WHITE };
         self.row_glyphs.tint(&mut self.images, dim, accent, over, ink);
         self.cut_rating_icons(ink, dim, accent);
@@ -10254,12 +10413,7 @@ impl App {
             *left -= real_dt;
             dirty = true;
             if *left <= 0.0 {
-                let (gone, _) = self.fading.take().unwrap_or_default();
-                if gone != self.worn_from.0 {
-                    for id in [style::wall_id(gone), style::calm_id(gone)] {
-                        self.images.remove(id);
-                    }
-                }
+                self.put_away();
             }
         }
         // In a kind's list the screen wears the style the wheel rests on,
@@ -10276,6 +10430,7 @@ impl App {
                 }
             }
         }
+        dirty |= self.dress();
         dirty |= self.fm_dial_tick();
         dirty |= self.tick_levels(real_dt);
         if self.volume_shown > 0.0 {

@@ -1696,6 +1696,192 @@ fn resting_on_a_style_wears_it_and_back_puts_the_kept_one_back() {
     assert_eq!(app.settings().style, kept);
 }
 
+fn style_of(id: &str) -> usize {
+    crate::style::ALL.iter().position(|s| s.id == id).unwrap()
+}
+
+/// With this style on, and a thread that makes the next one ready.
+fn wearing(on: &str) -> App {
+    let mut app = app();
+    app.settings.style = style_of(on);
+    app.refresh(|_| false);
+    app.tick(0.0);
+    app.draw_motion_apart(2);
+    assert_eq!(app.worn_index(), style_of(on));
+    app
+}
+
+/// The same, in the list of its kind.
+fn among_styles(on: &str) -> App {
+    let mut app = wearing(on);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Controller Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Style");
+    keys(&mut app, &[Input::Select, Input::Select]);
+    assert!(matches!(list(&app).kind, Kind::StyleGroup(_)));
+    (0..60).for_each(|_| { app.settle_motion(); app.tick(1.0 / 60.0); });
+    assert_eq!(app.worn_index(), app.settings.style);
+    app
+}
+
+/// Whether a picture covers the whole screen, behind all else.
+fn covered(app: &App, fonts: &mut Fonts) -> bool {
+    let (w, h) = crate::screen();
+    let mut frame = DrawList::default();
+    app.draw(&mut frame, fonts);
+    frame.cmds.iter().any(|cmd| matches!(cmd, crate::draw::Cmd::Image { rect, alpha, .. } if (rect.w, rect.h) == (w as f32, h as f32) && *alpha >= 1.0))
+}
+
+#[test]
+fn a_style_stays_on_until_the_next_is_ready() {
+    let (mut app, mut fonts) = (among_styles("running-neon"), Fonts::new());
+    let kept = app.worn_index();
+    for _ in 0..2 {
+        let was = app.worn_index();
+        app.input(Input::WheelClockwise);
+        (0..30).for_each(|_| {
+            app.tick(1.0 / 60.0);
+            assert!(covered(&app, &mut fonts));
+        });
+        assert_eq!(app.worn_index(), was, "nothing is ready yet");
+        assert!(app.fading().is_none() && app.motion_frame().is_some());
+        // (Two frames of the one that is on may have been under way.)
+        for _ in 0..3 {
+            if app.worn_index() == was {
+                app.settle_motion();
+                app.tick(1.0 / 60.0);
+            }
+        }
+        assert_ne!(app.worn_index(), was);
+        assert_eq!(app.fading().map(|(gone, _)| gone), Some(was));
+        assert!(app.motion_frame().is_some(), "its picture is there from the first");
+        (0..30).for_each(|_| {
+            assert!(covered(&app, &mut fonts));
+            app.settle_motion();
+            app.tick(1.0 / 60.0);
+        });
+        assert!(app.fading().is_none() && !app.images().contains(crate::motion::GONE_ID));
+    }
+    // One that is chosen and given up before it is ready is never put on, and
+    // the one that is on moves again.
+    let on = app.worn_index();
+    app.input(Input::WheelClockwise);
+    (0..30).for_each(|_| { app.tick(1.0 / 60.0); });
+    app.input(Input::WheelCounterclockwise);
+    // (It is given up once the wheel has come to rest again.)
+    (0..12).for_each(|_| { app.tick(1.0 / 60.0); });
+    let before = app.motion_pace().unwrap().0;
+    (0..60).for_each(|_| {
+        app.settle_motion();
+        app.tick(1.0 / 60.0);
+        assert_eq!(app.worn_index(), on);
+    });
+    assert!(app.motion_pace().unwrap().0 > before + 2);
+    // Nor is one that got ready while the wheel turned on from it, and the
+    // one that is on moves with the wheel meanwhile.
+    let under_wheel = |app: &App| match list(app).focused().map(|e| e.action.clone()) {
+        Some(Action::Style(i)) => i,
+        _ => panic!("the wheel is on no style"),
+    };
+    app.input(Input::WheelClockwise);
+    (0..12).for_each(|_| { app.tick(1.0 / 60.0); });
+    let passed = under_wheel(&app);
+    assert_ne!(passed, on);
+    let before = app.motion_pace().unwrap().0;
+    for _ in 0..10 {
+        app.input(Input::WheelClockwise);
+        app.settle_motion();
+        app.tick(1.0 / 60.0);
+        assert_eq!(app.worn_index(), on);
+    }
+    assert!(app.motion_pace().unwrap().0 > before + 2);
+    (0..60).for_each(|_| {
+        app.settle_motion();
+        app.tick(1.0 / 60.0);
+        assert_ne!(app.worn_index(), passed);
+    });
+    assert!(app.worn_index() != on && app.worn_index() == under_wheel(&app));
+    // Back out of the list, and the one kept comes on again.
+    keys(&mut app, &[Input::Back]);
+    (0..60).for_each(|_| {
+        assert!(covered(&app, &mut fonts));
+        app.settle_motion();
+        app.tick(1.0 / 60.0);
+    });
+    assert_eq!(app.worn_index(), kept);
+}
+
+#[test]
+fn the_colors_go_over_with_the_picture() {
+    let with_glass = |light: bool| crate::style::ALL.iter().find(|s| s.light == light && s.glass > 0.0 && s.motion.is_none() == light).unwrap();
+    let light = with_glass(true);
+    let (mut app, mut fonts) = (among_styles(with_glass(false).id), Fonts::new());
+    let panes = |app: &App, fonts: &mut Fonts| {
+        let mut frame = DrawList::default();
+        app.draw(&mut frame, fonts);
+        let of = |cmd: &crate::draw::Cmd| match cmd {
+            crate::draw::Cmd::Image { id, alpha, .. } if id | 1 == crate::drum::PANE_ID | 1 => Some((*id, *alpha)),
+            _ => None,
+        };
+        frame.cmds.iter().filter_map(of).collect::<Vec<_>>()
+    };
+    let dark = *app.style();
+    // (The other is kept, rather than turned to, which would take many turns.)
+    keys(&mut app, &[Input::Back, Input::Back]);
+    (0..60).for_each(|_| {
+        panes(&app, &mut fonts);
+        app.settle_motion();
+        app.tick(1.0 / 60.0);
+    });
+    let before = panes(&app, &mut fonts);
+    assert!(before.len() == 1 && before[0].1 > 0.99, "{before:?}");
+    app.settings.style = style_of(light.id);
+    app.tick(0.0);
+    for _ in 0..3 {
+        app.settle_motion();
+        app.tick(0.0);
+    }
+    assert_eq!(app.worn_index(), style_of(light.id));
+    // At first all is as it was.
+    let near = |a: crate::color::Color, b: crate::color::Color| (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() < 0.01;
+    assert!(near(app.colors().ink, dark.ink) && near(app.colors().accent, dark.accent) && near(app.style().ink, light.ink));
+    assert_eq!(panes(&app, &mut fonts), before);
+    // Then there is some of each, and in the end only the new one.
+    (0..7).for_each(|_| { app.tick(1.0 / 60.0); });
+    let half = panes(&app, &mut fonts);
+    assert!(half.len() == 2 && half.iter().all(|(_, k)| (0.3..0.7).contains(k)), "{half:?}");
+    assert!((app.colors().ink.r - (dark.ink.r + light.ink.r) / 2.0).abs() < 0.2);
+    (0..12).for_each(|_| { app.tick(1.0 / 60.0); });
+    let after = panes(&app, &mut fonts);
+    assert!(app.fading().is_none() && after.len() == 1 && after[0].1 > 0.99 && after[0].0 != before[0].0, "{after:?}");
+    assert!(near(app.colors().ink, light.ink) && !app.images().contains(before[0].0));
+}
+
+#[test]
+fn a_still_style_and_one_in_motion_fade_into_each_other() {
+    let mut app = wearing("running-neon");
+    app.tick(0.0);
+    for id in ["afterglow", "basic-black", "koi-pond", "running-neon"] {
+        let was = app.worn_index();
+        app.settings.style = style_of(id);
+        app.tick(0.0);
+        assert_eq!(app.worn_index(), was);
+        for _ in 0..3 {
+            app.settle_motion();
+            app.tick(0.0);
+        }
+        assert_eq!(app.worn_index(), style_of(id));
+        assert_eq!(app.fading(), Some((was, 1.0)));
+        assert_eq!(app.motion_frame().is_some(), crate::style::ALL[style_of(id)].motion.is_some());
+        app.tick(0.125);
+        assert!(app.fading().is_some_and(|(_, left)| (0.4..0.6).contains(&left)));
+        app.tick(0.13);
+        assert!(app.fading().is_none());
+    }
+}
+
 fn take_gets(app: &mut App) -> Vec<(u64, String)> {
     app.take_requests()
         .into_iter()
@@ -1840,6 +2026,39 @@ fn the_screen_is_drawn_no_more_often_than_what_moves_on_it_needs() {
     assert!(home.ring_shown());
     let (_, still) = four_seconds(&mut home);
     assert!((100..=200).contains(&still), "{still}");
+}
+
+#[test]
+fn a_picture_moves_on_evenly_however_unevenly_its_frames_get_done() {
+    let mut app = app();
+    app.settings.style = crate::style::ALL.iter().position(|s| s.id == "swell").unwrap();
+    app.draw_motion_apart(2);
+    app.refresh(|_| false);
+    (0..3).for_each(|_| { app.tick(1.0 / 60.0); });
+    // How far the picture on the screen has got: the times between the frames
+    // that are all the way in, and as much of the newest as has faded in.
+    let (mut count, mut base, mut shown, mut still, mut quick) = (0, 0.0, 0.0f32, 0, 0);
+    let mut dice = 12345u32;
+    for i in 0..1200 {
+        // A frame is done at two in five of the drawings, in no order.
+        dice = dice.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        if (dice >> 16) % 5 < 2 {
+            app.settle_motion();
+        }
+        let before = app.motion_pace().unwrap().1;
+        app.tick(1.0 / 60.0);
+        let (now, period) = app.motion_pace().unwrap();
+        base += if now > count { before } else { 0.0 };
+        count = now;
+        let at = base + app.motion_frame().unwrap().1 * period;
+        if i >= 120 {
+            still += (at - shown < 0.5 / 60.0) as usize;
+            quick += (at - shown > 1.5 / 60.0) as usize;
+        }
+        shown = at;
+    }
+    // (Shown as each is done, it stood still 338 times and jumped 145 times.)
+    assert!(count > 200 && still < 100 && quick < 10, "{count} frames, still {still} times and quick {quick} times of 1080");
 }
 
 #[test]

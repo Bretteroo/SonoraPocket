@@ -276,11 +276,7 @@ impl Home {
             let key = (g.name, g.size);
             let want = color.hex() ^ ((color.a * 255.0) as u32) << 24;
             if self.glyphs_for.get(&key) != Some(&want) || !images.contains(id) {
-                let mut rgba = Vec::with_capacity(g.coverage.len() * 4);
-                for &a in g.coverage {
-                    rgba.extend_from_slice(&[byte(color.r), byte(color.g), byte(color.b), byte(a as f32 / 255.0 * color.a)]);
-                }
-                images.insert(id, Image { w: g.size, h: g.size, rgba });
+                images.insert(id, Image::of_shape(g.size, g.coverage, color));
                 self.glyphs_for.insert(key, want);
             }
         }

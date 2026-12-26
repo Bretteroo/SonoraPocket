@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 
+use crate::color::Color;
+
 pub type ImageId = u64;
 
 /// Pixels, four bytes each: red, green, blue, and how opaque (not
@@ -13,6 +15,21 @@ pub struct Image {
     pub w: u32,
     pub h: u32,
     pub rgba: Vec<u8>,
+}
+
+impl Image {
+    /// A square picture of a shape in one color, from how much of each of its
+    /// pixels the shape covers. What the color comes to is worked out once,
+    /// since all of them are made again when a style's colors change.
+    pub fn of_shape(side: u32, coverage: &[u8], color: Color) -> Image {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let alpha: [u8; 256] = std::array::from_fn(|a| byte(a as f32 / 255.0 * color.a));
+        let mut rgba = [byte(color.r), byte(color.g), byte(color.b), 0].repeat(coverage.len());
+        for (px, &a) in rgba.chunks_exact_mut(4).zip(coverage) {
+            px[3] = alpha[usize::from(a)];
+        }
+        Image { w: side, h: side, rgba }
+    }
 }
 
 #[derive(Default)]
@@ -31,6 +48,11 @@ impl Images {
 
     pub fn remove(&mut self, id: ImageId) {
         self.map.remove(&id);
+    }
+
+    /// Take an image out, to put it somewhere else.
+    pub fn take(&mut self, id: ImageId) -> Option<Image> {
+        self.map.remove(&id).map(|e| e.0)
     }
 
     pub fn get(&self, id: ImageId) -> Option<&Image> {

@@ -6,6 +6,8 @@
 //! drawn when the interface was built; here they are made into images in
 //! the colors they are shown in.
 
+use std::sync::LazyLock;
+
 use crate::color::Color;
 use crate::image::{Image, ImageId, Images};
 
@@ -29,9 +31,10 @@ const ID: ImageId = 0x524f_4f4d_0000_0000;
 /// stands for this player rather than a room.
 pub const PLAYER: ImageId = ID + 0xffff;
 
-/// How much of each pixel of the player picture is covered, `side` pixels
-/// a side, sampled four by four.
-fn player_coverage(side: u32) -> Vec<u8> {
+/// How much of each pixel of the player picture is covered, at row size,
+/// sampled four by four.
+static PLAYER_COVERAGE: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let side = ROW;
     let s = side as f32 / 36.0;
     let rounded = |x: f32, y: f32, (l, t, r, b, rad): (f32, f32, f32, f32, f32)| {
         let dx = (l + rad - x).max(x - (r - rad)).max(0.0);
@@ -58,7 +61,7 @@ fn player_coverage(side: u32) -> Vec<u8> {
         }
     }
     out
-}
+});
 
 /// The picture's name for a room's icon.
 pub fn picture(uri: &str) -> &'static str {
@@ -97,28 +100,16 @@ impl Tinted {
             }
             *was = Some(key(want));
             if !small {
-                images.insert(PLAYER, tinted(&player_coverage(ROW), ROW, want));
+                images.insert(PLAYER, Image::of_shape(ROW, &PLAYER_COVERAGE, want));
             }
             for (i, p) in PICTURES.iter().enumerate() {
                 if (p.size == STATUS) != small {
                     continue;
                 }
-                images.insert(ID + i as ImageId, tinted(p.coverage, p.size, want));
+                images.insert(ID + i as ImageId, Image::of_shape(p.size, p.coverage, want));
             }
         }
     }
-}
-
-fn tinted(coverage: &[u8], size: u32, color: Color) -> Image {
-    let mut rgba = Vec::with_capacity(coverage.len() * 4);
-    for &a in coverage {
-        rgba.extend_from_slice(&[byte(color.r), byte(color.g), byte(color.b), byte(a as f32 / 255.0 * color.a)]);
-    }
-    Image { w: size, h: size, rgba }
-}
-
-fn byte(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 #[cfg(test)]

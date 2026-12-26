@@ -10,7 +10,7 @@
 //! Sonora Pocket's wordmark: Afterglow, which stands still, and Running
 //! Neon, which moves and is what a new player starts in.
 
-use crate::color::Color;
+use crate::color::{lerp, Color};
 use crate::image::{Image, ImageId};
 use crate::motion::{CoverUse, Motion};
 
@@ -64,6 +64,34 @@ pub struct Style {
 }
 
 include!(concat!(env!("OUT_DIR"), "/styles.rs"));
+
+impl Style {
+    /// These colors with `there` of another style's in them, for what is
+    /// drawn while the one fades into the other.
+    pub(crate) fn toward(&self, other: &Style, there: f32) -> Style {
+        let mix = |a: f32, b: f32| lerp(a, b, there);
+        // A band that only one of them has comes or goes.
+        let band = |a: Option<Color>, b: Option<Color>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.lerp(b, there)),
+            (a, b) => a.map(|a| a.fade(1.0 - there)).or(b.map(|b| b.fade(there))),
+        };
+        Style {
+            ground_top: self.ground_top.lerp(other.ground_top, there),
+            ground_bottom: self.ground_bottom.lerp(other.ground_bottom, there),
+            ink: self.ink.lerp(other.ink, there),
+            accent: self.accent.lerp(other.accent, there),
+            dim: mix(self.dim, other.dim),
+            faint: mix(self.faint, other.faint),
+            band_fill: band(self.band_fill, other.band_fill),
+            band_line: band(self.band_line, other.band_line),
+            quiet: mix(self.quiet, other.quiet),
+            hush: mix(self.hush, other.hush),
+            foot: mix(self.foot, other.foot),
+            shade: mix(self.shade, other.shade),
+            ..*self
+        }
+    }
+}
 
 /// The place in `ALL` of the style with this id, or with this number in a
 /// settings file from before styles had ids.

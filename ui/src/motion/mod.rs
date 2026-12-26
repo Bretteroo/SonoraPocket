@@ -19,6 +19,7 @@
 //! allows (on a 4:3 screen, the middle 600 by 450). The
 //! lens is where the player draws it.
 
+pub mod fitting;
 pub mod worker;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -80,6 +81,8 @@ pub fn to_sonora(x: f32, y: f32) -> V2 {
 pub const FRAME_ID: u64 = 0x4d4f_5449_4f4e_0000;
 /// The light on the arc's rim (`Engine::glint`).
 pub const GLINT_ID: u64 = FRAME_ID + 8;
+/// The last frame of the style before, while it is faded out of.
+pub const GONE_ID: u64 = FRAME_ID + 9;
 
 /// How much of a new frame may fade in over the last one from one drawing of
 /// the screen to the next, 0 to 1, before anyone could see it go in steps: no
@@ -229,16 +232,16 @@ fn square(image: &Image, side: usize) -> Vec<V3> {
         for x in 0..side {
             let (x0, y0) = (ox + x as f32 * step, oy + y as f32 * step);
             let (x1, y1) = ((x0 + step).ceil().max(x0.floor() + 1.0), (y0 + step).ceil().max(y0.floor() + 1.0));
-            let mut sum = V3::default();
-            let mut n = 0.0;
-            for yy in y0.floor() as u32..(y1 as u32).min(image.h) {
-                for xx in x0.floor() as u32..(x1 as u32).min(image.w) {
-                    let i = ((yy * image.w + xx) * 4) as usize;
-                    sum += v3(image.rgba[i] as f32, image.rgba[i + 1] as f32, image.rgba[i + 2] as f32);
-                    n += 1.0;
+            let (left, right) = (x0.floor() as usize, (x1 as usize).min(image.w as usize));
+            let (mut sum, mut n) = ([0u32; 3], 0);
+            for yy in y0.floor() as usize..(y1 as usize).min(image.h as usize) {
+                let row = yy * image.w as usize;
+                for px in image.rgba[(row + left) * 4..(row + right) * 4].chunks_exact(4) {
+                    sum = [sum[0] + u32::from(px[0]), sum[1] + u32::from(px[1]), sum[2] + u32::from(px[2])];
+                    n += 1;
                 }
             }
-            out.push(sum / (255.0 * f32::max(n, 1.0)));
+            out.push(v3(sum[0] as f32, sum[1] as f32, sum[2] as f32) / (255.0 * n.max(1) as f32));
         }
     }
     out
@@ -667,7 +670,8 @@ impl Engine {
             let now = (self.tune.0 + 1 + number_of(song).floor() as u32 % (FIGURES - 1)) % FIGURES;
             self.tune = (now, self.tune.0, 0.0);
         }
-        if id != self.subject.0 {
+        // (Most styles take nothing from the cover, and it takes a while to read.)
+        if id != self.subject.0 && self.motion.cover.is_some() {
             self.read = match cover {
                 Some((_, image)) => read_cover(image),
                 None => stand_in(self.motion.cover.as_ref().map(|c| c.idle).filter(|i| !i.is_empty()).unwrap_or(&self.motion.colors)),
@@ -854,8 +858,8 @@ impl Engine {
 
     /// The first frame, for which there is always something: where the picture
     /// fails, the plain color that is the style's ground.
-    pub fn first(&self, w: u32, h: u32, quiet: bool, ground: u32) -> Image {
-        self.try_render_on(w, h, quiet, CORES).unwrap_or_else(|| {
+    pub fn first(&self, w: u32, h: u32, quiet: bool, ground: u32, threads: usize) -> Image {
+        self.try_render_on(w, h, quiet, threads).unwrap_or_else(|| {
             let [_, r, g, b] = ground.to_be_bytes();
             Image { w, h, rgba: [r, g, b, 255].repeat((w * h) as usize) }
         })
@@ -920,7 +924,7 @@ impl Engine {
 }
 
 /// The most cores a frame drawn in the tick is shared among.
-const CORES: usize = 4;
+pub(crate) const CORES: usize = 4;
 
 #[cfg(test)]
 mod tests {
@@ -989,14 +993,14 @@ mod tests {
         let motion = crate::style::ALL[crate::style::index_of("midnight-silk").unwrap()].motion.unwrap();
         let mut engine = Engine::new(motion, false, 0, "a day").unwrap();
         engine.picture = Picture { drawn: sonora_motion::Drawn::ByHand(row, None), grid: 1.0 };
-        let first = engine.first(8, 6, false, 0x123456);
+        let first = engine.first(8, 6, false, 0x123456, CORES);
         assert!((first.w, first.h, &first.rgba[188..]) == (8, 6, &[0x12, 0x34, 0x56, 255]));
         let mut worker = worker::Worker::start(3);
         for (clock, there) in [(60.0, false), (101.0, true), (60.0, false), (101.0, true)] {
             engine.clock = clock;
-            worker.offer(1, &engine, 8, 6, false);
+            worker.offer(1, &engine, 8, 6, false, 0.1);
             worker.settle();
-            assert!(worker.take().is_some_and(|(_, image)| image.rgba[0] == 9) == there && !worker.awaited());
+            assert!(worker.take().is_some_and(|(_, done)| matches!(done, worker::Done::Frame(image, _) if image.rgba[0] == 9)) == there && !worker.awaited());
         }
     }
 
@@ -1381,13 +1385,36 @@ mod tests {
         }
     }
 
+    /// A cover half red and half blue.
+    fn two_colors() -> Image {
+        let half = |i: usize| if i % 16 < 8 { [220, 40, 40, 255] } else { [30, 60, 200, 255] };
+        Image { w: 16, h: 16, rgba: (0..16 * 16).flat_map(half).collect() }
+    }
+
+    #[test]
+    fn a_style_that_takes_nothing_from_the_cover_is_the_same_with_any() {
+        let image = two_colors();
+        let mut looked = 0;
+        for style in crate::style::ALL {
+            let Some(motion) = style.motion.filter(|m| m.cover.is_none()) else { continue };
+            let mut engine = Engine::new(motion, style.light, 0x000000, "2026-12-13").unwrap();
+            let without = engine.render(96, 72, false).rgba;
+            engine.read = read_cover(&image);
+            engine.recolor();
+            engine.refield();
+            engine.settle();
+            // (What a picture keeps from one drawing to the next may be
+            // rounded another way.)
+            let off = engine.render(96, 72, false).rgba.iter().zip(&without).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(off <= Some(2), "{} by {off:?}", style.id);
+            looked += 1;
+        }
+        assert!(looked > 50, "{looked}");
+    }
+
     #[test]
     fn a_cover_gives_its_hues_and_a_new_song_has_its_moment() {
-        let mut px = vec![0u8; 16 * 16 * 4];
-        for (i, p) in px.chunks_mut(4).enumerate() {
-            p.copy_from_slice(if i % 16 < 8 { &[220, 40, 40, 255] } else { &[30, 60, 200, 255] });
-        }
-        let image = Image { w: 16, h: 16, rgba: px };
+        let image = two_colors();
         let read = read_cover(&image);
         assert_eq!(read.hues.len(), 2);
         let style = &crate::style::ALL[crate::style::index_of("long-play").unwrap()];

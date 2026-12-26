@@ -46,9 +46,8 @@ mod now;
 
 impl App {
     pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts) {
-        let style = self.style();
         list.clear();
-        list.gradient(Rect::new(0.0, 0.0, screen_w(), screen_h()), style.ground_top, style.ground_bottom);
+        list.gradient(Rect::new(0.0, 0.0, screen_w(), screen_h()), self.style().ground_top, self.style().ground_bottom);
         // The style's backdrop: with what is drawn about the arc behind a
         // list, without it behind anything else.
         let behind_list = matches!(self.top(), Screen::List(_));
@@ -66,16 +65,18 @@ impl App {
         } else if self.images.contains(backdrop(index)) {
             list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), backdrop(index), 1.0);
         }
-        // The style faded out of, going.
+        // The style faded out of, going: its picture, which covers its ground.
         if let Some((gone, left)) = self.fading() {
             let was = &style::ALL[gone];
-            list.gradient(Rect::new(0.0, 0.0, screen_w(), screen_h()), was.ground_top.alpha(left), was.ground_bottom.alpha(left));
-            if self.images.contains(backdrop(gone)) {
-                list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), backdrop(gone), left);
+            match [crate::motion::GONE_ID, backdrop(gone)].into_iter().find(|id| self.images.contains(*id)) {
+                Some(picture) => list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), picture, left),
+                None => list.gradient(Rect::new(0.0, 0.0, screen_w(), screen_h()), was.ground_top.alpha(left), was.ground_bottom.alpha(left)),
             }
         }
 
-        // What lies behind every page alike ends here.
+        // What lies behind every page alike ends here. The rest is drawn in
+        // colors that go over from the one style to the other with it.
+        let style = &self.colors();
         let ground = (list.cmds.len(), self.motion_frame().is_none().then(|| backdrop(index)).filter(|id| self.images.contains(*id)));
         self.draw_veils(list, style);
 
@@ -630,16 +631,19 @@ impl App {
     /// drawn since `from`. It goes wherever the arc goes, and comes and
     /// goes with its page.
     fn glaze(&self, list: &mut DrawList, from: usize) {
-        if !self.images.contains(crate::drum::PANE_ID) {
-            return;
-        }
+        // (The pane of a style being faded out of goes as the next one's
+        // comes.)
+        let left = self.fading().map_or(0.0, |(_, left)| left);
+        let kinds = [(self.pane(), 1.0 - left), (self.pane() ^ 1, left)].map(|(id, k)| (id, if self.images.contains(id) { k } else { 0.0 }));
         // Rows dimmed by a fast wheel take their arc with them, but not this.
         let dimmed = if matches!(self.top(), Screen::List(_)) && self.spin_dim > 0.0 { 1.0 - 0.7 * crate::ease::ease(self.spin_dim) } else { 1.0 };
         let side = crate::drum::pane_side() as f32;
         let panes: Vec<_> = list.cmds[from..]
             .iter()
             .filter_map(crate::drum::arc_of)
-            .map(|(x, y, there)| crate::draw::Cmd::Image { rect: Rect::new(x, y - side / 2.0, side, side), id: crate::drum::PANE_ID, alpha: (there / dimmed).min(1.0) })
+            .flat_map(|arc| kinds.map(|kind| (arc, kind)))
+            .filter(|(_, (_, k))| *k > 0.0)
+            .map(|((x, y, there), (id, k))| crate::draw::Cmd::Image { rect: Rect::new(x, y - side / 2.0, side, side), id, alpha: (there / dimmed).min(1.0) * k })
             .collect();
         list.cmds.splice(from..from, panes);
     }
