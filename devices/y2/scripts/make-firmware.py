@@ -210,7 +210,9 @@ def main():
 
         splash = the_splash()
         sonora_in_front(root_img, splash)
-        splash_in_boot(package / "BOOTIMG.img", splash)
+        boot = BootImage(package / "BOOTIMG.img", b"ROOTFS")
+        boot.replace("sbin/reborn-splash", splash.read_bytes())
+        boot.save()
 
         # The data: Sonora Pocket installed as install.sh lays it out.
         staging = scratch / "sonora"
@@ -316,74 +318,113 @@ def the_splash():
     return SPLASH
 
 
-def splash_in_boot(boot_img, splash):
-    """Put `splash` in the boot image's ramdisk as /sbin/reborn-splash.
+class BootImage:
+    """A boot image of the player's, to change files in its ramdisk.
 
-    The boot image is Android's, version 0: a page of header, then the
-    kernel, the ramdisk and the second stage, each from a page. The ramdisk
-    is MediaTek's: a 512-byte header (magic, size, name ROOTFS) before a
-    gzipped newc cpio archive. Only the splash's entry changes; the header's
-    sizes and its checksum (SHA-1 of each part and its size, as mkbootimg
-    makes it) follow, and the image is padded to the length it had."""
-    image = bytearray(boot_img.read_bytes())
-    if image[:8] != b"ANDROID!":
-        fail(f"{boot_img.name} is not an Android boot image")
-    kernel_size, _, ramdisk_size, _, second_size, _, _, page, version = struct.unpack_from("<9I", image, 8)
-    if version != 0:
-        fail(f"{boot_img.name} has boot image header version {version}, not 0")
-    pages = lambda n: (n + page - 1) // page * page
-    kernel = bytes(image[page:page + kernel_size])
-    at = page + pages(kernel_size)
-    ramdisk = bytes(image[at:at + ramdisk_size])
-    second = bytes(image[at + pages(ramdisk_size):at + pages(ramdisk_size) + second_size])
-    magic, size = struct.unpack_from("<II", ramdisk, 0)
-    if magic != 0x58881688 or size != len(ramdisk) - 512 or not ramdisk[8:14] == b"ROOTFS":
-        fail(f"{boot_img.name}'s ramdisk has no MediaTek ROOTFS header")
-    archive = cpio_replaced(gzip.decompress(ramdisk[512:]), "sbin/reborn-splash", splash.read_bytes())
-    packed = gzip.compress(archive, compresslevel=9, mtime=0)
-    mtk = bytearray(ramdisk[:512])
-    struct.pack_into("<I", mtk, 4, len(packed))
-    ramdisk = bytes(mtk) + packed
-    checksum = hashlib.sha1()
-    for part in (kernel, ramdisk, second):
-        checksum.update(part)
-        checksum.update(struct.pack("<I", len(part)))
-    header = bytearray(image[:page])
-    struct.pack_into("<I", header, 16, len(ramdisk))
-    header[576:608] = checksum.digest().ljust(32, b"\0")
-    out = bytes(header) + kernel.ljust(pages(len(kernel)), b"\0") + ramdisk.ljust(pages(len(ramdisk)), b"\0") + second.ljust(pages(len(second)), b"\0")
-    boot_img.write_bytes(out.ljust(len(image), b"\0"))
+    It is Android's, version 0: a page of header, then the kernel, the
+    ramdisk and the second stage, each from a page. The ramdisk is
+    MediaTek's: a 512-byte header (magic, size, `label`) before a gzipped
+    newc cpio archive. The kernel ends in its device tree, which says where
+    in memory the ramdisk begins and ends, and it reads no further than
+    that, so the end moves with the ramdisk's size. The header's sizes and
+    its checksum (SHA-1 of each part and its size, as mkbootimg makes it)
+    follow, and the image is padded to the length it had."""
 
+    def __init__(self, path, label):
+        self.path = path
+        image = path.read_bytes()
+        if image[:8] != b"ANDROID!":
+            fail(f"{path.name} is not an Android boot image")
+        kernel_size, _, ramdisk_size, _, second_size, _, _, self.page, version = struct.unpack_from("<9I", image, 8)
+        if version != 0:
+            fail(f"{path.name} has boot image header version {version}, not 0")
+        self.length = len(image)
+        self.header = bytearray(image[:self.page])
+        at = self.page
+        self.kernel = bytearray(image[at:at + kernel_size])
+        at += len(self.paged(self.kernel))
+        ramdisk = image[at:at + ramdisk_size]
+        at += len(self.paged(ramdisk))
+        self.second = image[at:at + second_size]
+        magic, size = struct.unpack_from("<II", ramdisk, 0)
+        if magic != 0x58881688 or size != len(ramdisk) - 512 or ramdisk[8:40] != label.ljust(32, b"\0"):
+            fail(f"{path.name}'s ramdisk has no MediaTek {label.decode()} header")
+        self.ramdisk_header = bytearray(ramdisk[:512])
+        self.archive = gzip.decompress(ramdisk[512:])
+        start, self.end_at = self.ramdisk_in_tree()
+        self.start, = struct.unpack_from(">I", self.kernel, start)
+        end, = struct.unpack_from(">I", self.kernel, self.end_at)
+        if end - self.start != size:
+            fail(f"{path.name}'s device tree has a ramdisk of {end - self.start} bytes, and there are {size}")
 
-def cpio_replaced(archive, name, data):
-    """A newc cpio archive with the file `name`'s contents replaced, every
-    other byte as it was."""
-    out = bytearray()
-    at = 0
-    found = False
-    while True:
-        if archive[at:at + 6] != b"070701":
-            fail("the boot image's ramdisk is not a newc cpio archive")
-        fields = [int(archive[at + 6 + 8 * i:at + 14 + 8 * i], 16) for i in range(13)]
-        size, name_size = fields[6], fields[11]
-        name_end = at + 110 + name_size
-        entry_name = archive[at + 110:name_end - 1].decode()
-        data_at = (name_end + 3) & ~3
-        data_end = (data_at + size + 3) & ~3
-        if entry_name == name:
-            found = True
-            header = bytearray(archive[at:data_at])
-            header[6 + 8 * 6:14 + 8 * 6] = b"%08X" % len(data)
-            out += header + data + b"\0" * (-len(data) % 4)
-        else:
-            out += archive[at:data_end]
-        at = data_end
-        if entry_name == "TRAILER!!!":
-            out += archive[at:]
-            break
-    if not found:
-        fail(f"the boot image's ramdisk has no {name}")
-    return bytes(out)
+    def paged(self, part):
+        return bytes(part).ljust(-(-len(part) // self.page) * self.page, b"\0")
+
+    def ramdisk_in_tree(self):
+        """Where in the kernel its device tree has the ramdisk's beginning
+        and end: a flattened tree, as the Devicetree Specification has it."""
+        at = self.kernel.rfind(b"\xd0\x0d\xfe\xed")
+        if at >= 0:
+            total, nodes, names = struct.unpack_from(">3I", self.kernel, at + 4)
+            tree = bytes(self.kernel[at:at + total])
+            places, here = {}, nodes
+            while len(tree) == total:
+                token, = struct.unpack_from(">I", tree, here)
+                here += 4
+                if token == 1:
+                    here = (tree.index(0, here) + 4) & ~3
+                elif token == 3:
+                    size, name = struct.unpack_from(">2I", tree, here)
+                    if size == 4:
+                        places[tree[names + name:tree.index(0, names + name)]] = at + here + 8
+                    here += 8 + ((size + 3) & ~3)
+                elif token not in (2, 4):
+                    break
+            if b"linux,initrd-start" in places and b"linux,initrd-end" in places:
+                return places[b"linux,initrd-start"], places[b"linux,initrd-end"]
+        fail(f"{self.path.name}'s kernel has no device tree with a ramdisk in it")
+
+    def files(self):
+        """The archive's entries: name, where the entry begins, where its
+        contents do, their size, and where the next entry begins."""
+        at, name = 0, None
+        while name != "TRAILER!!!":
+            if self.archive[at:at + 6] != b"070701":
+                fail(f"{self.path.name}'s ramdisk is not a newc cpio archive")
+            fields = [int(self.archive[at + 6 + 8 * i:at + 14 + 8 * i], 16) for i in range(13)]
+            size, name_end = fields[6], at + 110 + fields[11]
+            name = self.archive[at + 110:name_end - 1].decode()
+            begins = (name_end + 3) & ~3
+            after = (begins + size + 3) & ~3
+            yield name, at, begins, size, after
+            at = after
+
+    def find(self, name):
+        for entry in self.files():
+            if entry[0] == name:
+                return entry[1:]
+        fail(f"{self.path.name}'s ramdisk has no {name}")
+
+    def replace(self, name, data):
+        """Give a file other contents, every other byte as it was."""
+        at, begins, _, after = self.find(name)
+        entry = bytearray(self.archive[at:begins])
+        entry[54:62] = b"%08X" % len(data)
+        self.archive = self.archive[:at] + entry + data + b"\0" * (-len(data) % 4) + self.archive[after:]
+
+    def save(self):
+        packed = gzip.compress(self.archive, compresslevel=9, mtime=0)
+        struct.pack_into("<I", self.ramdisk_header, 4, len(packed))
+        ramdisk = bytes(self.ramdisk_header) + packed
+        struct.pack_into(">I", self.kernel, self.end_at, self.start + len(packed))
+        struct.pack_into("<I", self.header, 16, len(ramdisk))
+        checksum = hashlib.sha1()
+        for part in (self.kernel, ramdisk, self.second):
+            checksum.update(part)
+            checksum.update(struct.pack("<I", len(part)))
+        self.header[576:608] = checksum.digest().ljust(32, b"\0")
+        image = bytes(self.header) + b"".join(map(self.paged, (self.kernel, ramdisk, self.second)))
+        self.path.write_bytes(image.ljust(self.length, b"\0"))
 
 
 def checked_release(release):
