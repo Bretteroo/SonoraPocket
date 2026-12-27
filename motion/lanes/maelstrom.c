@@ -243,7 +243,8 @@ static __attribute__((noinline)) int drift_at(const struct maelstrom *restrict m
     if (!(here[0] | here[1])) continue;
     for (int k = 0; k < 8; k++) {
       const uint32_t bright = here[k / 4] >> (k % 4 * 8) & 255;
-      if (!bright) continue;
+      // (Down the hole there are no cells, and no drop would be seen.)
+      if (!bright || down[i + k] < MIDDLE) continue;
       const float lr = (down[i + k] - MIDDLE) * (FINE / 64.0f), a = (int16_t)(around[i + k] + (int)(1.7f * TURNS * lr)) * (1.0f / TURNS);
       const float x = a * 9.0f + m->blown * wind[i + k], y = lr * OUT;
       const float cx = s_floor(x), cy = s_floor(y);
