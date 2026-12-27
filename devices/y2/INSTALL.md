@@ -118,12 +118,13 @@ After the update you'll be on the latest version of Sonora Pocket running on the
 
 Sonora Pocket updates itself over the air, but not the Y2Linux OS underneath it.  Doing so would wipe out some Sonora Pocket settings that only a flash from a computer could restore.  To update both Sonora Pocket and its OS, you'll (currently) need to do so from a computer. Your settings, Wi-Fi networks, and music will stay where they are.
 
-1. Download the latest `sonora-pocket-y2-VERSION.zip` from the [releases page](https://github.com/Bretteroo/SonoraPocket/releases) and unzip it. That's your **Sonora Pocket folder**.
-2. Turn the Y2 **off**.
-3. Open SP Flash Tool. On the Download tab, for the **Scatter-loading File**, select `MT6582_preserve_data_scatter.txt` from the **Sonora Pocket folder**.
-4. Ensure the dropdown menu is set to "Download Only", and that only the BOOTIMG and ANDROID rows are checked.
-5. Click Download, then plug in the player.
-6. When a green check appears, unplug the player and press its power button.
+1. Launch [Updater CE](https://innioasis.app/guide.html) and open its Settings.  If your Y2 isn't listed there with Sonora Pocket on it, click Add Player and add it.  The app can only keep your settings if it knows what's on the player.
+2. Select "Innioasis", "Y2", and "Sonora Pocket" from the dropdowns.  Select the latest available version.
+3. Click Install.
+4. When the app tells you to power off the Y2, make sure that "Keep my settings and media" is checked **before** you click Next.
+   - If that checkbox isn't there, stop.  Going on would erase everything on the player.  Go back to step 1.
+5. The app will walk you through the rest of the update, step by step.
+6. Unplug the Y2 from your computer and press its power button.  If the app offers you a guide to finish the installation, you can skip it.  Your player's Wi-Fi is already set up.
 
 You'll then be on the latest version of Sonora Pocket running atop the latest bundled version of Y2Linux.
 
@@ -131,19 +132,11 @@ You'll then be on the latest version of Sonora Pocket running atop the latest bu
 
 If you decide that Sonora Pocket is not for you, you can always restore it back to its factory firmware. This wipes the entire device and returns it to its factory state.
 
-1. Turn the player **off**.
-2. Open SP Flash Tool. On the Download tab, for the **Scatter-loading File**, select `MT6582_Android_scatter.txt` from the **Innioasis Y2 Firmware** folder.
-3. Ensure the dropdown menu is set to "Download Only". Innioasis's scatter file checks many rows on its own: uncheck all of them, then check only these four:
-   - BOOTIMG (`boot.img`)
-   - RECOVERY (`recovery.img`)
-   - ANDROID (`system.img`)
-   - USRDATA (`userdata.img`)
-
-> [!NOTE]
->    Never check PRELOADER, UBOOT, MBR, EBR1, EBR2, NVRAM, PROTECT_F, PROTECT_S, or SECCFG. They hold the player's boot code, the map of its storage, and its own radio calibration; writing them can leave the player unable to start or to be flashed again.
-
-4. Click Download, then plug in the player.
-5. Progress bars will begin to appear showing you the status of the transfer.  When a green check appears, unplug the player and press its power button.
+1. Launch [Updater CE](https://innioasis.app/guide.html).
+2. Select "Innioasis", "Y2", and "Original Software" from the dropdowns.  Select the latest available version.
+3. Click Install.  The app will download the factory firmware and walk you through the installation process, step by step.
+   - If the app offers to keep your settings and media, leave that unchecked so that the factory firmware starts fresh.
+4. Unplug the Y2 from your computer and press its power button.
 
 You're done!
 
