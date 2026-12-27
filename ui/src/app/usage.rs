@@ -889,10 +889,10 @@ mod tests {
         }
     }
 
-    /// The collector's tests take the report in this file, so what the app
-    /// makes and what the collector accepts cannot part. After a change to
-    /// the report, run this test with SONORA_POCKET_WRITE_REPORT=1, then the
-    /// collector's tests.
+    /// The program that counts the reports is not in this repository, and is
+    /// tested with the report in this file. After a change to the report, run
+    /// this test with SONORA_POCKET_WRITE_REPORT=1, and see that the new one
+    /// is accepted there.
     #[test]
     fn the_report_is_the_one_the_collector_is_tested_with() {
         let mut app = started_on(crate::device::ALL[0], Usage { share: Some(true), ..Default::default() }, true);
@@ -906,20 +906,10 @@ mod tests {
         let mut report = report(&app);
         report["version"] = json!("0.0.5");
         let made = serde_json::to_string_pretty(&report).unwrap() + "\n";
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../collector/tests/pocket-report.json");
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/app/usage-report.json");
         if std::env::var_os("SONORA_POCKET_WRITE_REPORT").is_some() {
             std::fs::write(file, &made).unwrap();
         }
         assert_eq!(std::fs::read_to_string(file).unwrap_or_default(), made);
-    }
-
-    /// A report that names a player or a language the collector was not told
-    /// of is refused.
-    #[test]
-    fn the_collector_knows_every_player_and_every_language() {
-        let known = include_str!("../../../collector/apps/pocket.php");
-        for id in crate::device::ALL.iter().map(|p| p.id).chain(LOCALES) {
-            assert!(known.contains(&format!("'{id}' =>")), "add {id} to collector/apps/pocket.php");
-        }
     }
 }

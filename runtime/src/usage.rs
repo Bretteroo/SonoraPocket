@@ -891,8 +891,7 @@ mod tests {
     }
 
     /// Sends one report, as the player would, to the collector whose address
-    /// is in SONORA_POCKET_COLLECTOR_AT, and has it counted
-    /// (collector/tests/end-to-end.sh).
+    /// is in SONORA_POCKET_COLLECTOR_AT, and has it counted.
     #[test]
     #[ignore]
     fn a_running_collector_counts_the_report() {
