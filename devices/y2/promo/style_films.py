@@ -11,8 +11,13 @@ with the room in hand playing, which is when a style moves at its full pace,
 at thirty frames a second and in step with the clock, so the film moves as
 the player does. As in animate_screens.py the picture is laid on in linear
 light, and the end is faded into the start so the loop has no jump. WORK
-holds the frames while a style is made. OUT gets screen-ID.mp4
+holds the frames while a style is made. OUT gets film-ID.mp4
 and, for before it plays, its first frame as screen-ID.webp.
+
+H.264 stores sizes that are multiples of 16. A film of any other is cut as it
+plays, and Firefox on Android does that twice, which moves the picture. So a
+film gets a margin on the right and below, up to the next multiple of 16,
+which the page cuts off.
 
 Give --width as it was given to style_screens.py. Needs Pillow, NumPy, and
 ffmpeg.
@@ -67,8 +72,10 @@ def main():
     ex, ey = min(black.width, int(cut[2]) + 13), min(black.height, int(cut[3]) + 13)
     b, lit = b[oy:ey, ox:ex], lit[oy:ey, ox:ex]
     inner = (cut[0] - ox, cut[1] - oy, cut[2] - ox, cut[3] - oy)
-    # H.264 wants even sides: the page gives the film the still's place.
+    # Even sides, for the film's colors; and its size with the margin.
     size = (sx1 - sx0 + (sx1 - sx0) % 2, sy1 - sy0 + (sy1 - sy0) % 2)
+    stored = tuple((side + 15) // 16 * 16 for side in size)
+    around = ((0, stored[1] - size[1]), (0, stored[0] - size[0]), (0, 0))
 
     def picture(path):
         f = Image.open(path).convert('RGB')
@@ -87,9 +94,9 @@ def main():
         paths = sorted(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith('.png'))
         if len(paths) < keep + fade:
             sys.exit(f'{name}: {len(paths)} frames; {keep + fade} are needed')
-        path = os.path.join(args.out, f'screen-{name}.mp4')
+        path = os.path.join(args.out, f'film-{name}.mp4')
         encode = subprocess.Popen(
-            ['ffmpeg', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{size[0]}x{size[1]}', '-r', str(FPS), '-i', '-',
+            ['ffmpeg', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{stored[0]}x{stored[1]}', '-r', str(FPS), '-i', '-',
              '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryslow', '-crf', str(args.crf),
              '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-movflags', '+faststart', path],
             stdin=subprocess.PIPE)
@@ -99,14 +106,14 @@ def main():
                 t = i / fade
                 c = picture(paths[keep + i]) * (1 - t) + c * t
             im = Image.fromarray(srgb(b + lit * c).astype(np.uint8), 'RGB').resize(size, Image.LANCZOS, box=inner)
-            encode.stdin.write(im.tobytes())
+            encode.stdin.write(np.pad(np.asarray(im), around, mode='edge').tobytes())
             if i == 0:
                 im.save(os.path.join(args.out, f'screen-{name}.webp'), 'WEBP', quality=86, method=6)
         encode.stdin.close()
         if encode.wait():
             sys.exit(f'{name}: ffmpeg failed')
         shutil.rmtree(folder)
-        print(name, size, f'{os.path.getsize(path) // 1024} KB', flush=True)
+        print(name, size, 'in', stored, f'{os.path.getsize(path) // 1024} KB', flush=True)
 
 
 if __name__ == '__main__':
