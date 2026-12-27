@@ -508,6 +508,7 @@ mod tests {
             photo_on: 0.0,
             prep: None,
             pan: v2(0.0, 0.0),
+            wheel: crate::WHEEL,
         };
         let fields = Fields::new(&stage);
         for apart in [v2(0.001, 0.0), v2(0.013, -0.002), v2(0.05, 0.04), v2(-0.7, 0.3)] {

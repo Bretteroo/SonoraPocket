@@ -3001,7 +3001,7 @@ impl App {
             (self.fading, self.gone) = (Some((was, STYLE_FADE)), self.worn);
         }
         self.panes += 1;
-        for (id, image) in [(style::wall_id(index), fitted.wall), (style::calm_id(index), fitted.calm), (self.pane(), fitted.pane)] {
+        for (id, image) in [(style::calm_id(index), fitted.calm), (style::wall_id(index), fitted.wall), (style::home_id(index), fitted.home), (self.pane(), fitted.pane)] {
             match image {
                 Some(image) => self.images.insert(id, image),
                 None => self.images.remove(id),
@@ -3033,8 +3033,9 @@ impl App {
         self.images.remove(motion::GONE_ID);
         self.images.remove(self.pane() ^ 1);
         if let Some((gone, _)) = self.fading.take().filter(|(gone, _)| *gone != self.worn_from.0) {
-            self.images.remove(style::wall_id(gone));
-            self.images.remove(style::calm_id(gone));
+            for id in [style::calm_id(gone), style::wall_id(gone), style::home_id(gone)] {
+                self.images.remove(id);
+            }
         }
     }
 

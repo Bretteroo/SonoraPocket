@@ -30,8 +30,9 @@ pub struct Scene {
 
 /// A style made ready.
 pub struct Fitted {
-    pub wall: Option<Image>,
     pub calm: Option<Image>,
+    pub wall: Option<Image>,
+    pub home: Option<Image>,
     /// The pane of glass behind a list, for one that has it.
     pub pane: Option<Image>,
     pub motion: Option<Engine>,
@@ -56,8 +57,9 @@ impl Fitting {
             engine.first(w, h, scene.want.quiet, ground, threads)
         });
         Fitted {
-            wall: style.wall.and_then(style::decode),
             calm: style.calm.and_then(style::decode),
+            wall: style.wall.and_then(style::decode),
+            home: style.home.and_then(style::decode),
             pane: (style.glass > 0.0).then(|| crate::drum::pane(style)),
             motion,
             first,

@@ -763,6 +763,7 @@ mod tests {
             photo_on: 0.0,
             prep: None,
             pan: V2::ZERO,
+            wheel: crate::WHEEL,
         }
     }
 

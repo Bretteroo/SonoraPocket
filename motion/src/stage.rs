@@ -12,6 +12,10 @@ use crate::lanes::{Finish, Lanes};
 pub const W: f32 = 800.0;
 pub const H: f32 = 450.0;
 
+/// The middle of the wheel, off the screen to the right, which the arc of a
+/// list goes about: where a player has it on every page but Home.
+pub const WHEEL: V2 = v2(988.25, 263.75);
+
 /// Where a point of a player's screen is on Sonora's. A player shows the
 /// middle of it, as tall as Sonora's and as wide as its own shape allows
 /// (on a 4:3 screen, the middle 600 by 450).
@@ -78,6 +82,10 @@ pub struct Stage<'a> {
     pub prep: Option<Prep>,
     /// How far what is nearest has slid.
     pub pan: V2,
+    /// The wheel's middle: `WHEEL`, or, for the picture behind Home of a style
+    /// that stands still, where it is there. (One that moves stays where it is
+    /// from page to page. Those written by hand go by `WHEEL` itself.)
+    pub wheel: V2,
 }
 
 impl Stage<'_> {

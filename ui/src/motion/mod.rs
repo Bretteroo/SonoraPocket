@@ -867,6 +867,7 @@ impl Engine {
             photo_on: if self.photo.px.is_empty() && self.map.is_none() { 0.0 } else { 1.0 },
             prep: None,
             pan: v2(0.0, 70.0 * (2.0 * self.place() - 1.0)),
+            wheel: sonora_motion::WHEEL,
         }
     }
 

@@ -47,8 +47,10 @@ pub struct Style {
     /// How it moves: Sonora's picture, and what it is drawn with.
     pub motion: Option<&'static Motion>,
     /// How much of the ground lies over the picture under a list, whose
-    /// arc is the edge of a pane of glass.
+    /// arc is the edge of a pane of glass; and the line that edge is, over a
+    /// picture that stands still. (One that moves lights it instead.)
     pub glass: f32,
+    pub rim: Option<Color>,
     /// And over one that stands still: on a page of words, beside the cover
     /// on Now Playing, and along the foot of that.
     pub quiet: f32,
@@ -57,10 +59,12 @@ pub struct Style {
     /// How strong a shade of the ground the type stands in, over a picture
     /// that is lighter than others are.
     pub shade: f32,
-    /// The backdrop behind a list, as a JPEG the size of the screen.
-    pub wall: Option<&'static [u8]>,
-    /// The backdrop behind anything else.
+    /// The backdrop, as a JPEG the size of the screen; and in a style that has
+    /// something drawn about a list's arc, the one behind a list, if that is
+    /// another, and the one behind Home's, whose arc is somewhere else.
     pub calm: Option<&'static [u8]>,
+    pub wall: Option<&'static [u8]>,
+    pub home: Option<&'static [u8]>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/styles.rs"));
@@ -103,13 +107,18 @@ pub fn index_of(name: &str) -> Option<usize> {
     }
 }
 
-/// The ids a style's two backdrops go by among the app's pictures.
-pub fn wall_id(index: usize) -> ImageId {
-    0x5354_594c_0000_0000 | (index as u64) << 1
+/// The ids a style's backdrops go by among the app's pictures: the ground
+/// alone, the one behind a list, and the one behind Home.
+pub fn calm_id(index: usize) -> ImageId {
+    0x5354_594c_0000_0000 | (index as u64) << 2
 }
 
-pub fn calm_id(index: usize) -> ImageId {
-    wall_id(index) | 1
+pub fn wall_id(index: usize) -> ImageId {
+    calm_id(index) | 1
+}
+
+pub fn home_id(index: usize) -> ImageId {
+    calm_id(index) | 2
 }
 
 pub(crate) fn luminance(c: Color) -> f32 {
@@ -235,13 +244,19 @@ mod tests {
             assert_eq!(index_of(style.id).map(|i| ALL[i].name), Some(style.name));
             assert!((0.5..=1.0).contains(&style.dim), "{}", style.id);
             // A style in motion has no still backdrop; it has a ground.
-            assert!(style.motion.is_none() || style.wall.is_none(), "{}", style.id);
-            for picture in [style.wall, style.calm].into_iter().flatten() {
+            assert!(style.motion.is_none() || style.calm.is_none(), "{}", style.id);
+            // One with a list's lines of its own has Home's, too.
+            assert!(style.wall.is_none() || style.home.is_some() && style.rim.is_none(), "{}", style.id);
+            assert!(style.home.is_none() || style.calm.is_some(), "{}", style.id);
+            for picture in [style.calm, style.wall, style.home].into_iter().flatten() {
                 let image = decode(picture).expect(style.id);
                 assert_eq!((image.w, image.h), (480, 360), "{}", style.id);
             }
         }
-        assert_eq!(ALL.iter().filter(|s| s.wall.is_some()).count(), 99);
+        assert_eq!(ALL.iter().filter(|s| s.calm.is_some()).count(), 99);
+        assert_eq!(ALL.iter().filter(|s| s.rim.is_some()).count(), 75);
+        assert_eq!(ALL.iter().filter(|s| s.wall.is_some()).count(), 21);
+        assert_eq!(ALL.iter().filter(|s| s.home.is_some()).count(), 31);
     }
 
     #[test]

@@ -2,9 +2,9 @@
 
 //! Turns the styles in `styles/` (written by scripts/make-styles.mjs from
 //! the pinned Sonora sources) into a table for `src/style.rs` and, for a
-//! style with a backdrop, two pictures the size of the screen: `calm`, the
-//! ground alone, and `wall`, the ground with what is drawn about the
-//! list's arc.
+//! style with a backdrop, pictures the size of the screen: `calm`, the one
+//! behind any page; and, in a style that has something drawn about a list's
+//! arc, `wall`, the one behind a list, and `home`, the one behind Home's.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -20,8 +20,8 @@ use serde_json::Value;
 const W: u32 = 480;
 const H: u32 = 360;
 /// Sonora draws for a screen this size.
-const FROM_W: f32 = 800.0;
-const FROM_H: f32 = 450.0;
+const FROM_W: u32 = 800;
+const FROM_H: u32 = 450;
 const QUALITY: u8 = 90;
 
 fn hex(text: &str) -> u32 {
@@ -43,39 +43,34 @@ fn tint(value: &Value) -> String {
     }
 }
 
-fn render(pixmap: &mut Pixmap, file: &Path, transform: Transform) {
+fn render(pixmap: &mut Pixmap, file: &Path) {
     let data = fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let tree = Tree::from_data(data.as_bytes(), &Options::default(), &Resolvers::default()).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    resvg::render(&tree, Transform::identity(), &mut pixmap.as_mut());
 }
 
-/// Sonora's own picture of a ground, scaled to the layout's height with its
-/// middle kept. It is drawn at Sonora's size first and scaled as pixels:
-/// a filter drawn under a scale does not come out as browsers draw it.
-fn draw_ground(canvas: &mut Pixmap, file: &Path, color: Color) {
-    let mut full = Pixmap::new(FROM_W as u32, FROM_H as u32).unwrap();
-    full.fill(color);
-    render(&mut full, file, Transform::identity());
-    let picture = image::RgbaImage::from_raw(full.width(), full.height(), full.data().to_vec()).unwrap();
-    place(canvas, &image::DynamicImage::ImageRgba8(picture).to_rgb8());
+/// A drawing over the style's ground, for the screen. It is drawn at Sonora's
+/// size and scaled as pixels: a filter drawn under a scale does not come out as
+/// browsers draw it.
+fn drawn(file: &Path, ground: u32) -> RgbImage {
+    let mut canvas = Pixmap::new(FROM_W, FROM_H).unwrap();
+    canvas.fill(Color::from_rgba8((ground >> 16) as u8, (ground >> 8) as u8, ground as u8, 255));
+    render(&mut canvas, file);
+    // Every pixel is opaque, so premultiplied color is the color.
+    let rgb: Vec<u8> = canvas.data().chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    place(&RgbImage::from_raw(FROM_W, FROM_H, rgb).unwrap())
 }
 
 /// A picture scaled to the screen's height, its middle kept.
-fn place(canvas: &mut Pixmap, picture: &RgbImage) {
+fn place(picture: &RgbImage) -> RgbImage {
     let wide = (picture.width() as f32 * H as f32 / picture.height() as f32).round() as u32;
     let scaled = image::imageops::resize(picture, wide.max(W), H, FilterType::Lanczos3);
-    let left = (scaled.width() - W) / 2;
-    for (x, y, pixel) in image::imageops::crop_imm(&scaled, left, 0, W, H).to_image().enumerate_pixels() {
-        canvas.pixels_mut()[(y * W + x) as usize] = resvg::tiny_skia::PremultipliedColorU8::from_rgba(pixel[0], pixel[1], pixel[2], 255).unwrap();
-    }
+    image::imageops::crop_imm(&scaled, (scaled.width() - W) / 2, 0, W, H).to_image()
 }
 
-fn save(pixmap: &Pixmap, to: &Path) {
-    // Every pixel is opaque, so premultiplied color is the color.
-    let rgb: Vec<u8> = pixmap.data().chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-    let image = RgbImage::from_raw(W, H, rgb).unwrap();
+fn save(image: &RgbImage, to: &Path) {
     let mut out = Vec::new();
-    JpegEncoder::new_with_quality(&mut out, QUALITY).encode_image(&image).unwrap();
+    JpegEncoder::new_with_quality(&mut out, QUALITY).encode_image(image).unwrap();
     fs::write(to, out).unwrap();
 }
 
@@ -105,46 +100,24 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
         let ground = hex(text("ground").unwrap());
         let ident = id.replace('-', "_").to_uppercase();
 
-        let mut pictures = ("None".to_owned(), "None".to_owned());
-        let mut canvas = Pixmap::new(W, H).unwrap();
-        let ground_color = Color::from_rgba8((ground >> 16) as u8, (ground >> 8) as u8, ground as u8, 255);
-        canvas.fill(ground_color);
-        // A photograph already the size of the screen is taken as it is: to
-        // compress it again would take the grain out of a dark one and leave
-        // steps of color.
-        let mut whole = None;
-        let drawn = if let Some(photo) = text("photo") {
-            let file = dir.join(photo);
-            let picture = image::open(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).to_rgb8();
-            if picture.dimensions() == (W, H) && photo.ends_with(".jpg") {
-                whole = Some(file);
-            }
-            place(&mut canvas, &picture);
-            true
-        } else if let Some(base) = text("base") {
-            draw_ground(&mut canvas, &dir.join(base), ground_color);
-            true
-        } else {
-            false
-        };
-        if drawn {
-            let calm = out.join(format!("style-{id}-calm.jpg"));
-            match &whole {
-                Some(file) => drop(fs::copy(file, &calm).unwrap()),
-                None => save(&canvas, &calm),
-            }
-            let include = |file: &Path| format!("Some(include_bytes!({:?}))", file.display().to_string());
-            pictures.1 = include(&calm);
-            pictures.0 = match text("art") {
-                Some(art) => {
-                    render(&mut canvas, &dir.join(art), Transform::identity());
-                    let wall = out.join(format!("style-{id}-wall.jpg"));
-                    save(&canvas, &wall);
-                    include(&wall)
+        let [calm, wall, home] = ["calm", "wall", "home"].map(|name| {
+            let Some(file) = text(name).map(|file| dir.join(file)) else { return "None".to_owned() };
+            let to = out.join(format!("style-{id}-{name}.jpg"));
+            if file.extension().is_some_and(|e| e == "svg") {
+                save(&drawn(&file, ground), &to);
+            } else {
+                let picture = image::open(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).to_rgb8();
+                // One already the size of the screen is taken as it is: to
+                // compress it again would take the grain out of a dark one and
+                // leave steps of color.
+                if picture.dimensions() == (W, H) && file.extension().is_some_and(|e| e == "jpg") {
+                    fs::copy(file, &to).unwrap();
+                } else {
+                    save(&place(&picture), &to);
                 }
-                None => pictures.1.clone(),
-            };
-        }
+            }
+            format!("Some(include_bytes!({:?}))", to.display().to_string())
+        });
 
         let veil = |i: usize| style["veils"][i].as_f64().unwrap_or(0.0);
         let (glass, quiet, hush, foot, shade) = (veil(0), veil(1), veil(2), veil(3), veil(4));
@@ -152,6 +125,10 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
         let (top, bottom) = match style["still"].as_array() {
             Some(still) => (color(still[0].as_str().unwrap()), color(still[1].as_str().unwrap())),
             None => (color(text("ground").unwrap()), color(text("ground").unwrap())),
+        };
+        let rim = match style["drawn"].as_object().and(style["rim"].as_array()) {
+            Some(rim) => format!("Some({}.alpha({:.3}))", color(rim[0].as_str().unwrap()), rim[1].as_f64().unwrap()),
+            None => "None".to_owned(),
         };
         let picture = if style["motion"].is_object() { "Picture::Moving" } else { "Picture::None" };
         let motion = match style["motion"].as_object() {
@@ -214,7 +191,7 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
         writeln!(code, "pub const {ident}: usize = {};", rows.lines().count()).unwrap();
         writeln!(
             rows,
-            "    Style {{ id: {id:?}, name: {:?}, light: {}, ground_top: {top}, ground_bottom: {bottom}, ink: {}, accent: {}, accent_from_cover: {}, dim: {:.2}, faint: {:.2}, band_fill: {}, band_line: {}, picture: {picture}, motion: {}, glass: {glass:.2}, quiet: {quiet:.2}, hush: {hush:.2}, foot: {foot:.2}, shade: {shade:.2}, wall: {}, calm: {} }},",
+            "    Style {{ id: {id:?}, name: {:?}, light: {}, ground_top: {top}, ground_bottom: {bottom}, ink: {}, accent: {}, accent_from_cover: {}, dim: {:.2}, faint: {:.2}, band_fill: {}, band_line: {}, picture: {picture}, motion: {}, glass: {glass:.2}, rim: {rim}, quiet: {quiet:.2}, hush: {hush:.2}, foot: {foot:.2}, shade: {shade:.2}, calm: {calm}, wall: {wall}, home: {home} }},",
             text("name").unwrap(),
             style["light"].as_bool().unwrap(),
             color(text("ink").unwrap()),
@@ -225,12 +202,18 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
             tint(&style["band_fill"]),
             tint(&style["band_line"]),
             motion,
-            pictures.0,
-            pictures.1,
         )
         .unwrap();
     }
     writeln!(code, "\npub static ALL: [Style; {}] = [\n{rows}];", styles.len()).unwrap();
+    // Where the pictures have the wheel's middle, on the screen, for a test to
+    // hold against the lists there are.
+    for (name, layout) in json["layouts"].as_object().expect("the layouts") {
+        let k = H as f64 / FROM_H as f64;
+        let at = |place: &str| layout[place].as_f64().expect("a place") * k;
+        let left = (FROM_W as f64 * k - W as f64) / 2.0;
+        writeln!(code, "#[cfg(test)]\npub const WHEEL_{}: (f32, f32) = ({:.3}, {:.3});", name.to_uppercase(), at("WX") - left, at("WY")).unwrap();
+    }
     fs::write(out.join("styles.rs"), code).unwrap();
 }
 

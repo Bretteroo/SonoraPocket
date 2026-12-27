@@ -6,7 +6,8 @@
 //! `drawn`). A player would take some seconds over each, so they are drawn
 //! here instead, when Sonora is taken (scripts/fetch-sonora.sh), and the app
 //! carries them as files: `ui/styles/still-<id>.jpg`, the size of the
-//! screen its layout is for.
+//! screen its layout is for, and `still-<id>-home.jpg` of one that has
+//! something about a list's arc, which is somewhere else at Home.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,8 +33,8 @@ fn hex(value: &Value) -> u32 {
 }
 
 /// What a picture that stands still is told: the style's colors and bound,
-/// and nothing of any page, cover, or music.
-fn stage<'a>(style: &Value, none: &'a Tex) -> Stage<'a> {
+/// where the wheel's middle is, and nothing of any page, cover, or music.
+fn stage<'a>(style: &Value, wheel: V2, none: &'a Tex) -> Stage<'a> {
     let drawn = &style["drawn"];
     let mut c = [V3::ZERO; 6];
     for (to, from) in c.iter_mut().zip(drawn["colors"].as_array().expect("six colors")) {
@@ -66,14 +67,15 @@ fn stage<'a>(style: &Value, none: &'a Tex) -> Stage<'a> {
         photo_on: 0.0,
         prep: None,
         pan: v2(0.0, 0.0),
+        wheel,
     }
 }
 
-fn draw(style: &Value) -> Vec<u8> {
+fn draw(style: &Value, wheel: V2) -> Vec<u8> {
     let name = style["drawn"]["picture"].as_str().expect("a picture's name");
     let picture = pictures::get(name).unwrap_or_else(|| panic!("no picture {name}: run scripts/make-styles.mjs"));
     let none = Tex::default();
-    let mut stage = stage(style, &none);
+    let mut stage = stage(style, wheel, &none);
     picture.prepare(&mut stage);
     // The points of each pixel are laid together as the screen shows them,
     // which is how a browser lays Sonora's drawings of it over each other.
@@ -103,17 +105,21 @@ fn main() {
     let list = dir.join("styles.json");
     let text = std::fs::read_to_string(&list).unwrap_or_else(|_| panic!("no styles at {}. Run: scripts/fetch-sonora.sh", list.display()));
     let json: Value = serde_json::from_str(&text).expect("styles.json");
-    let styles: Vec<&Value> = json["styles"].as_array().expect("a list of styles").iter().filter(|s| s["drawn"].is_object()).collect();
+    // Behind every page, and behind Home.
+    let at = |layout: &str, place: &str| json["layouts"][layout][place].as_f64().expect("a place") as f32;
+    let layouts = [("calm", "wall"), ("home", "home")].map(|(file, layout)| (file, v2(at(layout, "WX"), at(layout, "WY"))));
+    let styles = json["styles"].as_array().expect("a list of styles").iter().filter(|s| s["drawn"].is_object());
+    let all: Vec<(&Value, &str, V2)> = styles.flat_map(|s| layouts.iter().filter_map(move |(file, wheel)| Some((s, s[file].as_str()?, *wheel)))).collect();
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
             scope.spawn(|| {
-                while let Some(style) = styles.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let file = dir.join(style["photo"].as_str().expect("a file's name"));
-                    std::fs::write(&file, draw(style)).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+                while let Some((style, file, wheel)) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let file = dir.join(file);
+                    std::fs::write(&file, draw(style, *wheel)).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
                 }
             });
         }
     });
-    println!("ui/styles/ now holds {} still pictures", styles.len());
+    println!("ui/styles/ now holds {} still pictures", all.len());
 }

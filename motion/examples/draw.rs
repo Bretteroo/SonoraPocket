@@ -127,6 +127,7 @@ fn main() {
             photo_on: 0.0,
             prep: None,
             pan: v2(0.0, 70.0 * (2.0 * place - 1.0)),
+            wheel: sonora_motion::WHEEL,
         };
         picture.prepare(&mut stage);
         let mut rgba = vec![255u8; W * H * 4];

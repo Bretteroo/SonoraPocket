@@ -1797,6 +1797,114 @@ fn pages_leave_a_picture_where_it_is() {
 }
 
 #[test]
+fn a_still_styles_seam_lies_along_the_arc_there_is() {
+    use crate::style::{calm_id, home_id, wall_id};
+    let mut fonts = Fonts::new();
+    // Denim's seam goes where there is no list; Oxblood's is part of the
+    // picture, and stays where lists have it.
+    for id in ["denim", "oxblood"] {
+        let mut app = app();
+        let style = style_of(id);
+        app.settings.style = style;
+        app.refresh(|_| false);
+        let mut behind = |app: &mut App, refreshes: usize| -> Vec<(u64, f32)> {
+            (0..refreshes).for_each(|_| { app.tick(1.0 / 60.0); });
+            let mut frame = DrawList::default();
+            app.draw(&mut frame, &mut fonts);
+            let known = [calm_id(style), wall_id(style), home_id(style)];
+            frame.cmds.iter().filter_map(|cmd| match cmd {
+                crate::draw::Cmd::Image { id, alpha, .. } if known.contains(id) => Some((*id, *alpha)),
+                _ => None,
+            }).collect()
+        };
+        assert_eq!(behind(&mut app, 30), [(home_id(style), 1.0)], "{id}");
+        // On Now Playing there is no list; with its menu one comes in.
+        app.input(Input::Select);
+        behind(&mut app, 1);
+        let going = behind(&mut app, 4);
+        assert!(going.len() == 2 && going[0] == (calm_id(style), 1.0) && going[1].0 == home_id(style) && going[1].1 < 1.0, "{id}: {going:?}");
+        assert_eq!(behind(&mut app, 30), [(calm_id(style), 1.0)], "{id}");
+        app.input(Input::Select);
+        let coming = behind(&mut app, 4);
+        if id == "denim" {
+            assert!(coming.len() == 2 && coming[1].0 == wall_id(style) && (0.01..0.99).contains(&coming[1].1), "{coming:?}");
+            assert_eq!(behind(&mut app, 60), [(wall_id(style), 1.0)]);
+        } else {
+            assert_eq!(coming, [(calm_id(style), 1.0)]);
+            assert_eq!(behind(&mut app, 60), [(calm_id(style), 1.0)]);
+        }
+    }
+}
+
+/// Where the wheel is that the arc on a page goes about, if it has one.
+fn wheel(app: &App, fonts: &mut Fonts) -> Option<(f32, f32)> {
+    let mut frame = DrawList::default();
+    app.draw(&mut frame, fonts);
+    frame.cmds.iter().find_map(crate::drum::arc_of).map(|(x, y, _)| (x + crate::drum::RAIL_R, y))
+}
+
+#[test]
+fn lists_have_their_arc_where_the_pictures_behind_them_do() {
+    use crate::style::{WHEEL_HOME, WHEEL_WALL};
+    let mut fonts = Fonts::new();
+    let mut hold = |app: &App, drawn: (f32, f32), page: &str| {
+        let (x, y) = wheel(app, &mut fonts).expect(page);
+        assert!((x - drawn.0).abs() < 0.05 && (y - drawn.1).abs() < 0.05, "{page}: about {x}, {y}, and drawn for {drawn:?}");
+    };
+    hold(&app(), WHEEL_HOME, "Home");
+    for kind in [
+        Kind::NowMenu,
+        Kind::Queue,
+        Kind::Mixer,
+        Kind::Music,
+        Kind::Favorites,
+        Kind::LibraryRoot,
+        Kind::Browse("A:ALBUM".into()),
+        Kind::Grouping,
+        Kind::Alarms,
+        Kind::Scenes,
+        Kind::Settings,
+        Kind::Styles,
+        Kind::StyleGroup(0),
+        Kind::Controller,
+        Kind::ControllerAdvanced,
+        Kind::PowerMenu,
+        Kind::PowerAsk(true),
+        Kind::Wifi,
+        Kind::Languages,
+        Kind::Updates,
+        Kind::RoomList(false),
+        Kind::RoomSetup("A".into()),
+        Kind::FmRadio,
+    ] {
+        let page = format!("{kind:?}");
+        let mut app = app();
+        app.act(Action::Open(kind, "A title".into()), Kind::Rooms);
+        hold(&app, WHEEL_WALL, &page);
+    }
+    // Those that move are the same behind every page, and go by a list's.
+    let at = sonora_motion::to_sonora(crate::screen(), WHEEL_WALL.0, WHEEL_WALL.1);
+    assert!((at.x - sonora_motion::WHEEL.x).abs() < 0.05 && (at.y - sonora_motion::WHEEL.y).abs() < 0.05);
+}
+
+#[test]
+fn a_seam_is_as_far_from_the_arc_all_the_way_along_it() {
+    use crate::style::{ALL, WHEEL_HOME, WHEEL_WALL, decode};
+    // The first of Racing Green's gold lines is 6 of Sonora's units inside it.
+    let style = &ALL[style_of("racing-green")];
+    for (picture, wheel) in [(style.wall, WHEEL_WALL), (style.home, WHEEL_HOME)] {
+        let image = decode(picture.unwrap()).unwrap();
+        let light = |x: usize, y: usize| image.rgba[(y * 480 + x) * 4..][..3].iter().map(|v| *v as i32).sum::<i32>();
+        for y in (4..356).step_by(8) {
+            // Where it is lighter than on both sides by the most.
+            let x = (104..476).max_by_key(|x| 2 * light(*x, y) - light(x - 4, y) - light(x + 4, y)).unwrap();
+            let within = crate::drum::RAIL_R - (x as f32 + 0.5 - wheel.0).hypot(y as f32 + 0.5 - wheel.1);
+            assert!((within - 6.0 * 0.8).abs() < 1.0, "{within} at {x}, {y}");
+        }
+    }
+}
+
+#[test]
 fn a_style_stays_on_until_the_next_is_ready() {
     let (mut app, mut fonts) = (among_styles("running-neon"), Fonts::new());
     let kept = app.worn_index();

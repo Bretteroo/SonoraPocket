@@ -22,10 +22,8 @@
     74,
     0.26
    ],
-   "base": null,
-   "art": null,
    "still": null,
-   "photo": "afterglow.jpg",
+   "calm": "afterglow.jpg",
    "motion": null
   },
   {
@@ -50,13 +48,10 @@
     74,
     0.26
    ],
-   "base": null,
-   "art": null,
    "still": [
     "#0a0408",
     "#1c0814"
    ],
-   "photo": null,
    "motion": {
     "picture": "trails",
     "peak": 0.1,

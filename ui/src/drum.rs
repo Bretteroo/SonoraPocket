@@ -62,12 +62,14 @@ pub(crate) fn pane_side() -> u32 {
 }
 
 /// The pane, as a picture to lay with the middle of its left edge where the
-/// arc is leftmost: some of the style's ground, and more toward the rim.
+/// arc is leftmost: some of the style's ground, and more toward the rim, which
+/// is a line of its own over a picture that stands still.
 pub(crate) fn pane(style: &Style) -> crate::image::Image {
     /// How far in from the rim it begins to be more, and how much more it is
     /// at the rim.
     const RIM: f32 = 46.0 * SCALE;
     const MORE: f32 = 0.3;
+    const LINE: f32 = SCALE;
     let side = pane_side() as usize;
     let c = style.ground_bottom;
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -81,7 +83,17 @@ pub(crate) fn pane(style: &Style) -> crate::image::Image {
             // How far inside the arc.
             let d = RAIL_R - ((i as f32 + 0.5 - RAIL_R).powi(2) + y * y).sqrt();
             let more = MORE * (1.0 - d / RIM).clamp(0.0, 1.0);
-            row[i * 4 + 3] = byte((1.0 - (1.0 - style.glass) * (1.0 - more)) * (d + 0.5).clamp(0.0, 1.0));
+            let glass = (1.0 - (1.0 - style.glass) * (1.0 - more)) * (d + 0.5).clamp(0.0, 1.0);
+            row[i * 4 + 3] = byte(glass);
+            // How much of the pixel the line covers.
+            let line = ((d + 0.5).min(LINE) - (d - 0.5).max(0.0)).max(0.0);
+            if let Some(rim) = style.rim.filter(|_| line > 0.0) {
+                let (over, under) = (rim.a * line, glass * (1.0 - rim.a * line));
+                for (to, (rim, c)) in row[i * 4..].iter_mut().zip([(rim.r, c.r), (rim.g, c.g), (rim.b, c.b)]) {
+                    *to = byte((rim * over + c * under) / (over + under));
+                }
+                row[i * 4 + 3] = byte(over + under);
+            }
         }
     }
     crate::image::Image { w: side as u32, h: side as u32, rgba }
@@ -600,7 +612,7 @@ mod tests {
 
     #[test]
     fn the_pane_is_of_more_ground_toward_its_rim() {
-        let style = crate::style::ALL.iter().find(|s| s.glass > 0.0).unwrap();
+        let style = crate::style::ALL.iter().find(|s| s.glass > 0.0 && s.rim.is_none()).unwrap();
         let pane = pane(style);
         let side = pane_side() as usize;
         let mut kinds = [0; 3];
@@ -613,6 +625,36 @@ mod tests {
             kinds[if d <= -0.5 { 0 } else if more > 0.0 { 1 } else { 2 }] += 1;
         }
         assert!(kinds.iter().all(|n| *n > 1000), "{kinds:?}");
+    }
+
+    #[test]
+    fn the_pane_over_a_still_picture_has_a_line_for_a_rim() {
+        let (mut lined, mut plain) = (0, 0);
+        for style in crate::style::ALL.iter().filter(|s| s.glass > 0.0) {
+            let pane = pane(style);
+            let side = pane_side() as usize;
+            // Level with the wheel, the line is most of the first pixel, and
+            // none of the next.
+            let at = |i: usize| <[u8; 4]>::try_from(&pane.rgba[(side * side / 2 + i) * 4..][..4]).unwrap();
+            let c = [style.ground_bottom.r, style.ground_bottom.g, style.ground_bottom.b].map(|v| v * 255.0);
+            let off = |px: [u8; 4]| px.iter().zip(c).map(|(a, b)| (*a as f32 - b).abs()).fold(0.0, f32::max);
+            assert!(off(at(1)) <= 0.51, "{}", style.id);
+            match style.rim {
+                Some(rim) => {
+                    let share = rim.a * 0.8;
+                    let toward = [rim.r, rim.g, rim.b].iter().zip(c).map(|(rim, c)| (rim * 255.0 - c).abs()).fold(0.0, f32::max);
+                    assert!(off(at(0)) > toward * share * 0.95, "{}: {} of {}", style.id, off(at(0)), toward);
+                    assert!(at(0)[3] > at(1)[3], "{}", style.id);
+                    lined += 1;
+                }
+                None => {
+                    assert!(off(at(0)) <= 0.51, "{}", style.id);
+                    plain += 1;
+                }
+            }
+        }
+        // The other style that moves is Pocket's own, and has no pane.
+        assert_eq!((lined, plain), (75, 99));
     }
 
     #[test]

@@ -32,13 +32,12 @@ typedef struct { float x, y; } sv2;
 typedef struct { float x, y, z; } sv3;
 typedef struct { float x, y, z, w; } sv4;
 
-// Sonora's screen, on which every picture is drawn. The wheel's middle and
-// the arc about it that a list's rows start on are where a player has them
-// (`drum` and `list` in the interface).
+// Sonora's screen, on which every picture is drawn. The wheel's middle, and
+// the arc about it that a list's rows start on, are where a player has them.
 #define SCREEN_W 800.0f
 #define SCREEN_H 450.0f
-#define WHEEL_X 988.25f
-#define WHEEL_Y 263.75f
+#define WHEEL_X (stage->wheel[0])
+#define WHEEL_Y (stage->wheel[1])
 #define WHEEL_ARC 652.0f
 #define LEFT_X 252.0f
 #define TAU 6.2831853f
@@ -58,7 +57,7 @@ typedef struct { float x, y, z, w; } sv4;
 struct photo { int w, h; const uint8_t *px; };
 struct stage {
   float time, place, spin, seed, photoOn;
-  float hours[2], sun[3], pan[2];
+  float hours[2], sun[3], pan[2], wheel[2];
   float page[4], move[4], art[4], ring[4], tune[4], look[4], rim[4], coverLook[4];
   float ground[3], c0[3], c1[3], c2[3], c3[3], c4[3], c5[3];
   // Tables: random numbers, how light is shown, and what is drawn from.

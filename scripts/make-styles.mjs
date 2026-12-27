@@ -7,22 +7,20 @@
 //
 //   node scripts/make-styles.mjs
 //
-// Sonora draws each backdrop for an 800x450 screen with a list beside a
-// page. Sonora Pocket shows one pane, laid out for 480x360, so two
-// drawings are written:
-//   base-<id>.svg  the ground's own picture, as Sonora draws it; the build
-//                  scales it to the layout's height and keeps the middle
-//   art-<id>.svg   what is drawn about the list's arc, drawn again with
-//                  this layout's arc and rows in place of Sonora's. Sonora
-//                  puts its rings outside the arc, where its page is; this
-//                  layout has no page there, so they go the same distance
-//                  inside.
+// Sonora draws each backdrop for its screen, 800x450. The build scales that
+// to a player's height and keeps the middle. A list is somewhere else there
+// than on Sonora's screen, and somewhere else again at Home, and what is drawn
+// about one is drawn again for each. Three drawings are written:
+//   calm-<id>.svg  the ground alone
+//   wall-<id>.svg  the ground with what is drawn about a list
+//   home-<id>.svg  the same for the list at Home
 //
 // Most styles have a picture in place of those, a program for a graphics
 // card. Those are turned into C (glsl-to-c.mjs) and written to motion/made/:
 // moving/, which the app draws as it runs, and still/, the pictures that do
 // not move, which fetch-sonora.sh has drawn once (stills/) as
-// still-<id>.jpg.
+// still-<id>.jpg, and those with something about a list's arc a second time,
+// for Home, as still-<id>-home.jpg.
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
 import { dirname, join, basename } from 'node:path'
@@ -34,14 +32,12 @@ const theme = join(root, 'sonora-src/app/themes/cr300')
 const out = join(root, 'ui/styles')
 const source = readFileSync(join(theme, 'styles.js'), 'utf8')
 
-// The layout's screen: the list's arc (ui/src/drum.rs) and where its rows
-// meet when the list is at rest.
-const LAYOUT = { W: 480, H: 360, WX: 462, WY: 194, ARC: 450, LX: 300, ROW: 54, LINES: '[47, 81, 121, 167, 221, 267, 307, 341]' }
-
-function replaceOnce(text, pattern, with_) {
-  if (!pattern.test(text)) throw new Error(`styles.js has changed: ${pattern} not found`)
-  return text.replace(pattern, with_)
-}
+// Where a player has what Sonora's drawings go by, in Sonora's units: the
+// wheel's middle, which the arc goes about and the row on the line is level
+// with (WX, WY), and the middle of what is at the list's left (LX). `wall` is
+// for every list but Home's, which begins further in and has no title above
+// it. (A test holds these against where the app has its lists.)
+const LAYOUTS = { wall: { WX: 988.25, WY: 263.75, LX: 220.625 }, home: { WX: 1063.25, WY: 242.5, LX: 252 } }
 
 async function load(text, name) {
   // Beside the original, so the pictures it names resolve.
@@ -52,15 +48,33 @@ async function load(text, name) {
 
 const sonora = await load(source, 'pocket-base')
 
-let redrawn = source
-for (const [name, value] of Object.entries(LAYOUT)) {
-  redrawn = replaceOnce(redrawn, new RegExp(`^const ${name} = [^\\n/]*`, 'm'), `const ${name} = ${value} `)
+/** Sonora's styles, their drawings laid out for a list that is somewhere else. */
+async function laidOut(name, places) {
+  let text = source
+  const put = (times, from, to) => {
+    if (text.split(from).length !== times + 1) throw new Error(`styles.js has changed: it no longer says ${from} ${times === 1 ? 'once' : `${times} times`}`)
+    text = text.replaceAll(from, to)
+  }
+  const was = {}
+  for (const [place, at] of Object.entries(places)) {
+    was[place] = Number(new RegExp(`^const ${place} = ([\\d.]+)`, 'm').exec(source)?.[1])
+    put(1, `const ${place} = ${was[place]}`, `const ${place} = ${at}`)
+  }
+  // What is on the pitch of the rows goes with the row on the line: the
+  // hairlines between them, and the lines of squared paper.
+  const lower = places.WY - was.WY
+  put(1, ']   // where one row ends and the next begins', `].map((y) => y + ${lower})`)
+  put(1, 'translate(8 5)', `translate(8 ${5 + lower})`)
+  put(1, 'translate(50 47)', `translate(50 ${47 + lower})`)
+  // So does the middle of a light that is brightest there, so far down the
+  // screen.
+  put(2, `[${was.WY / 450}, '`, `[${places.WY / 450}, '`)
+  return (await load(text, `pocket-${name}`)).__RAW
 }
-// Inside the list of styles only: the helpers above it keep the arc itself.
-const at = redrawn.indexOf('const STYLES_RAW = [')
-if (at < 0) throw new Error('styles.js has changed: no list of styles')
-redrawn = redrawn.slice(0, at) + redrawn.slice(at).replaceAll('ARC + ', 'ARC - ')
-const redrawnStyles = await load(redrawn, 'pocket-art')
+const layouts = {}
+for (const [name, places] of Object.entries(LAYOUTS)) layouts[name] = await laidOut(name, places)
+// What stays as it is wherever the wheel is, is about the cover at Home.
+const elsewhere = await laidOut('elsewhere', { ...LAYOUTS.home, WX: 0 })
 
 const svg = (w, h, body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">${body}</svg>\n`
 const rgba = (text) => {
@@ -172,7 +186,6 @@ mkdirSync(out, { recursive: true })
 const styles = []
 for (const style of sonora.STYLES) {
   const raw = sonora.__RAW.find((s) => s.id === style.id)
-  const drawn = redrawnStyles.__RAW.find((s) => s.id === style.id)
   const tokens = sonora.styleTokens(style.id)
   const entry = {
     id: style.id, name: style.name, light: style.tone === 'light', ground: style.ground, ink: style.ink,
@@ -183,7 +196,7 @@ for (const style of sonora.STYLES) {
     band_fill: rgba(style.band?.fill), band_line: rgba(style.band?.line),
     still: style.still || null, picture: style.motion?.picture || null,
     colors: style.motion?.colors || null, peak: style.motion?.peak ?? null,
-    base: null, art: null, photo: null, motion: null, drawn: null, veils: null,
+    calm: null, wall: null, home: null, rim: null, motion: null, drawn: null, veils: null,
   }
   // How much of the ground lies over its picture: under a list, as a pane of
   // glass; and, over one that stands still, under a page of words, beside the
@@ -218,25 +231,31 @@ for (const style of sonora.STYLES) {
       copyFileSync(join(theme, 'screens', entry.motion.image), join(out, entry.motion.image))
     }
   }
-  // One whose picture is drawn once: what stills/ draws it with, and the
-  // file it leaves.
+  // One whose picture is drawn once: what stills/ draws it with, the files
+  // it leaves, and the line that is the rim of the glass over it.
   if (style.drawn) {
     const d = style.drawn
     entry.drawn = { picture: d.picture, peak: d.peak, colors: d.colors }
-    entry.photo = `still-${style.id}.jpg`
+    entry.calm = `still-${style.id}.jpg`
+    if (/WHEEL_[XY]/.test(made.still.get(d.picture))) entry.home = `still-${style.id}-home.jpg`
+    entry.rim = [d.rim?.[0] || style.ink, d.rim?.[1] ?? 0.2]
   } else if (raw.photo) {
-    entry.photo = basename(new URL(raw.photo).pathname)
-    copyFileSync(join(theme, 'screens', entry.photo), join(out, entry.photo))
+    entry.calm = basename(new URL(raw.photo).pathname)
+    copyFileSync(join(theme, 'screens', entry.calm), join(out, entry.calm))
   } else if (!style.motion && raw.base) {
-    entry.base = `base-${style.id}.svg`
-    writeFileSync(join(out, entry.base), svg(800, 450, raw.base()))
-    const art = drawn.art ? drawn.art() : ''
-    if (art) {
-      entry.art = `art-${style.id}.svg`
-      writeFileSync(join(out, entry.art), svg(LAYOUT.W, LAYOUT.H, art))
+    const of = (layout) => layout.find((s) => s.id === style.id)
+    const [wall, home, away] = [layouts.wall, layouts.home, elsewhere].map(of)
+    const drawings = { calm: wall.base() }
+    if (home.art?.()) {
+      drawings.home = home.base() + home.art()
+      drawings.wall = home.art() === away.art() ? drawings.home : wall.base() + wall.art()
+    }
+    for (const [name, drawing] of Object.entries(drawings)) {
+      entry[name] = `${name}-${style.id}.svg`
+      writeFileSync(join(out, entry[name]), svg(800, 450, drawing))
     }
   }
   styles.push(entry)
 }
-writeFileSync(join(out, 'styles.json'), `${JSON.stringify({ default: sonora.DEFAULT_STYLE, styles }, null, 1)}\n`)
+writeFileSync(join(out, 'styles.json'), `${JSON.stringify({ default: sonora.DEFAULT_STYLE, layouts: LAYOUTS, styles }, null, 1)}\n`)
 console.log(`ui/styles/ now holds ${styles.length} styles, with ${made.moving.size} moving pictures and ${made.still.size} still ones in motion/made/`)
