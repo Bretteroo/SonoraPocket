@@ -20,7 +20,8 @@ git -C "$repo" cat-file -e "$new^{commit}" 2>/dev/null || { echo "the checkout l
 
 # What the player binary relies on: the contract types and their record,
 # how the app is started and supervised, sleep, the radio daemon, the
-# record of the clock, and the script that stamps the version numbers.
+# record of the clock, the script that stamps the version numbers, and the
+# start screen, whose program and milestones devices/y2/splash follows.
 paths="
 platform/CONTRACT.md
 platform/contract.json
@@ -33,6 +34,8 @@ buildroot/board/y2/production-overlay/usr/sbin/y2-radio
 buildroot/board/y2/production-overlay/etc/init.d
 buildroot/board/y2/post-build-production.sh
 initramfs/production/init
+tools/graphics/reborn-splash.c
+tools/graphics/reborn-splash-mark.h
 "
 
 new_api=$(git -C "$repo" show "$new:platform/crates/y2p-contract/tests/golden/boot-record-file.json" 2>/dev/null | sed -n 's/.*"platform_api_version": *\([0-9]*\).*/\1/p' | head -1)

@@ -44,7 +44,7 @@ The names of the audio formats a soundbar reports on its TV input are looked up 
 
 ## The Y2's boot splash
 
-`devices/y2/splash/splash.c` is Y2Linux's boot splash (`tools/graphics/reborn-splash.c` in https://github.com/SchulzCode/Y2Linux, commit 133fb2e), changed to show Sonora Pocket's load screen. It is under the MIT license, Copyright (c) 2026 Y2Linux contributors, whose text is beside it in `LICENSE-Y2Linux`, and the changes to it are under the same license. The milestone names and their places on the bar in `devices/y2/splash/src/main.rs` are Y2Linux's.
+`devices/y2/splash/splash.c` is Y2Linux's boot splash (`tools/graphics/reborn-splash.c` in https://github.com/SchulzCode/Y2Linux, commit c9542cd), changed to show Sonora Pocket's load screen. It is under the MIT license, Copyright (c) 2026 Y2Linux contributors, whose text is beside it in `LICENSE-Y2Linux`, and the changes to it are under the same license. The milestone names, their places on the bar, and the codes for a start that failed in `devices/y2/splash/src/main.rs` are Y2Linux's.
 
 ## On the player
 

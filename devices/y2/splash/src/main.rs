@@ -70,8 +70,22 @@ const PHASES: &[(&str, u16, u8)] = &[
     ("runtime_ready", 970, 12),
     ("ready", 1000, 12),
 ];
-/// A milestone that means start-up failed.
-const FAILURE_TOKENS: &[&str] = &["rescue"];
+/// What can stop a start: the milestone that says so, the line shown for it,
+/// and whether the system reports it (the others the splash finds out for
+/// itself). The codes are Y2Linux's, whose install guide says what to try for
+/// each. A system from before them says only `rescue`.
+const FAILURES: &[(&str, Option<&str>, bool)] = &[
+    ("rescue", None, true),
+    ("rescue_s1", Some("The storage wasn't found (S1)"), true),
+    ("rescue_s2", Some("The player's data is damaged (S2)"), true),
+    ("rescue_s3", Some("The system is damaged (S3)"), true),
+    ("rescue_u1", Some("An update didn't finish (U1)"), true),
+    ("rescue_b1", Some("A step of the start failed (B1)"), true),
+    ("timeout", Some("The start took too long (T1)"), false),
+    ("reborn", Some("Sonora Pocket didn't start (R1)"), false),
+];
+/// In place of a picture's number: no line.
+const NO_REASON: usize = 255;
 
 const W: u32 = 480;
 const H: u32 = 360;
@@ -161,6 +175,15 @@ fn main() {
         });
         art.add(&canvas, None);
     }
+    // The reasons, each where it goes under those.
+    let reasons: Vec<usize> = FAILURES
+        .iter()
+        .map(|(_, reason, _)| {
+            let Some(reason) = reason else { return NO_REASON };
+            let canvas = render(&mut fonts, &none, |l, f| splash::draw_failure(l, f, Some(reason)));
+            art.add(&canvas, Some([0, splash::REASON_BASELINE as u32 - 14, W, H]))
+        })
+        .collect();
     // The address.
     let canvas = render(&mut fonts, &none, |l, f| splash::draw(l, f, &words(None, true)));
     art.add(&canvas, Some([0, splash::VERSION_BASELINE as u32 + 6, W, H]));
@@ -199,15 +222,22 @@ fn main() {
     }
     let _ = writeln!(h, "}};");
     let first_failure = 1 + splash::LABELS.len();
-    let address = first_failure + splash::FAILURE.len();
+    let address = art.images.len() - 1;
+    assert!(address < NO_REASON, "more pictures than a byte counts");
     let _ = writeln!(h, "#define rb_mark rb_images[0]\n#define rb_labels rb_images\n#define rb_address rb_images[{address}]");
     let _ = writeln!(h, "static const rb_phase rb_phases[] = {{");
     for (token, fill, label) in PHASES {
         let _ = writeln!(h, "    {{\"{token}\", {fill}u, {}u}},", label + 1);
     }
     let _ = writeln!(h, "}};\n#define RB_PHASE_COUNT {}u", PHASES.len());
-    let tokens: Vec<String> = FAILURE_TOKENS.iter().map(|t| format!("\"{t}\"")).collect();
-    let _ = writeln!(h, "static const char *const rb_failure_tokens[] = {{{}}};\n#define RB_FAILURE_TOKEN_COUNT {}u", tokens.join(", "), FAILURE_TOKENS.len());
+    let _ = writeln!(h, "/* reason: the picture of the line that says why, 255 for none; reported: by the");
+    let _ = writeln!(h, " * system, the others by the splash itself. */");
+    let _ = writeln!(h, "typedef struct {{ const char *token; unsigned char reason; _Bool reported; }} rb_failure;");
+    let _ = writeln!(h, "static const rb_failure rb_failures[] = {{");
+    for ((token, _, reported), reason) in FAILURES.iter().zip(&reasons) {
+        let _ = writeln!(h, "    {{\"{token}\", {reason}u, {reported}}},");
+    }
+    let _ = writeln!(h, "}};\n#define RB_FAILURE_COUNT {}u", FAILURES.len());
     let failures: Vec<String> = (0..splash::FAILURE.len()).map(|i| (first_failure + i).to_string()).collect();
     let _ = writeln!(h, "static const unsigned char rb_failure_labels[] = {{{}}};\n#define RB_FAILURE_LABEL_COUNT {}u", failures.join(", "), splash::FAILURE.len());
 
