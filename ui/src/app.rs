@@ -4096,8 +4096,9 @@ impl App {
                 Entry::opens(t(Key::ScreenOffWords), Kind::DisplaySleepPair).say(t(Key::SayDisplaySleep)),
                 Entry::opens(t(Key::KeepNowWords), Kind::KeepNowPair).say(t(Key::SayKeepNowWords)),
                 Entry::opens(t(Key::DeviceSleepWords), Kind::DeviceSleepChoices).value(sleep_label(self.locale(), self.settings.device_sleep)).say(t(Key::SayDeviceSleepWords)),
-                // (As many as this screen shows, of those that refresh a little oftener.)
-                Entry::new(t(Key::FrameRateWords), Action::FrameRate).value(format!("{:.0} fps", 1.0 / drawing(self.settings.frame_rate, self.refresh))).say(t(Key::SayFrameRateWords)),
+                // (In round numbers: frames keep step with the screen, so one that refreshes
+                // 65 times a second shows 65, 32, and 16.)
+                Entry::new(t(Key::FrameRateWords), Action::FrameRate).value(format!("{} fps", self.settings.frame_rate)).say(t(Key::SayFrameRateWords)),
                 Entry::new(t(Key::BatteryPercentWords), Action::BatteryPercent)
                     .value(self.on_off(self.settings.battery_percent))
                     .lit(self.settings.battery_percent)
