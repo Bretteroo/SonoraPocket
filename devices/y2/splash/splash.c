@@ -256,45 +256,43 @@ static uint32_t mix(uint32_t from, uint32_t to, unsigned level /* 0..255 */) {
 /* The hairline track with its fill from the left in the wordmark's colors;
  * the leading pixel is blended so the fill advances smoothly in sub-pixel
  * steps. The rows around the bar are cleared first. */
-static void bar(Display *d, unsigned shown) {
+static void bar(Display *d, unsigned y, unsigned shown) {
     unsigned ox = (d->width - 480) / 2, oy = (d->height - 360) / 2;
     unsigned whole = shown / FILL_UNIT, fraction = shown % FILL_UNIT;
-    unsigned top = RB_BAR_Y - 2, bottom = RB_BAR_Y + RB_BAR_H + 2;
+    unsigned top = y - 2, bottom = y + RB_BAR_H + 2;
     for (unsigned row = top; row < bottom; row++) {
         uint32_t *p = (uint32_t *)(d->pixels + (size_t)(oy + row) * d->pitch) + ox + RB_BAR_X - 3;
         for (unsigned x = 0; x < RB_BAR_W + 6; x++) p[x] = BG;
     }
     for (unsigned row = 0; row < RB_BAR_H; row++) {
-        uint32_t *p = (uint32_t *)(d->pixels + (size_t)(oy + RB_BAR_Y + row) * d->pitch) + ox + RB_BAR_X;
+        uint32_t *p = (uint32_t *)(d->pixels + (size_t)(oy + y + row) * d->pitch) + ox + RB_BAR_X;
         for (unsigned x = 0; x < RB_BAR_W; x++)
             p[x] = x < whole ? rb_bar_colors[x] : x == whole && fraction ? mix(RB_BAR_TRACK, rb_bar_colors[x], fraction * 255 / FILL_UNIT) : RB_BAR_TRACK;
     }
 }
-/* The version, when it is known: "Version " and what the start-up script
- * wrote, laid out as the app lays out a line (each glyph at the pen rounded,
- * the pen moving by each advance and kerning), centered. */
-static char version[48];
-static const rb_glyph *glyph(char c) {
-    return c >= ' ' && c <= '~' ? &rb_glyphs[c - ' '] : &rb_glyphs['?' - ' '];
+/* A line of text, laid out as the app lays out one: each glyph at the pen
+ * rounded, the pen moving by each advance and kerning. */
+static const rb_glyph *glyph(const rb_font *font, char c) {
+    return &font->glyphs[(c >= ' ' && c <= '~' ? c : '?') - ' '];
 }
-static float kern(char a, char b) {
+static float kern(const rb_font *font, char a, char b) {
     /* The table ends with a pair of nothing. */
-    for (const rb_kern *k = rb_kerns; k->a; k++) if (k->a == a && k->b == b) return k->kern;
+    for (const rb_kern *k = font->kerns; k->a; k++) if (k->a == a && k->b == b) return k->kern;
     return 0.0f;
 }
-static void version_draw(Display *d) {
-    if (!d->pixels || !version[0]) return;
-    unsigned ox = (d->width - 480) / 2, oy = (d->height - 360) / 2;
-    rect(d, ox, oy + RB_VERSION_TOP, 480, RB_VERSION_BOTTOM - RB_VERSION_TOP, BG);
-    char line[64];
-    snprintf(line, sizeof(line), "%s%s", RB_VERSION_PREFIX, version);
+static float line_width(const rb_font *font, const char *line) {
     float width = 0.0f;
-    for (size_t i = 0; line[i]; i++) width += (i ? kern(line[i - 1], line[i]) : 0.0f) + glyph(line[i])->advance;
-    float x = RB_VERSION_CENTER - width / 2.0f, pen = 0.0f;
-    int baseline = (int)lroundf(RB_VERSION_BASELINE);
+    for (size_t i = 0; line[i]; i++) width += (i ? kern(font, line[i - 1], line[i]) : 0.0f) + glyph(font, line[i])->advance;
+    return width;
+}
+/* From x, `strength` of 255 of the ink showing. */
+static void line_draw(Display *d, const rb_font *font, uint32_t rgb, unsigned strength, const char *line, float x, float on) {
+    unsigned ox = (d->width - 480) / 2, oy = (d->height - 360) / 2;
+    float pen = 0.0f;
+    int baseline = (int)lroundf(on);
     for (size_t i = 0; line[i]; i++) {
-        const rb_glyph *g = glyph(line[i]);
-        if (i) pen += kern(line[i - 1], line[i]);
+        const rb_glyph *g = glyph(font, line[i]);
+        if (i) pen += kern(font, line[i - 1], line[i]);
         int gx = (int)lroundf(x + pen) + g->left, gy = baseline + g->top;
         for (unsigned row = 0; row < g->h; row++) {
             int y = gy + (int)row;
@@ -302,12 +300,23 @@ static void version_draw(Display *d) {
             uint32_t *p = (uint32_t *)(d->pixels + (size_t)(oy + (unsigned)y) * d->pitch) + ox;
             for (unsigned col = 0; col < g->w; col++) {
                 int px = gx + (int)col;
-                unsigned a = rb_glyph_coverage[g->offset + row * g->w + col];
-                if (a && px >= 0 && px < 480) p[px] = mix(p[px], RB_VERSION_RGB, a);
+                unsigned a = font->coverage[g->offset + row * g->w + col] * strength / 255;
+                if (a && px >= 0 && px < 480) p[px] = mix(p[px], rgb, a);
             }
         }
         pen += g->advance;
     }
+}
+/* The version, when it is known: "Version " and what the start-up script
+ * wrote, centered. */
+static char version[48];
+static void version_draw(Display *d) {
+    if (!d->pixels || !version[0]) return;
+    unsigned ox = (d->width - 480) / 2, oy = (d->height - 360) / 2;
+    rect(d, ox, oy + RB_VERSION_TOP, 480, RB_VERSION_BOTTOM - RB_VERSION_TOP, BG);
+    char line[64];
+    snprintf(line, sizeof(line), "%s%s", RB_VERSION_PREFIX, version);
+    line_draw(d, &rb_small, RB_VERSION_RGB, 255, line, RB_VERSION_CENTER - line_width(&rb_small, line) / 2.0f, RB_VERSION_BASELINE);
 }
 /* The version the start-up script wrote, if it is there and new. */
 static bool read_version(void) {
@@ -343,7 +352,7 @@ static void draw(Display *d, const Progress *p, bool failure) {
         /* Why it stopped, with a short code an owner can quote. */
         if (p->failed && rb_failures[p->failure].reason != 255) blit(d, &rb_labels[rb_failures[p->failure].reason]);
     } else {
-        bar(d, p->shown);
+        bar(d, RB_BAR_Y, p->shown);
         status(d, p->phase);
         version_draw(d);
     }
@@ -459,7 +468,7 @@ static int serve(int listener, int notify, unsigned timeout, bool test) {
         /* The bar only redraws while it is still moving toward a milestone. */
         bool animating=!released && !failure && painted && progress.shown<progress.target;
         if (animating && now>=tick) {
-            progress_step(&progress); bar(&d,progress.shown); tick=now+TICK_MS;
+            progress_step(&progress); bar(&d,RB_BAR_Y,progress.shown); tick=now+TICK_MS;
             animating=progress.shown<progress.target;
         }
         int64_t wait=-1;
@@ -495,7 +504,7 @@ static int serve(int listener, int notify, unsigned timeout, bool test) {
                         progress_finish(&progress); failure=false; check_phase=false;
                         if (painted && failed) draw(&d,&progress,false);
                         else if (painted) {
-                            bar(&d,progress.shown);
+                            bar(&d,RB_BAR_Y,progress.shown);
                             if (label_changed(before,progress.phase)) status(&d,progress.phase);
                         }
                     }

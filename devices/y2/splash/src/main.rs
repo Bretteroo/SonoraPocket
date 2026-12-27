@@ -3,7 +3,8 @@
 //! Writes `splash-art.h` for splash.c, the Y2's boot splash: the pictures
 //! of Sonora Pocket's load screen (`sonora_ui::splash`), drawn by the same
 //! code and renderer as the app's own frames, so the app can take the
-//! screen from the splash without a visible change.
+//! screen from the splash without a visible change. update.c, the screen of
+//! a system being installed, is made from the same header.
 //!
 //!     make-splash-art OUTPUT.h
 //!
@@ -18,7 +19,7 @@ use sonora_ui::draw::DrawList;
 use sonora_ui::image::Images;
 use sonora_ui::raster::Canvas;
 use sonora_ui::splash::{self, Frame};
-use sonora_ui::text::Fonts;
+use sonora_ui::text::{Fonts, TextStyle};
 
 /// Y2Linux's start-up milestones, as its init and Reborn report them, with
 /// how far along the bar each puts it (in thousandths) and the line it
@@ -241,18 +242,36 @@ fn main() {
     let failures: Vec<String> = (0..splash::FAILURE.len()).map(|i| (first_failure + i).to_string()).collect();
     let _ = writeln!(h, "static const unsigned char rb_failure_labels[] = {{{}}};\n#define RB_FAILURE_LABEL_COUNT {}u", failures.join(", "), splash::FAILURE.len());
 
-    // The version's characters: printable ASCII.
+    // The version's line, and the letters of all lines that are laid out by
+    // the programs themselves: small for that one, and those of a label and
+    // of a heading for the screen of an update.
     let style = splash::small_style();
-    let color = style.color;
-    let _ = writeln!(h, "#define RB_VERSION_RGB 0x{:06x}u", color.hex());
+    let _ = writeln!(h, "#define RB_VERSION_RGB 0x{:06x}u", style.color.hex());
     let _ = writeln!(h, "#define RB_VERSION_BASELINE {}", splash::VERSION_BASELINE);
     let _ = writeln!(h, "#define RB_VERSION_CENTER {}", splash::LAYOUT.0 / 2.0);
-    let prefix = splash::version_line("");
-    let _ = writeln!(h, "#define RB_VERSION_PREFIX \"{prefix}\"");
-    let mut coverage: Vec<u8> = Vec::new();
+    let _ = writeln!(h, "#define RB_VERSION_PREFIX \"{}\"", splash::version_line(""));
     let _ = writeln!(h, "typedef struct {{ short left, top; unsigned short w, h; unsigned offset; float advance; }} rb_glyph;");
-    let mut glyphs = String::new();
+    let _ = writeln!(h, "typedef struct {{ char a, b; float kern; }} rb_kern;");
+    let _ = writeln!(h, "typedef struct {{ const rb_glyph *glyphs; const unsigned char *coverage; const rb_kern *kerns; }} rb_font;");
+    let (top_most, bottom_most) = write_font(&mut h, &mut fonts, "rb_small", style);
+    // The rows a version line can reach, to clear before drawing one.
+    let _ = writeln!(h, "#define RB_VERSION_TOP {}u\n#define RB_VERSION_BOTTOM {}u", splash::VERSION_BASELINE as i32 + top_most - 1, splash::VERSION_BASELINE as i32 + bottom_most + 1);
+    let [heading, label, _] = splash::failure_styles();
+    let _ = writeln!(h, "#define RB_HEADING_RGB 0x{:06x}u\n#define RB_LINE_RGB 0x{:06x}u", heading.color.hex(), label.color.hex());
+    write_font(&mut h, &mut fonts, "rb_heading", heading);
+    write_font(&mut h, &mut fonts, "rb_line", label);
+    let _ = writeln!(h, "#endif");
+    std::fs::write(&out, h).unwrap_or_else(|e| panic!("{out}: {e}"));
+    eprintln!("{out}: {} pictures, {} bytes of runs", art.images.len(), art.rle.len());
+}
+
+/// The characters of one style as an `rb_font` called `name`: printable
+/// ASCII, each with its coverage, its advance and the kerning between any
+/// two. Answers the rows above and below the baseline they reach.
+fn write_font(h: &mut String, fonts: &mut Fonts, name: &str, style: TextStyle) -> (i32, i32) {
+    let mut coverage: Vec<u8> = Vec::new();
     let (mut top_most, mut bottom_most) = (i32::MAX, i32::MIN);
+    let _ = writeln!(h, "static const rb_glyph {name}_glyphs[95] = {{");
     for ch in ' '..='~' {
         let (left, top, bitmap, advance) = fonts.glyph_of(ch, style);
         let (w, hh, offset) = match bitmap {
@@ -265,31 +284,23 @@ fn main() {
             }
             None => (0, 0, coverage.len()),
         };
-        let _ = writeln!(glyphs, "    {{{left}, {top}, {w}u, {hh}u, {offset}u, {advance:?}f}}, /* {:?} */", ch);
+        let _ = writeln!(h, "    {{{left}, {top}, {w}u, {hh}u, {offset}u, {advance:?}f}}, /* {ch:?} */");
     }
-    let _ = writeln!(h, "static const rb_glyph rb_glyphs[95] = {{\n{glyphs}}};");
-    let _ = write!(h, "static const unsigned char rb_glyph_coverage[] = {{");
+    let _ = write!(h, "}};\nstatic const unsigned char {name}_coverage[] = {{");
     for (i, b) in coverage.iter().enumerate() {
         let _ = write!(h, "{}{b},", if i % 24 == 0 { "\n    " } else { " " });
     }
-    let _ = writeln!(h, "\n}};");
-    // The rows a version line can reach, to clear before drawing one.
-    let _ = writeln!(h, "#define RB_VERSION_TOP {}u\n#define RB_VERSION_BOTTOM {}u", splash::VERSION_BASELINE as i32 + top_most - 1, splash::VERSION_BASELINE as i32 + bottom_most + 1);
-    let _ = writeln!(h, "typedef struct {{ char a, b; float kern; }} rb_kern;");
-    let _ = write!(h, "static const rb_kern rb_kerns[] = {{");
-    let mut kerns = 0;
+    let _ = write!(h, "\n}};\nstatic const rb_kern {name}_kerns[] = {{");
     for a in ' '..='~' {
         for b in ' '..='~' {
             let k = fonts.kern(a, b, style);
             if k != 0.0 {
                 let esc = |c: char| if c == '\'' || c == '\\' { format!("'\\{c}'") } else { format!("'{c}'") };
                 let _ = write!(h, "\n    {{{}, {}, {k:?}f}},", esc(a), esc(b));
-                kerns += 1;
             }
         }
     }
-    let _ = writeln!(h, "\n    {{0, 0, 0.0f}}\n}};\n#define RB_KERN_COUNT {kerns}u");
-    let _ = writeln!(h, "#endif");
-    std::fs::write(&out, h).unwrap_or_else(|e| panic!("{out}: {e}"));
-    eprintln!("{out}: {} pictures, {} bytes of runs, {kerns} kerning pairs", art.images.len(), art.rle.len());
+    let _ = writeln!(h, "\n    {{0, 0, 0.0f}}\n}};");
+    let _ = writeln!(h, "static const rb_font {name} = {{{name}_glyphs, {name}_coverage, {name}_kerns}};");
+    (top_most, bottom_most)
 }

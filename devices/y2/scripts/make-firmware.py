@@ -3,6 +3,7 @@
 """Make the package an owner flashes to go from a stock Y2 to Sonora Pocket.
 
     devices/y2/scripts/make-firmware.py Y2LINUX_RELEASE [--out DIR]
+    devices/y2/scripts/make-firmware.py Y2LINUX_RELEASE --update DIR
 
 Y2LINUX_RELEASE is Y2Linux's first-install release, unpacked (the folder
 with MT6582_Android_scatter.txt) or as its zip. The Sonora Pocket release
@@ -32,16 +33,22 @@ The second scatter file, MT6582_preserve_data_scatter.txt, writes BOOTIMG
 and ANDROID only, which upgrades a player from a computer and keeps its
 data.
 
+With --update it makes the same upgrade for a player to install by itself
+(flash-system.sh): the two images, and a recovery image that puts them on
+the player and shows Sonora Pocket's screen while it does, as a signed
+update for the installer in Y2Linux's recovery system. The release can be
+the package made here, too.
+
 The images are changed with debugfs, so nothing needs root, and each is
-checked with e2fsck afterward. Needs e2fsprogs (debugfs, e2fsck). The
-boot image's ramdisk is unpacked, the splash put in it, and packed again
-as it was (gzip, MediaTek's ramdisk header, the boot image's checksum).
+checked with e2fsck afterward. Needs e2fsprogs (debugfs, e2fsck), and
+openssl for an update.
 """
 
 import argparse
 import gzip
 import hashlib
 import json
+import mmap
 import os
 import shutil
 import stat
@@ -51,6 +58,8 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -63,7 +72,9 @@ SCATTER = "MT6582_Android_scatter.txt"
 PRESERVE_SCATTER = "MT6582_preserve_data_scatter.txt"
 RELEASE_MANIFEST = "manifest.json"
 ROOT = "/data/apps/sonora"
-SPLASH = TOP / "target" / "y2-splash" / "reborn-splash"
+SPLASH = TOP / "target" / "y2-splash"
+# In the package made here, and in no release of Y2Linux's.
+SOURCES = "SOURCES.txt"
 
 
 def fail(message):
@@ -167,12 +178,43 @@ def main():
     parser.add_argument("release", help="Y2Linux first-install release: its folder or its zip")
     parser.add_argument("--untested", action="store_true", help="allow a Y2Linux release other than the one in PLATFORM")
     parser.add_argument("--out", default=str(TOP / "dist"), help="where the package goes (default dist/)")
+    parser.add_argument("--update", metavar="DIR", help="instead of the package, make an update for the player to install by itself, in DIR")
     args = parser.parse_args()
 
-    for tool in ("debugfs", "e2fsck"):
-        if shutil.which(tool) is None:
-            fail(f"{tool} not found: install e2fsprogs")
+    for tool in ("debugfs", "e2fsck", "openssl"):
+        if shutil.which(tool) is None and (args.update or tool != "openssl"):
+            fail(f"{tool} not found: install {'openssl' if tool == 'openssl' else 'e2fsprogs'}")
+    if args.update and Path(args.update).exists():
+        fail(f"{args.update} is there already")
+    app = None if args.update else the_app()
 
+    WORK.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=WORK) as scratch:
+        scratch = Path(scratch)
+        release = unpack_release(args.release, scratch / "release")
+
+        # The release as it was published.
+        checked_release(release)
+
+        # A Y2Linux whose app contract this Sonora Pocket was not written for is
+        # not packaged.
+        versions = json.loads(read_file(release / "Y2ROOT.img", "/etc/y2linux/versions.json") or "{}")
+        api = int(platform("api"))
+        if versions.get("platform_api_version") != api:
+            fail(f"Y2Linux {versions.get('release_version')} has app contract {versions.get('platform_api_version')}; this Sonora Pocket was written for {api}")
+        # Nor one it was not tested on: owners flash this package as it is.
+        if versions.get("release_version") != platform("release") and not args.untested:
+            fail(f"Y2Linux {versions.get('release_version')} is not the release in PLATFORM ({platform('release')}); test on it, move PLATFORM, or pass --untested")
+
+        if args.update:
+            make_update(release, versions, scratch, Path(args.update))
+        else:
+            make_package(release, versions, app, scratch, Path(args.out))
+
+
+def the_app():
+    """The Y2's release in dist/: its version, its runtime's name, and the
+    archives of both."""
     dist = TOP / "dist"
     manifest = json.loads((dist / "manifest-y2.json").read_text()) if (dist / "manifest-y2.json").is_file() else fail("no release for the Y2 in dist/: run scripts/build-release.sh y2")
     version = manifest["version"]
@@ -182,87 +224,166 @@ def main():
     for path in (app_tar, runtime_tar):
         if not path.is_file():
             fail(f"{path.name} is missing from dist/")
+    return version, runtime_id, app_tar, runtime_tar
 
-    WORK.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=WORK) as scratch:
-        scratch = Path(scratch)
-        release = unpack_release(args.release, scratch / "release")
 
-        # The release as Y2Linux published it.
-        checked_release(release)
+def make_package(release, versions, app, scratch, out):
+    """The package owners flash, as OUT/sonora-pocket-y2-VERSION.zip."""
+    version, runtime_id, app_tar, runtime_tar = app
+    if (release / SOURCES).is_file():
+        fail("that release is a package made here, not one of Y2Linux's")
+    name = f"sonora-pocket-y2-{version.split('+')[0]}"
+    package = scratch / name
+    package.mkdir()
+    for file in IMAGES + [SCATTER, PRESERVE_SCATTER, RELEASE_MANIFEST]:
+        shutil.copyfile(release / file, package / file)
+    our_system(package)
 
-        name = f"sonora-pocket-y2-{version.split('+')[0]}"
-        package = scratch / name
-        package.mkdir()
-        for file in IMAGES + [SCATTER, PRESERVE_SCATTER, RELEASE_MANIFEST]:
-            shutil.copyfile(release / file, package / file)
-        root_img, data_img = package / "Y2ROOT.img", package / "Y2DATA.img"
+    # The data: Sonora Pocket installed as install.sh lays it out.
+    data_img = package / "Y2DATA.img"
+    staging = scratch / "sonora"
+    for sub in ("versions", "runtimes", "state", "logs", "data"):
+        (staging / sub).mkdir(parents=True)
+    with tarfile.open(runtime_tar) as t:
+        t.extractall(staging / "runtimes" / runtime_id, filter="tar")
+    with tarfile.open(app_tar) as t:
+        t.extractall(staging / "versions" / version, filter="tar")
+    if not os.access(staging / "versions" / version / "sonora-pocket", os.X_OK):
+        fail("the app has no sonora-pocket")
+    os.symlink(f"versions/{version}", staging / "current")
+    # Private to root, as install.sh leaves them.
+    for sub in ("", "versions", "runtimes", "state", "logs", "data"):
+        os.chmod(staging / sub, 0o700)
+    info = os.lstat(staging)
+    debugfs(data_img, ["mkdir /apps/sonora", *owned("/apps/sonora", info.st_mode), *copy_tree(staging, "/apps/sonora")])
+    check(data_img)
+    describe_images(package)
 
-        # A Y2Linux whose app contract this Sonora Pocket was not written for is
-        # not packaged.
-        versions = json.loads(read_file(root_img, "/etc/y2linux/versions.json") or "{}")
-        api = int(platform("api"))
-        if versions.get("platform_api_version") != api:
-            fail(f"Y2Linux {versions.get('release_version')} has app contract {versions.get('platform_api_version')}; this Sonora Pocket was written for {api}")
-        # Nor one it was not tested on: owners flash this package as it is.
-        if versions.get("release_version") != platform("release") and not args.untested:
-            fail(f"Y2Linux {versions.get('release_version')} is not the release in PLATFORM ({platform('release')}); test on it, move PLATFORM, or pass --untested")
+    # The licenses go where an owner sees them without a player: beside
+    # the images, as well as in the app's folder on the player.
+    for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md", "THIRD-PARTY-LICENSES.txt"):
+        shutil.copy(staging / "versions" / version / notice, package / notice)
+    # What is in the package, and where the sources of what is not
+    # Sonora Pocket's are.
+    (package / SOURCES).write_text(
+        f"Sonora Pocket {version} for the Innioasis Y2: https://github.com/Bretteroo/SonoraPocket\n"
+        f"Built on Y2Linux {versions.get('release_version')} (commit {versions.get('build_git_commit')}),\n"
+        "whose release publishes the corresponding sources of every package in these images\n"
+        "(the Linux archive and the three Y2Linux-sources archives):\n"
+        "https://github.com/SchulzCode/Y2Linux/releases (the release of that version)\n"
+        "The boot splash is Y2Linux's (MIT), changed to show Sonora Pocket's load screen;\n"
+        "its source is devices/y2/splash in the Sonora Pocket repository.\n"
+    )
+    files = sorted(p.name for p in package.iterdir())
+    (package / "SHA256SUMS").write_text("".join(f"{sha256(package / f)}  {f}\n" for f in files))
 
-        splash = the_splash()
-        sonora_in_front(root_img, splash)
-        boot = BootImage(package / "BOOTIMG.img", b"ROOTFS")
-        boot.replace("sbin/reborn-splash", splash.read_bytes())
-        boot.save()
+    # The package owners flash, published under the tag v<version>
+    # beside the update players install from (build-release.sh makes
+    # that one), so Sonora Pocket is in the release once in each.
+    out.mkdir(parents=True, exist_ok=True)
+    zipped = out / f"{name}.zip"
+    with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for f in sorted(package.iterdir()):
+            z.write(f, f"{name}/{f.name}")
+    print(f"{zipped} ({zipped.stat().st_size // (1 << 20)} MB)")
 
-        # The data: Sonora Pocket installed as install.sh lays it out.
-        staging = scratch / "sonora"
-        for sub in ("versions", "runtimes", "state", "logs", "data"):
-            (staging / sub).mkdir(parents=True)
-        with tarfile.open(runtime_tar) as t:
-            t.extractall(staging / "runtimes" / runtime_id, filter="tar")
-        with tarfile.open(app_tar) as t:
-            t.extractall(staging / "versions" / version, filter="tar")
-        if not os.access(staging / "versions" / version / "sonora-pocket", os.X_OK):
-            fail("the app has no sonora-pocket")
-        os.symlink(f"versions/{version}", staging / "current")
-        # Private to root, as install.sh leaves them.
-        for sub in ("", "versions", "runtimes", "state", "logs", "data"):
-            os.chmod(staging / sub, 0o700)
-        info = os.lstat(staging)
-        debugfs(data_img, ["mkdir /apps/sonora", *owned("/apps/sonora", info.st_mode), *copy_tree(staging, "/apps/sonora")])
 
-        check(root_img)
-        check(data_img)
-        describe_images(package)
+def make_update(release, versions, scratch, out):
+    """The upgrade as an update for the installer in Y2Linux's recovery
+    system, in the form its docs/architecture/platform-ota-v2.md has.
 
-        # The licenses go where an owner sees them without a player: beside
-        # the images, as well as in the app's folder on the player.
-        for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md", "THIRD-PARTY-LICENSES.txt"):
-            shutil.copy(staging / "versions" / version / notice, package / notice)
-        # What is in the package, and where the sources of what is not
-        # Sonora Pocket's are.
-        (package / "SOURCES.txt").write_text(
-            f"Sonora Pocket {version} for the Innioasis Y2: https://github.com/Bretteroo/SonoraPocket\n"
-            f"Built on Y2Linux {versions.get('release_version')} (commit {versions.get('build_git_commit')}),\n"
-            "whose release publishes the corresponding sources of every package in these images\n"
-            "(the Linux archive and the three Y2Linux-sources archives):\n"
-            "https://github.com/SchulzCode/Y2Linux/releases (the release of that version)\n"
-            "The boot splash is Y2Linux's (MIT), changed to show Sonora Pocket's load screen;\n"
-            "its source is devices/y2/splash in the Sonora Pocket repository.\n"
-        )
-        files = sorted(p.name for p in package.iterdir())
-        (package / "SHA256SUMS").write_text("".join(f"{sha256(package / f)}  {f}\n" for f in files))
+    An installer takes only what is signed with a key it knows. The key for
+    this is made here, signs this one update, and is gone. The recovery
+    image, which comes with the update, knows it beside Y2Linux's own keys,
+    and trust.json is the same list for the system that takes the update
+    in."""
+    package = scratch / "update"
+    package.mkdir()
+    for file in ("BOOTIMG.img", "RECOVERY.img", "Y2ROOT.img"):
+        shutil.copyfile(release / file, package / file)
+    if not (release / SOURCES).is_file():
+        our_system(package)
 
-        # The package owners flash, published under the tag v<version>
-        # beside the update players install from (build-release.sh makes
-        # that one), so Sonora Pocket is in the release once in each.
-        out = Path(args.out)
-        out.mkdir(parents=True, exist_ok=True)
-        zipped = out / f"{name}.zip"
-        with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-            for f in sorted(package.iterdir()):
-                z.write(f, f"{name}/{f.name}")
-        print(f"{zipped} ({zipped.stat().st_size // (1 << 20)} MB)")
+    def openssl(*args):
+        return subprocess.run(["openssl", *map(str, args)], check=True, capture_output=True).stdout
+
+    out.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(dir=scratch) as private:
+        key = Path(private) / "key.pem"
+        openssl("genpkey", "-algorithm", "ed25519", "-out", key)
+        public = openssl("pkey", "-in", key, "-pubout", "-outform", "DER")[-32:].hex()
+
+        recovery = BootImage(package / "RECOVERY.img", b"RECOVERY")
+        trust = json.loads(recovery.read("etc/y2linux/update-trust.json"))
+        fits = json.loads(recovery.read("etc/y2linux/update-compat.json"))
+        name = "sonora-pocket-once"
+        # Of the kind that may go back to an older release, or put the same
+        # one on again.
+        trust["keys"].append({
+            "id": name, "purpose": "development", "status": "active", "public_key_hex": public,
+            "minimum_sequence": 1, "maximum_sequence": 2**31 - 1, "allow_downgrade": True,
+        })
+        trust = json.dumps(trust, indent=2).encode() + b"\n"
+        recovery.replace("etc/y2linux/update-trust.json", trust)
+        recovery.replace("sbin/y2-recovery-ui", built("y2-recovery-ui"))
+        recovery.save()
+
+        manifest = {field: fits[field] for field in ("product", "hardware_revision", "rootfs_contract", "layout_schema", "data_schema", "recovery_api")}
+        manifest |= {
+            "schema": 2,
+            "release_version": versions["release_version"],
+            "sequence": versions["update_sequence"],
+            "minimum_sequence": 0,
+            "kernel": versions["kernel_version"],
+            "rootfs_version": versions["rootfs_version"],
+            "reborn_database_schema": 1,
+            "y2linux_commit": versions["build_git_commit"],
+            "reborn_commit": versions["reborn_source_commit"],
+            "reborn_version": versions["reborn_version"],
+            "notes": "",
+            "key_id": name,
+            "signature_format": "Ed25519-detached-manifest.sig",
+            "allow_downgrade": True,
+            "rollback_allowed": True,
+            "payloads": {
+                "rootfs": packed(package / "Y2ROOT.img", out / "rootfs.ext4.gz"),
+                "bootimg": packed(package / "BOOTIMG.img", out / "bootimg.img.gz"),
+                "recovery": packed(package / "RECOVERY.img", out / "recovery.img.gz"),
+            },
+        }
+        (out / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
+        openssl("pkeyutl", "-sign", "-inkey", key, "-rawin", "-in", out / "manifest.json", "-out", out / "manifest.sig")
+    (out / "trust.json").write_bytes(trust)
+    print(f"{out} ({sum(f.stat().st_size for f in out.iterdir()) // (1 << 20)} MB)")
+
+
+def packed(image, out):
+    """An image as a payload of an update: compressed to `out`, with what
+    the manifest says of it.
+
+    It is one gzip member of blocks that can each be unpacked without the
+    others, whose lengths the manifest gives, so that the player does it on
+    all its cores."""
+    block = 1 << 20
+    size = image.stat().st_size
+
+    def deflated(at):
+        z = zlib.compressobj(6, zlib.DEFLATED, -15)
+        return z.compress(raw[at:at + block]) + z.flush(zlib.Z_FINISH if at + block >= size else zlib.Z_FULL_FLUSH)
+
+    with open(image, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+        with ThreadPoolExecutor() as pool:
+            blocks = list(pool.map(deflated, range(0, size, block)))
+        crc, digest = zlib.crc32(raw), hashlib.sha256(raw).hexdigest()
+    with open(out, "wb") as f:
+        f.write(b"\x1f\x8b\x08\0\0\0\0\0\0\x03")
+        f.writelines(blocks)
+        f.write(struct.pack("<2I", crc, size))
+    return {
+        "name": out.name, "encoding": "gzip", "bytes": out.stat().st_size, "sha256": sha256(out),
+        "raw_bytes": size, "raw_sha256": digest, "raw_crc32": crc,
+        "segment_bytes": block, "segments": [len(b) for b in blocks],
+    }
 
 
 def describe_images(package):
@@ -289,6 +410,18 @@ def describe_images(package):
     path.write_text(json.dumps(data, indent=2) + "\n")
 
 
+def our_system(package):
+    """Sonora Pocket in front in the system image, and its splash in that
+    and in the boot image."""
+    splash = SPLASH / "reborn-splash"
+    splash_bytes = built(splash.name)
+    sonora_in_front(package / "Y2ROOT.img", splash)
+    check(package / "Y2ROOT.img")
+    boot = BootImage(package / "BOOTIMG.img", b"ROOTFS")
+    boot.replace("sbin/reborn-splash", splash_bytes)
+    boot.save()
+
+
 def sonora_in_front(root_img, splash):
     """The system: Sonora Pocket is the app it starts, Reborn waits beside
     it. ln and unlink leave Reborn's link count as it was: one name added,
@@ -311,11 +444,12 @@ def sonora_in_front(root_img, splash):
     ])
 
 
-def the_splash():
-    """The built splash, or a stop that says how to build it."""
-    if not SPLASH.is_file():
-        fail(f"no boot splash at {SPLASH.relative_to(TOP)}: run devices/y2/scripts/build-splash.sh")
-    return SPLASH
+def built(name):
+    """A program of devices/y2/splash, or a stop that says how to build it."""
+    path = SPLASH / name
+    if not path.is_file():
+        fail(f"no {path.relative_to(TOP)}: run devices/y2/scripts/build-splash.sh")
+    return path.read_bytes()
 
 
 class BootImage:
@@ -404,6 +538,10 @@ class BootImage:
             if entry[0] == name:
                 return entry[1:]
         fail(f"{self.path.name}'s ramdisk has no {name}")
+
+    def read(self, name):
+        _, begins, size, _ = self.find(name)
+        return self.archive[begins:begins + size]
 
     def replace(self, name, data):
         """Give a file other contents, every other byte as it was."""
