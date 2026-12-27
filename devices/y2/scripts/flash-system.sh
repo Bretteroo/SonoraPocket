@@ -6,7 +6,8 @@
 #   devices/y2/scripts/flash-system.sh [--flash-tool] RELEASE.zip
 #
 # RELEASE is Y2Linux's first-install zip, or the package owners flash, which
-# make-firmware.py makes from one.
+# make-firmware.py makes from one. The package has a Sonora Pocket in it,
+# which the player installs on its first start if its own is older.
 #
 # The player puts it on by itself. It gets the boot image and the system
 # over USB as an update of its own (make-firmware.py --update) and restarts

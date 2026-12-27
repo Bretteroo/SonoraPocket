@@ -1,0 +1,118 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Installs the Sonora Pocket this system came with, on a player that has an
+# older one or none. A player updated from a computer gets a new system and
+# keeps its data, which is where Sonora Pocket is, so the first start after
+# that is what brings it up to date. A newer one, which the player got over
+# the air, stays.
+#
+# Put in the system by devices/y2/scripts/make-firmware.py, with the release
+# in /usr/share/sonora-pocket. It runs once the storage and the clock are
+# ready, and before anything of Sonora Pocket's does. What it leaves is what
+# an update over the air leaves (`install` in update/src/lib.rs). Cut short,
+# it changes nothing, and the next start does it again.
+FROM=/usr/share/sonora-pocket
+ROOT=/data/apps/sonora
+SPLASH=/run/reborn-splash
+
+[ "$1" = start ] || exit 0
+new= have= refused=
+read -r new 2>/dev/null < "$FROM/VERSION"
+[ ! -x "$ROOT/current/sonora-pocket" ] || read -r have 2>/dev/null < "$ROOT/current/VERSION"
+[ -n "$new" ] && [ "$new" != "$have" ] || exit 0
+# Only where Sonora Pocket is the app the player starts.
+[ "$(readlink /usr/bin/reborn)" = "$ROOT/current/sonora-pocket" ] || exit 0
+if [ -n "$have" ]; then
+    [ "$(printf '%s\n' "$have" "$new" | sort -V | tail -n 1)" = "$new" ] || exit 0
+    # One that didn't run here, and was given up for the one before it.
+    read -r refused 2>/dev/null < "$ROOT/state/refused"
+    [ "$new" != "$refused" ] || exit 0
+fi
+
+say() { echo "Sonora Pocket: $1" > /dev/kmsg; }
+# A step of the start screen's (PHASES in devices/y2/splash/src/main.rs).
+step() { [ ! -d "$SPLASH" ] || echo "$1" > "$SPLASH/phase"; }
+free_kb() { df -Pk /data | awk 'NR == 2 { print $4 }'; }
+# The version a link names.
+pointed() { link=$(readlink "$ROOT/$1") && echo "${link##*/}"; }
+point() {
+    rm -f "$ROOT/$1.next"
+    ln -s "versions/$2" "$ROOT/$1.next" && mv -T "$ROOT/$1.next" "$ROOT/$1"
+}
+
+step sonora_install
+[ ! -d "$SPLASH" ] || { echo "${new%%+*}" > "$SPLASH/version.new" && mv "$SPLASH/version.new" "$SPLASH/version"; }
+
+read -r runtime < "$FROM/RUNTIME"
+read -r app_kb runtime_kb < "$FROM/SIZES"
+[ ! -x "$ROOT/runtimes/$runtime/python/bin/python3" ] || runtime_kb=0
+need=$((app_kb + runtime_kb))
+mkdir -p "$ROOT/versions" "$ROOT/runtimes" "$ROOT/state" "$ROOT/logs" "$ROOT/data" && chmod 700 "$ROOT"
+
+# Room for it, and some to spare. Short of that, the version kept to go back
+# to makes way, since the one that ran until now takes its place.
+rm -rf "$ROOT"/versions/*.new "$ROOT"/runtimes/*.new "$ROOT/updates"
+sync
+if [ "$(free_kb)" -lt $((need + 20480)) ]; then
+    old=$(pointed previous)
+    case $old in
+        "" | .* | "$(pointed current)") ;;
+        *) rm -rf "$ROOT/versions/$old" "$ROOT/previous"; sync ;;
+    esac
+fi
+before=$(free_kb)
+
+# Move the bar along with the work, in tenths: half of it is unpacking, and
+# half getting what was unpacked onto the storage, which takes longer.
+follow() {
+    while sleep 0.3; do
+        waiting=$(awk '/^(Dirty|Writeback):/ { kb += $2 } END { print kb }' /proc/meminfo)
+        tenths=$(((2 * (before - $(free_kb)) - waiting) * 5 / need))
+        [ "$tenths" -lt 10 ] || tenths=9
+        [ "$tenths" -lt 1 ] || step "sonora_install_${tenths}0"
+    done
+}
+# Unpack $1.tar.gz as the folder $2, which has $3 in it and appears only whole.
+unpack() {
+    (cd "$FROM" && grep " $1\.tar\.gz\$" SHA256SUMS | sha256sum -c) > /dev/null 2>&1 || return 1
+    mkdir -p "$2.new" || return 1
+    gzip -dc "$FROM/$1.tar.gz" | tar -x -f - -C "$2.new" && [ -x "$2.new/$3" ] || return 1
+    sync
+    rm -rf "$2" && mv "$2.new" "$2"
+}
+install() {
+    [ "$before" -ge $((need + 20480)) ] || { say "no room for version $new"; return 1; }
+    [ "$runtime_kb" = 0 ] || unpack runtime "$ROOT/runtimes/$runtime" python/bin/python3 || return 1
+    unpack app "$ROOT/versions/$new" sonora-pocket || return 1
+    sync
+    # Switch over, keeping what ran until now to go back to.
+    kept=
+    [ -z "$have" ] || kept=$(pointed current)
+    [ -z "$kept" ] || point previous "$kept" || return 1
+    point current "$new"
+}
+
+follow &
+follower=$!
+install
+result=$?
+kill "$follower"
+wait "$follower" 2>/dev/null
+if [ "$result" = 0 ]; then
+    say "installed version $new${have:+ over $have}"
+    rm -f "$ROOT/state/starting"
+    # What neither link needs any more.
+    for folder in "$ROOT"/versions/*; do
+        case ${folder##*/} in "$new" | "$kept") ;; *) rm -rf "$folder" ;; esac
+    done
+    for folder in "$ROOT"/runtimes/*; do
+        grep -qxF "${folder##*/}" "$ROOT"/versions/*/RUNTIME || rm -rf "$folder"
+    done
+    step sonora_install_100
+else
+    say "version $new was not installed"
+    rm -rf "$ROOT"/versions/*.new "$ROOT"/runtimes/*.new
+    [ ! -d "$SPLASH" ] || [ -z "$have" ] || { echo "${have%%+*}" > "$SPLASH/version.new" && mv "$SPLASH/version.new" "$SPLASH/version"; }
+fi
+sync
+exit 0

@@ -25,19 +25,22 @@ player that starts Sonora Pocket:
   is readied, so that it has loaded when the app comes to the screen.
 - Y2DATA: Sonora Pocket and its runtime are installed in
   /data/apps/sonora, as scripts/install.sh y2 installs them.
+- Y2ROOT has the same release's archives in /usr/share/sonora-pocket. A
+  player that keeps its data has an older Sonora Pocket in it, or none, and
+  /etc/init.d/S05sonora-install puts this one there on its first start.
 - manifest.json: each image's size and SHA-256 are those of the images in
   the package. The rest is Y2Linux's: installers read the partitions'
   addresses from it.
 
 The second scatter file, MT6582_preserve_data_scatter.txt, writes BOOTIMG
-and ANDROID only, which upgrades a player from a computer and keeps its
-data.
+and ANDROID only, which updates the system and Sonora Pocket of a player from
+a computer and keeps its data.
 
-With --update it makes the same upgrade for a player to install by itself
-(flash-system.sh): the two images, and a recovery image that puts them on
-the player and shows Sonora Pocket's screen while it does, as a signed
-update for the installer in Y2Linux's recovery system. The release can be
-the package made here, too.
+With --update it makes an update of the system for a player to install by
+itself (flash-system.sh): the two images, and a recovery image that puts them
+on the player and shows Sonora Pocket's screen while it does, as a signed
+update for the installer in Y2Linux's recovery system. The release can be the
+package made here, too. Only then does it bring a Sonora Pocket.
 
 The images are changed with debugfs, so nothing needs root, and each is
 checked with e2fsck afterward. Needs e2fsprogs (debugfs, e2fsck), and
@@ -72,6 +75,8 @@ SCATTER = "MT6582_Android_scatter.txt"
 PRESERVE_SCATTER = "MT6582_preserve_data_scatter.txt"
 RELEASE_MANIFEST = "manifest.json"
 ROOT = "/data/apps/sonora"
+# The release a system comes with, for S05sonora-install.
+CARRIED = "/usr/share/sonora-pocket"
 SPLASH = TOP / "target" / "y2-splash"
 # In the package made here, and in no release of Y2Linux's.
 SOURCES = "SOURCES.txt"
@@ -238,6 +243,7 @@ def make_package(release, versions, app, scratch, out):
     for file in IMAGES + [SCATTER, PRESERVE_SCATTER, RELEASE_MANIFEST]:
         shutil.copyfile(release / file, package / file)
     our_system(package)
+    carry(package / "Y2ROOT.img", app, scratch / "carried")
 
     # The data: Sonora Pocket installed as install.sh lays it out.
     data_img = package / "Y2DATA.img"
@@ -279,7 +285,7 @@ def make_package(release, versions, app, scratch, out):
 
     # The package owners flash, published under the tag v<version>
     # beside the update players install from (build-release.sh makes
-    # that one), so Sonora Pocket is in the release once in each.
+    # that one).
     out.mkdir(parents=True, exist_ok=True)
     zipped = out / f"{name}.zip"
     with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
@@ -442,6 +448,36 @@ def sonora_in_front(root_img, splash):
         f"write {quoted(str(splash))} /usr/libexec/reborn-splash",
         *owned("/usr/libexec/reborn-splash", 0o100755),
     ])
+
+
+def carry(root_img, app, scratch):
+    """The release in the system itself, for a player that keeps its data:
+    /etc/init.d/S05sonora-install puts it there if it has an older one."""
+    version, runtime_id, app_tar, runtime_tar = app
+    archives = {"app.tar.gz": app_tar, "runtime.tar.gz": runtime_tar}
+    scratch.mkdir()
+    notes = {
+        "VERSION": version,
+        "RUNTIME": runtime_id,
+        # What each takes once it is unpacked, in KB.
+        "SIZES": " ".join(str(unpacked_kb(path)) for path in archives.values()),
+        "SHA256SUMS": "\n".join(f"{sha256(path)}  {name}" for name, path in archives.items()),
+    }
+    for name, text in notes.items():
+        (scratch / name).write_text(text + "\n")
+    commands = [f"mkdir {CARRIED}", *owned(CARRIED, 0o040755)]
+    for name, path in {**archives, **{name: scratch / name for name in notes}}.items():
+        commands += [f"write {quoted(str(path))} {CARRIED}/{name}", *owned(f"{CARRIED}/{name}", 0o100644)]
+    script = "/etc/init.d/S05sonora-install"
+    commands += [f"write {quoted(str(HERE / 'S05sonora-install'))} {script}", *owned(script, 0o100755)]
+    debugfs(root_img, commands)
+    check(root_img)
+
+
+def unpacked_kb(archive):
+    """The room an archive's files and folders take in blocks of 4 KB."""
+    with tarfile.open(archive) as t:
+        return sum(4 * max(1, -(-entry.size // 4096)) for entry in t if entry.isreg() or entry.isdir())
 
 
 def built(name):

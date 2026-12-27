@@ -43,7 +43,7 @@ pub const ADDRESS: &str = "www.sonoracontroller.com";
 
 /// What the player is doing, as its system reports each step, in the order
 /// they come. The last is the app's own.
-pub const LABELS: [&str; 13] = [
+pub const LABELS: [&str; 14] = [
     "Starting system",
     "Preparing storage",
     "Setting up storage",
@@ -56,6 +56,7 @@ pub const LABELS: [&str; 13] = [
     "Starting Bluetooth",
     "Starting connectivity",
     "Starting Wi-Fi",
+    "Installing Sonora Pocket",
     "Starting Sonora Pocket",
 ];
 /// The line on the screen when the app takes it.
