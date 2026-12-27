@@ -10,9 +10,10 @@
 # with `cargo run -p sonora-sim -- --snapshot` (home.png, np.png, boot.png from `--boot-at 0.6`, of which only the logo
 # is kept, menu2.png,
 # out.png, group.png, np-snake-scales.png, home-poolside.png,
-# home-city-lights.png, and styles/ID.png, the home screen in each of the 48
-# styles, made with --style ID), OUT where the PNGs go. The styles section's
-# pictures go to OUT/styles, already WebP.
+# home-city-lights.png, and styles/ID.png, the home screen in each style that
+# stands still, made with --style ID), OUT where the PNGs go. The styles
+# section's pictures go to OUT/styles, already WebP; those of the styles that
+# move are made by style_films.py.
 set -eu
 blender=$1 shots=$2 out=$3
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,7 +28,7 @@ run --shot front --screen "$shots/menu2.png" --color teal --out "$out/front-menu
 run --shot front --screen "$shots/out.png" --color silver --out "$out/front-output.png" --size 800x1200
 run --shot front --screen "$shots/group.png" --color teal --out "$out/front-group.png" --size 800x1200
 # The styles section: one silver player rendered with a black and a white
-# screen, and every style's screen laid onto it.
+# screen, and the screen of each style that stands still laid onto it.
 mkdir -p "$out/styles-body"
 python3 -I -c "
 from PIL import Image

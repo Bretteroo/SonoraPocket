@@ -55,7 +55,8 @@
 //!                     long after it starts
 //!   --film FOLDER     with --snapshot's --keys: write numbered frames, thirty
 //!                     a second, instead of one. Keys before a `|` are
-//!                     pressed first and not filmed. After it, a key is
+//!                     pressed first and not filmed, and `w60` there lets
+//!                     a minute go by. After it, a key is
 //!                     pressed at once, `w1.5` films that many seconds,
 //!                     `boot` starts the screen coming on, `firmware`
 //!                     puts in what --firmware says is missing, `found`
@@ -456,6 +457,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 host::add_fallback_fonts(&mut fonts);
                 let mut list = DrawList::default();
                 host.app.draw(&mut list, &mut fonts);
+                host.app.draw_motion_whole();
                 host.app.input(input);
                 let mut time = 0.0;
                 loop {
@@ -471,6 +473,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             host.app.input(input);
             wait(&mut host, settle);
         }
+        host.app.draw_motion_whole();
         // Drawn once, unseen: the light along a list's arc goes by the arc
         // in the frame before.
         let mut fonts = Fonts::new();
@@ -552,6 +555,8 @@ fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::err
     for step in keys.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         if step == "|" {
             filming = true;
+            // However busy this computer is, each frame has its own picture.
+            host.app.draw_motion_whole();
             // A fixed moment, as a snapshot has.
             host.app.set_time(21, 41);
             host.app.set_clock(host.moment);
@@ -597,9 +602,11 @@ fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::err
             send(&mut host, &state)?;
         } else if let Some(seconds) = step.strip_prefix('w').and_then(|s| s.parse::<f32>().ok()) {
             for _ in 0..(seconds * 30.0).round() as u32 {
-                let name = format!("{folder}/{frame:05}.png");
-                frame += 1;
-                fonts = write_frame(&host.app, &name, fonts)?;
+                if filming {
+                    let name = format!("{folder}/{frame:05}.png");
+                    frame += 1;
+                    fonts = write_frame(&host.app, &name, fonts)?;
+                }
                 for _ in 0..2 {
                     host.pump();
                     host.app.tick(1.0 / 60.0);

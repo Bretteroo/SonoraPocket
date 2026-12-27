@@ -1713,6 +1713,22 @@ fn wearing(on: &str) -> App {
     app
 }
 
+#[test]
+fn a_film_has_the_picture_of_each_moment() {
+    let mut app = app();
+    app.settings.style = style_of("murmuration");
+    app.refresh(|_| false);
+    app.draw_motion_whole();
+    app.tick(0.0);
+    for _ in 0..4 {
+        app.tick(1.0 / 60.0);
+        let engine = app.motion.as_ref().unwrap();
+        let (w, h) = engine.size(crate::screen().0, crate::screen().1);
+        let (newest, _, _) = app.motion_frame().unwrap();
+        assert!(app.images().get(newest).unwrap().rgba == engine.render(w, h, false).rgba);
+    }
+}
+
 /// The same, in the list of its kind.
 fn among_styles(on: &str) -> App {
     let mut app = wearing(on);
