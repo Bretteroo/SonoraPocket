@@ -96,7 +96,7 @@ const CARRIED_OVER = {
   pointillist: '511397e594ab6f56', curtain: 'd87b4243fbfc8084', scales: 'ca0cf2c10083b490', planisphere: '04fb4b83e6e58720', linkedrings: '228d9ef70f5d61a1',
   nightblossoms: '52e27cda1c713b21', freshtracks: '09020fe0f9b3b89d', sundial: '6cc93e0aec713260', murmuration: 'edf88f3870c44289', koi: 'a590bb427f8c511c',
   snowglobe: '6cd97b02e0751d30', kaleidoscope: '803259fbb925f5a5', blocks: 'a2e5a7c1f98bfe97', coil: 'cd1963827d4cce95', gondolas: 'c45142667528e87a',
-  peloton: '56f15e79c986a333', serpent: 'd2d04dc0eff353d1', record: 'cd4cba8342ea496d', tiles: 'a22cbc2b2e6a5f75', halftone: '1b13f31bab165880', scope: '4b591f4852e6981c',
+  peloton: '56f15e79c986a333', serpent: 'd2d04dc0eff353d1', record: 'cd4cba8342ea496d', tiles: 'a22cbc2b2e6a5f75', halftone: '1b13f31bab165880', scope: '00875298d830fd3f',
   orrery: 'b4a5a05037b751af', donuts: '16ce49afaf45082a', azulejos: '8e37da3a442efef3', kites: '4f5f1d0852e78ca2', snapshots: '878c7326df1149ae', seigaiha: 'f78c549d2d4fea71',
   patchwork: 'af5fbe767e84704d', dancefloor: '2e72918b360abc32', balloons: '5328da735057375d', bauhaus: '1a28fc167b231ce9', saturn: 'abd8bdf98048d858',
   solarflare: 'fcb1751f96ae6308', nightflight: '60f693b095ffe92a', rushhour: '76786a02655bec24', downtown: 'b97ccbeaaf8acf20', firstclass: '5012485c853fa568',

@@ -19,7 +19,7 @@ use crate::{Prep, PrepareFn, Row, Stage, prepared};
 pub const PREPARE: Option<PrepareFn> = Some(prepare);
 
 /// The middle of the figure, and how large it is.
-const MIDDLE: V2 = v2(384.0, 243.0);
+const MIDDLE: V2 = v2(400.0, 243.0);
 const SIZE: f32 = 186.0;
 const WIDE: V2 = v2(1.22 * SIZE, 0.92 * SIZE);
 const PIECES: usize = 480;
@@ -94,6 +94,9 @@ pub fn row(s: &Stage, row: &mut Row) {
 /// heavier through the middle, and finer marks along those two.
 fn ruling(s: &Stage, strip: &mut Strip) {
     let slid = 0.5 * s.pan;
+    // Down the height of a song's words, which begin about where the upright
+    // stands, it is one line of the ruling like the others.
+    let upright = 1.0 - (1.0 - s.page[0]) * smoothstep(82.0, 102.0, strip.y) * smoothstep(390.0, 370.0, strip.y);
     let down = strip.y + slid.y - WY;
     let every = |v: f32, apart: f32| (modf(v + 0.5 * apart, apart) - 0.5 * apart).abs();
     let (level, middle) = (every(down, 56.0), (strip.y - WY).abs());
@@ -101,8 +104,8 @@ fn ruling(s: &Stage, strip: &mut Strip) {
     let at = |x: f32| {
         let across = x + slid.x - MIDDLE.x;
         let rule = smoothstep(1.1, 0.0, min(every(across, 56.0), level));
-        let axis = smoothstep(1.3, 0.0, min(across.abs(), middle));
-        let ticks = smoothstep(1.0, 0.0, every(across, 11.2)) * smoothstep(5.0, 3.0, middle) + tick * smoothstep(5.0, 3.0, across.abs());
+        let axis = max(upright * smoothstep(1.3, 0.0, across.abs()), smoothstep(1.3, 0.0, middle));
+        let ticks = smoothstep(1.0, 0.0, every(across, 11.2)) * smoothstep(5.0, 3.0, middle) + upright * tick * smoothstep(5.0, 3.0, across.abs());
         s.c[3] * (0.035 * rule + 0.07 * axis + 0.07 * ticks)
     };
     if middle < 5.0 {
