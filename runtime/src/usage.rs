@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Sending the usage report (`sonora_ui`'s `app/usage.rs` makes it): once in
-//! each calendar week, on a player whose owner has said yes.
+//! Sending the usage report (`sonora_ui`'s `app/usage.rs` makes it): as soon
+//! as the owner says yes, and then once in each calendar week.
 //!
 //! The week last reported is kept in a file that updates leave alone, so a
 //! player that has reported does not report again in the same week under a
@@ -10,13 +10,18 @@
 //! before the report goes, and taken back only if it certainly was not
 //! counted. A report that may have arrived counts as sent.
 //!
-//! Weeks are ISO 8601's, in UTC, as the collector counts them. The hour on
-//! either side of a week's end is left alone, so that the player and the
-//! collector never put a report in two different weeks.
+//! A yes is no exception: turned off and on again in a week that has had its
+//! report, a player sends no second one.
 //!
-//! It waits after a start and after waking, as the look for updates does
-//! (`looks.rs`), and tries again later when there is no network. It never
-//! wakes the player, keeps it from sleeping, or switches Wi-Fi on.
+//! Weeks are ISO 8601's, in UTC, as the collector counts them. A player that
+//! reported in the week before leaves a new one's first hour alone, since a
+//! collector whose clock is a little behind would count the report in the
+//! week that has had one.
+//!
+//! A report goes at once after a yes, and otherwise not right after a start
+//! or after waking, as with the look for updates (`looks.rs`). With no
+//! network it is tried again, soon at first and then less and less often. It
+//! never wakes the player, keeps it from sleeping, or switches Wi-Fi on.
 //!
 //! When a report can't be sent, or the collector fails, the owner sees no
 //! sign of it: nothing is shown, and nothing goes to the log.
@@ -52,14 +57,15 @@ const COLLECTOR: &str = match option_env!("SONORA_POCKET_COLLECTOR") {
 /// How soon after the player starts or wakes: at first it is not on its
 /// network yet.
 const FIRST: Duration = Duration::from_secs(90);
-/// How soon to try again: with no network, and after the collector would not
-/// count the report.
-const AGAIN: Duration = Duration::from_secs(3600);
+/// How soon to try again with no network, twice as long after each try up to
+/// the longest, and after the collector would not count the report.
+const AGAIN: Duration = Duration::from_secs(30);
+const AGAIN_LONGEST: Duration = Duration::from_secs(3600);
 const AGAIN_REFUSED: Duration = Duration::from_secs(24 * 3600);
 /// How often to look whether a report is due, and whether the clock is right
 /// yet.
 const LOOK: Duration = Duration::from_secs(30);
-/// How far from a week's end a report is sent.
+/// How long a new week is left alone after one that had a report.
 const EDGE: Duration = Duration::from_secs(3600);
 
 /// The week last reported, under the root.
@@ -160,10 +166,14 @@ pub struct Reports {
     installed: Installed,
     /// The week last reported, `2026-W53`.
     week: Option<String>,
+    /// The owner let this player be counted, as of the pass before.
+    shares: bool,
     /// When to look next whether a report is due, and at the clock for the
     /// day of installation.
     next: SystemTime,
     day_next: SystemTime,
+    /// How long to wait after the next try that finds no network.
+    again: Duration,
     /// A report on its way, with the week reported before it.
     under_way: Option<(Receiver<Sent>, Option<String>)>,
     /// What today has had that the app has not been given yet, and when to
@@ -193,6 +203,7 @@ impl Reports {
         let program = std::env::current_exe().unwrap_or_default();
         let mut reports = Reports::new(root, destination(root, &program), SystemTime::now());
         app.set_installed(reports.installed.day().map(str::to_owned));
+        reports.shares = app.usage_shared();
         reports.tell_week(app);
         reports.boot = boot_id();
         reports.today.app_crashes = begin(root, &reports.boot);
@@ -201,7 +212,7 @@ impl Reports {
 
     fn new(root: &Path, to: Option<String>, now: SystemTime) -> Reports {
         let week = fs::read_to_string(root.join(REPORTED)).ok().map(|text| text.trim().to_owned()).filter(|week| !week.is_empty());
-        Reports { root: root.to_owned(), to, installed: Installed::read(root), week, next: now + FIRST, day_next: now, under_way: None, today: Day::default(), today_next: now, used: None, drain: Drain::default(), boot: String::new(), told: None }
+        Reports { root: root.to_owned(), to, installed: Installed::read(root), week, shares: false, next: now + FIRST, day_next: now, again: AGAIN, under_way: None, today: Day::default(), today_next: now, used: None, drain: Drain::default(), boot: String::new(), told: None }
     }
 
     /// The player woke, and is not back on its network yet.
@@ -248,6 +259,11 @@ impl Reports {
     pub fn pass(&mut self, app: &mut App, clock: impl Fn() -> Clock, seen: Seen) {
         self.save(app);
         let now = SystemTime::now();
+        // A yes sends a report at once, with all that is otherwise looked at
+        // only now and then.
+        if !std::mem::replace(&mut self.shares, app.usage_shared()) && self.shares {
+            (self.next, self.day_next, self.today_next, self.again) = (now, now, now, AGAIN);
+        }
         self.today.used |= self.used.replace(seen.used).is_some_and(|before| before != seen.used);
         self.today.backend_crashes += seen.backend_crashes;
         self.drain.pass(Instant::now(), seen.draining);
@@ -280,12 +296,19 @@ impl Reports {
             };
             if sent != Sent::Counted {
                 self.week = before.clone();
-                self.next = now + if sent == Sent::Unreached { AGAIN } else { AGAIN_REFUSED };
             }
+            (self.next, self.again) = match sent {
+                Sent::Counted => (self.next, AGAIN),
+                Sent::Unreached => (now + self.again, (self.again * 2).min(AGAIN_LONGEST)),
+                Sent::Refused => (now + AGAIN_REFUSED, AGAIN),
+            };
             self.under_way = None;
         }
         let Some(to) = self.to.as_ref().filter(|_| come(&mut self.next, now)) else { return };
-        let Some(week) = open_week(now).filter(|week| self.week.as_ref().is_none_or(|last| week > last)) else { return };
+        if self.week.as_ref().is_some_and(|last| *last >= week_of(now - EDGE)) {
+            return;
+        }
+        let week = week_of(now);
         // The day of installation is found out first, for the report to say.
         if self.installed.open() || !clock().right {
             return;
@@ -337,13 +360,6 @@ fn host(url: &str) -> String {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     let host = authority.rsplit('@').next().unwrap_or(authority).split(':').next().unwrap_or(authority);
     host.trim_end_matches('.').to_lowercase()
-}
-
-/// The week a moment is in, unless it is too near the week's end to say for
-/// another clock too.
-fn open_week(now: SystemTime) -> Option<String> {
-    let week = week_of(now);
-    (week_of(now - EDGE) == week && week_of(now + EDGE) == week).then_some(week)
 }
 
 /// The ISO 8601 week a moment is in, in UTC: `2026-W53`. A week is numbered
@@ -402,6 +418,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use sonora_ui::app::Settings;
+    use sonora_ui::input::Input;
+    use sonora_ui::model::Event;
 
     use super::*;
 
@@ -409,6 +427,7 @@ mod tests {
     const RIGHT: Clock = Clock { right: true, starts_at: None };
     const WRONG: Clock = Clock { right: false, starts_at: None };
     const COUNTED: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"counted\":true,\"week\":\"2027-W02\"}";
+    const REFUSED: &str = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n{\"counted\":false,\"why\":\"model\"}";
 
     fn root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("sonora-usage-{name}-{}", std::process::id()));
@@ -455,16 +474,21 @@ mod tests {
     }
 
     /// Look as often as the player does, for `minutes` from `at`, and give
-    /// each report all the time it needs.
-    fn run(reports: &mut Reports, at: SystemTime, minutes: u32, version: &str) {
+    /// each report all the time it needs. Returns the looks that sent one.
+    fn run(reports: &mut Reports, at: SystemTime, minutes: u32, version: &str) -> Vec<u32> {
+        let mut sent = Vec::new();
         for look in 0..=minutes * 2 {
             let now = at + look * LOOK;
             reports.send_due(now, || RIGHT, || Some(version.to_owned()));
+            if reports.under_way.is_some() {
+                sent.push(look);
+            }
             while reports.under_way.is_some() {
                 std::thread::sleep(Duration::from_millis(2));
                 reports.send_due(now, || RIGHT, || Some(version.to_owned()));
             }
         }
+        sent
     }
 
     /// A player whose day of installation is known, started at `now`.
@@ -501,6 +525,59 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_sends_a_report_at_once_but_never_a_second_one_in_a_week() {
+        let root = root("yes");
+        let (to, came) = collector(&[REFUSED, COUNTED, COUNTED]);
+        fs::write(root.join("usage-url"), to).unwrap();
+        let mut app = App::new(Settings::default(), sonora_ui::device::ALL[0]);
+        app.skip_boot();
+        app.event(Event::Online(true));
+        app.event(Event::Snapshot(Box::new(sonora_ui::sample::state())));
+        app.set_clock(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64);
+        let mut reports = Reports::start(&root, &mut app);
+        let mut used = Instant::now();
+        // The owner answers. Returns whether that sent a report, once it has
+        // arrived.
+        let mut answer = |share: bool| {
+            app.ask_usage();
+            for _ in 0..12 {
+                app.tick(0.1);
+            }
+            // Share is the second row, and Don't Share the third.
+            for key in std::iter::repeat_n(Input::WheelClockwise, if share { 1 } else { 2 }).chain([Input::Select]) {
+                app.input(key);
+                app.tick(0.1);
+            }
+            used += Duration::from_secs(1);
+            let mut sent = false;
+            loop {
+                reports.pass(&mut app, || RIGHT, Seen { used, draining: None, backend_crashes: 0 });
+                if reports.under_way.is_none() {
+                    return sent;
+                }
+                sent = true;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        assert!(!answer(false));
+        // Right after a start, and with the day of installation still to be
+        // found out.
+        assert!(answer(true));
+        assert!(!answer(false));
+        // The last one was refused, and the next was a day off.
+        assert!(answer(true));
+        assert!(!answer(false));
+        assert!(!answer(true), "this week has had its report");
+        let came: Vec<Value> = came.lock().unwrap().iter().map(|report| serde_json::from_str(report).unwrap()).collect();
+        assert_eq!(came.len(), 2);
+        for report in came {
+            assert_eq!(report["days_used"], 1, "the player is in use as its owner answers");
+            assert_ne!(report["installed"], "unknown");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn nothing_is_sent_without_a_yes_or_a_right_clock() {
         let root = root("held");
         let (to, came) = collector(&[COUNTED; 2]);
@@ -530,27 +607,27 @@ mod tests {
     }
 
     #[test]
-    fn with_no_network_it_tries_again_an_hour_later() {
+    fn with_no_network_it_tries_again_soon_and_then_less_and_less_often() {
         let root = root("offline");
         // A port nothing listens on.
         let to = format!("http://{}/v1/report", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
         let mut reports = started(&root, &to, tuesday(0));
-        run(&mut reports, tuesday(0), 2, "0.11");
+        // Two looks are a minute.
+        assert_eq!(run(&mut reports, tuesday(0), 200, "0.11"), [3, 4, 6, 10, 18, 34, 66, 130, 250, 370]);
         assert!(!root.join(REPORTED).exists(), "the week is still to be reported");
         assert_eq!(reports.week, None);
         let (to, came) = collector(&[COUNTED; 2]);
         reports.to = Some(to);
-        run(&mut reports, tuesday(0) + 2 * FIRST, 50, "0.11");
-        assert!(came.lock().unwrap().is_empty());
-        run(&mut reports, tuesday(0) + FIRST + AGAIN, 1, "0.11");
+        assert_eq!(run(&mut reports, tuesday(1), 200, "0.11"), [0]);
         assert_eq!(came.lock().unwrap().len(), 1);
+        assert_eq!(reports.again, AGAIN);
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn a_report_that_was_not_counted_goes_again_the_next_day() {
         let refusals = [
-            "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n{\"counted\":false,\"why\":\"model\"}",
+            REFUSED,
             "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n{\"counted\":false,\"why\":\"storage\"}",
             "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n<h1>Not Found</h1>",
             "HTTP/1.1 301 Moved Permanently\r\nLocation: http://127.0.0.1:9/\r\nConnection: close\r\n\r\n",
@@ -630,12 +707,32 @@ mod tests {
             assert_eq!(week_of(day(date)), week, "{date}");
             assert_eq!(week_of(day(date) + DAY - Duration::from_secs(1)), week, "{date}");
         }
+    }
+
+    #[test]
+    fn a_new_week_is_left_alone_for_an_hour_after_one_that_had_a_report() {
         // Midnight between two weeks, where two clocks may not agree.
-        let monday = day("2027-01-04");
-        assert_eq!(open_week(monday - Duration::from_secs(60)), None);
-        assert_eq!(open_week(monday + Duration::from_secs(60)), None);
-        assert_eq!(open_week(monday - 2 * EDGE).as_deref(), Some("2026-W53"));
-        assert_eq!(open_week(monday + 2 * EDGE).as_deref(), Some("2027-W01"));
+        let monday = tuesday(0) - DAY - Duration::from_secs(8 * 3600);
+        let before = monday - Duration::from_secs(60);
+        for (last, now, week) in [
+            ("2027-W01", before, None),
+            ("2027-W01", monday, None),
+            ("2027-W01", monday + EDGE - Duration::from_secs(1), None),
+            ("2027-W01", monday + EDGE, Some("2027-W02")),
+            // Nothing holds back a player that has reported in neither.
+            ("2026-W53", before, Some("2027-W01")),
+            ("2026-W53", monday, Some("2027-W02")),
+            ("", before, Some("2027-W01")),
+            ("", monday, Some("2027-W02")),
+        ] {
+            let root = root("turn");
+            fs::write(root.join(REPORTED), last).unwrap();
+            let (to, came) = collector(&[COUNTED]);
+            run(&mut started(&root, &to, now - FIRST), now, 0, "0.11");
+            assert_eq!(came.lock().unwrap().len(), usize::from(week.is_some()), "{last} {now:?}");
+            assert_eq!(fs::read_to_string(root.join(REPORTED)).unwrap(), week.unwrap_or(last), "{last} {now:?}");
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 
     #[test]
@@ -812,7 +909,7 @@ mod tests {
         reports.next = SystemTime::now();
         let report = app.usage_report().unwrap();
         reports.pass(&mut app, || RIGHT, Seen { used: Instant::now(), draining: None, backend_crashes: 0 });
-        let (news, _) = reports.under_way.take().expect("a report on its way, unless a week is just ending");
+        let (news, _) = reports.under_way.take().expect("a report on its way");
         assert_eq!(news.recv().unwrap(), Sent::Counted);
         // Counted for certain: the collector says so to the same report.
         assert_eq!(send(&to, &report), Sent::Counted);

@@ -14,7 +14,8 @@
 //! sight for a moment. Leaving it with Back or Home is a no.
 //!
 //! Nothing here reaches the network or the disk. The host keeps `Usage` from
-//! one start to the next, and sends `usage_report` once a week.
+//! one start to the next, and sends `usage_report` when the owner says yes
+//! and once a week from then on.
 
 use std::collections::BTreeMap;
 
@@ -220,9 +221,14 @@ impl App {
         self.usage_noted(UNDONE, at.div_euclid(86_400));
     }
 
+    /// Whether the owner lets this player be counted.
+    pub fn usage_shared(&self) -> bool {
+        self.usage.kept.as_ref().is_some_and(|k| k.share == Some(true))
+    }
+
     /// The report to send, if the owner lets this player be counted.
     pub fn usage_report(&self) -> Option<String> {
-        if self.usage.kept.as_ref()?.share != Some(true) {
+        if !self.usage_shared() {
             return None;
         }
         let mut report = Map::from_iter([("app".to_owned(), json!(APP))]);
@@ -318,8 +324,8 @@ impl App {
 
     /// The row in Advanced Settings, where there are statistics at all.
     pub(super) fn usage_row(&self) -> Option<Entry> {
-        let share = self.usage.kept.as_ref()?.share == Some(true);
-        Some(Entry::opens(self.t(Key::UsageStatistics), Kind::Usage).value(self.on_off(share)))
+        self.usage.kept.as_ref()?;
+        Some(Entry::opens(self.t(Key::UsageStatistics), Kind::Usage).value(self.on_off(self.usage_shared())))
     }
 
     /// The rows of the question, and of the page in Settings.
@@ -328,7 +334,7 @@ impl App {
         if *kind == Kind::UsageAsk {
             return vec![sent, Entry::new(self.t(Key::UsageShare), Action::Usage(true)), Entry::new(self.t(Key::UsageDontShare), Action::Usage(false))];
         }
-        let share = self.usage.kept.as_ref().is_some_and(|k| k.share == Some(true));
+        let share = self.usage_shared();
         vec![sent, Entry::new(self.t(Key::UsageCount), Action::Usage(!share)).value(self.on_off(share)).lit(share)]
     }
 
