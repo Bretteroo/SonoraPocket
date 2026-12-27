@@ -56,7 +56,7 @@ The installation process is now complete and you can begin using Sonora Pocket i
 
 ## 1. Download three things
 
-- The latest version of Sonora Pocket: `sonora-pocket-y2-VERSION.zip`, for example `sonora-pocket-y2-0.0.4.zip`
+- The latest version of Sonora Pocket: `sonora-pocket-y2-VERSION.zip`, for example `sonora-pocket-y2-0.1.0.zip`
   - https://github.com/Bretteroo/SonoraPocket/releases
     - The release also has a file named `sonora-pocket-y2-update-VERSION.zip`. Your player downloads that one by itself once Sonora Pocket is installed, so you don't need it.
 
