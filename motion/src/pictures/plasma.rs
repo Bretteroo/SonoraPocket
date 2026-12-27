@@ -115,9 +115,8 @@ struct Frame {
 
 pub fn prepare(stage: &Stage) -> Prep {
     let t = stage.time;
-    let on = stage.art[3];
-    let middle = v2(mix(stage.ring[0], stage.art[0], on), mix(stage.ring[1], stage.art[1], on));
-    let size = mix(stage.ring[2], stage.art[2], on);
+    let of = |n: usize| mix(stage.ring[n], stage.art[n], stage.mv[0]);
+    let (middle, size) = (v2(of(0), of(1)), of(2));
     let (first, last) = (stage.to_sonora(0.0, 0.0), stage.to_sonora(stage.screen.0 as f32, stage.screen.1 as f32));
     // (Eight more points of a row are looked at than there are.)
     let pixel = stage.to_sonora(1.0, 0.0).x - first.x;

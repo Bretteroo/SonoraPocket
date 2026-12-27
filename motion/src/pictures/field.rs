@@ -64,7 +64,7 @@ impl Star {
         let h = hash22(cell + seed + s.seed);
         let h4 = h.x * h.x * h.x * h.x;
         let mag = h4 * h4;
-        Some(Star { at: (0.22 + 0.56 * hash22(cell + seed + 19.0)) * size, square: 0.0, r: 1.15 + 1.5 * mag, core: 0.07 + 0.93 * mag, rays: 0.5 * mag * mag, pace: 0.35 + 1.3 * h.y, turn: 50.0 * h.y, warm: h.y >= 0.72 })
+        Some(Star { at: (0.22 + 0.56 * hash22(cell + seed + 19.0)) * size, square: 0.0, r: 1.15 + 1.5 * mag, core: 0.07 + 0.93 * mag, rays: 0.5 * mag * mag, pace: 0.5 + 1.8 * h.y, turn: 50.0 * h.y, warm: h.y >= 0.72 })
     }
 }
 
@@ -116,9 +116,9 @@ struct Depth {
 }
 
 const DEPTHS: [Depth; 3] = [
-    Depth { size: 9.0, seed: 0.0, pace: [1.4, 0.4], slides: 0.15, much: 0.34, glint: 0.0 },
-    Depth { size: 19.0, seed: 40.0, pace: [2.8, 0.8], slides: 0.4, much: 0.6, glint: 0.0 },
-    Depth { size: 43.0, seed: 80.0, pace: [5.0, 1.5], slides: 1.0, much: 0.9, glint: 1.0 },
+    Depth { size: 9.0, seed: 0.0, pace: [5.0, 1.4], slides: 0.15, much: 0.34, glint: 0.0 },
+    Depth { size: 19.0, seed: 40.0, pace: [10.0, 2.8], slides: 0.4, much: 0.6, glint: 0.0 },
+    Depth { size: 43.0, seed: 80.0, pace: [18.0, 5.0], slides: 1.0, much: 0.9, glint: 1.0 },
 ];
 
 /// The stars of so many squares, row after row, and which each row has.
@@ -159,7 +159,7 @@ impl Sky {
         for (j, range) in squares.1.iter().enumerate() {
             let above = [j, j + 1].map(|j| past(parts(top + j as f32 * size * over)));
             for star in &squares.0[range.clone()] {
-                let light = lit * (0.72 + 0.28 * (s.time * star.pace + star.turn).fsin());
+                let light = lit * (0.66 + 0.34 * (s.time * star.pace + star.turn).fsin());
                 let (x, y, r, rays) = (left + star.at.x * over, parts(top + star.at.y * over), star.r * over, star.rays * glint * light);
                 let around = r * r * WITHIN * WITHIN;
                 let mut now = Now {
@@ -248,7 +248,7 @@ fn clouds(s: &Stage, row: &Row) -> Clouds {
     // (About five of Sonora's units apart.)
     let apart = if row.step > 1.5 { 2 } else if row.step > 0.75 { 4 } else { 8 };
     let grid = Grid::new(row, (H / row.step).round() as usize, [apart; 2], 16);
-    let (own, gone) = (s.own(1.0), [0.0072, 0.0019].map(|pace| f64::from(s.time) * pace));
+    let (own, gone) = (s.own(1.0), [0.04, 0.011].map(|pace| f64::from(s.time) * pace));
     let corner = [own.x - (400.0 - s.pan.x * 0.08) / 225.0, own.y - (225.0 - s.pan.y * 0.08) / 225.0].map(f64::from);
     let noise = |near: f64, drifts: f64, on: [f64; 2], stir: f64| Noise { near: near / 225.0, from: [0, 1].map(|k| corner[k] * near + gone[k] * drifts + on[k]), stir };
     let drift = |n: usize, noise: Noise| {

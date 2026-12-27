@@ -97,8 +97,8 @@ static REST: Keeper<i16> = Keeper::new();
 
 pub fn prepare(s: &Stage) -> Prep {
     let t = s.time;
-    let middle = v2(s.ring[0], s.ring[1]).mix(v2(s.art[0], s.art[1]), s.art[3]);
-    let body = mix(s.ring[2], s.art[2], s.art[3]);
+    let middle = v2(s.ring[0], s.ring[1]).mix(v2(s.art[0], s.art[1]), s.mv[0]);
+    let body = mix(s.ring[2], s.art[2], s.mv[0]);
     let breath = 1.0 + 0.05 * (0.21 * t).sin();
     let set = |from, gap, deep, lobes, shift, rate: f32| Set { from, gap, deep, lobes, shift, turn: modf(rate * t, TAU) };
     let sets = [set(2.25, 0.05, 0.3, 8.0, 0.3, 0.19), set(1.72, 0.055, 0.24 * breath, 18.0, -0.26, -0.27), set(1.36, 0.052, 0.19 * breath, 12.0, 0.22, 0.33)];

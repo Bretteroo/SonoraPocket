@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Paper lanterns let go over a lake at dusk: a few near ones of oiled paper
-//! with a flame low down in each, hundreds far off, the hills, and all of it
-//! again in the water, broken by the ripples.
+//! with a flame low down in each, a hundred far off that go up in crowds, the
+//! hills, and all of it again in the water, broken by the ripples.
 //!
 //! The sky is one color along a row, and everything on it is more or less of a
 //! few others: the color of a glow, and that of a flame. So a row adds up how
-//! much there is of each, eight points at a time, for the far lanterns in
-//! their squares of the sky and for the near ones where they are; and where
-//! there is nothing, it is one finished color. The lake has no such rows. Each
-//! of its points shows another place of the sky, and has that worked out.
-//! Where the lanterns are, how each flickers, and the line of the hills are
-//! found once a frame. The rows are in C (../../lanes/lanterns.c).
+//! much there is of each, eight points at a time, for the lanterns that come
+//! into it and where they are; and where there is nothing, it is one finished
+//! color. The lake has no such rows. Each of its points shows another place of
+//! the sky, and has that worked out, for the lanterns the ripples could bring
+//! there. Which squares of the sky have a lantern far off is kept for as long
+//! as the same ones are in sight; where they all are, how each near one
+//! flickers, and the line of the hills are found once a frame. The rows are in
+//! C (../../lanes/lanterns.c).
 
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use crate::eights::lanterns::{ACROSS, BODY, FAR, Hung, LINES, Lake, Lamp, Land, Mirrored, NEAR, PAD, PAPER, PHASES, ROUND, SKIES, Seen, Square, Squares, Tables, Water};
+use crate::eights::lanterns::{ACROSS, BODY, Dipped, FAR, Far, Hung, LINES, Lake, Lamp, Land, NEAR, PAPER, ROUND, SKIES, Seen, Tables, Water};
 use crate::eights::{self, Even, whole};
 use crate::glsl::*;
-use crate::kept::keeping;
+use crate::kept::{Once, keeping};
+use crate::paint::Bands;
 use crate::{Prep, PrepareFn, Row, Stage, prepared};
 
 pub const PREPARE: Option<PrepareFn> = Some(prepare);
@@ -26,7 +29,7 @@ pub const PREPARE: Option<PrepareFn> = Some(prepare);
 /// Where the lake begins.
 const SHORE: f32 = 392.0;
 /// The far lanterns, of two sizes.
-const SIZES: [Size; 2] = [Size { wide: 15.0, seed: 3.0, rise: 1.8, moved: 0.1, bright: 0.42, fine: 9 }, Size { wide: 31.0, seed: 40.0, rise: 3.2, moved: 0.2, bright: 0.7, fine: 10 }];
+const SIZES: [Size; 2] = [Size { wide: 18.0, seed: 3.0, rise: 1.8, moved: 0.1, bright: 0.45, many: 0.5 }, Size { wide: 34.0, seed: 40.0, rise: 3.2, moved: 0.2, bright: 0.75, many: 0.42 }];
 /// How bright the glow of a far one is, and its flame.
 const GLOW: f32 = 0.24;
 const FLAME: f32 = 0.55;
@@ -37,30 +40,41 @@ const DRAWN: f32 = 0.86 * 0.86;
 /// What the lake's places are told from, and the height its sky begins at.
 const MIDDLE: V2 = v2(400.0, 258.0);
 const LOWEST: f32 = 110.0;
-/// The two kinds of ripple: how fine each is across the lake.
+/// The two kinds of ripple: how fine each is across the lake. And how far up
+/// and down they move what is seen in it.
 const RIPPLES: [f32; 2] = [0.028, 0.05];
+const SWAY: f32 = 22.0;
 
 /// The far lanterns of a size: how large the square of sky is that each has,
-/// where their numbers begin, how fast they rise, how far the page and the
-/// wheel move them, how bright they are, and how finely the lake reads a
-/// square, as a power of two.
+/// and its glow goes half as far to every side; where their numbers begin, how
+/// fast they rise, how far the page and the wheel move them, how bright they
+/// are, and how many of the squares have one where they are closest together.
 struct Size {
     wide: f32,
     seed: f32,
     rise: f32,
     moved: f32,
     bright: f32,
-    fine: i32,
+    many: f32,
 }
 
-/// The squares of a size that can be in sight: how many to a row, which is the
-/// first, and how much of a glow there is at each point across one.
-struct Sky {
-    squares: Vec<Square>,
-    wide: usize,
-    first: [f64; 2],
-    sides: Vec<i16>,
-    line: usize,
+/// A far lantern for as long as its square is looked at: where it is, in
+/// squares, from the first of them on; how bright it is; and the way of its
+/// glow in lanterns, times itself, in 128ths.
+struct Lit {
+    at: V2,
+    bright: f32,
+    over: i16,
+}
+
+/// One in this frame: of which size; how far across it would be with no wind,
+/// and how high up.
+struct Afar {
+    size: usize,
+    x: f32,
+    y: f32,
+    bright: f32,
+    over: i16,
 }
 
 /// Where a near lantern is, how large, and how it is turned.
@@ -72,7 +86,11 @@ struct Near {
 }
 
 struct Frame {
-    skies: [Sky; 2],
+    far: Vec<Afar>,
+    /// Those that come into a row of the sky, and those that can be seen in
+    /// the lake where it shows a height.
+    above: Bands,
+    below: Bands,
     near: Vec<Near>,
     lamps: Vec<Lamp>,
     colors: Arc<Colors>,
@@ -98,10 +116,11 @@ fn on_it(v: f32) -> i16 {
 }
 
 /// The glow of a far lantern and its flame, by how far off a point is times
-/// itself, in 128ths; the first in 8ths from 8 on. And the glow of a near one.
+/// itself, in 128ths; the first in 8ths from 8 on. And the glow of a near one,
+/// which is gone where it ends.
 static FAR_GLOW: LazyLock<Vec<i16>> = LazyLock::new(|| (0..FAR).map(|n| part((-(if n < 1024 { n as f32 / 128.0 } else { 8.0 + (n - 1024) as f32 / 8.0 }).sqrt() / 1.9).exp())).collect());
 static FAR_FLAME: LazyLock<Vec<i16>> = LazyLock::new(|| (0..BODY).map(|n| part(smoothstep(1.0, 0.35, (n as f32 / 128.0).sqrt()))).collect());
-static NEAR_GLOW: LazyLock<Vec<i16>> = LazyLock::new(|| (0..NEAR).map(|n| part((-1.55 * ((n as f32 + 0.5) / 128.0).sqrt()).exp())).collect());
+static NEAR_GLOW: LazyLock<Vec<i16>> = LazyLock::new(|| (0..NEAR).map(|n| part(max((-1.55 * ((n as f32 + 0.5) / 128.0).sqrt()).exp() - 0.0108, 0.0))).collect());
 
 /// A near lantern by how far down it a point is, in 256ths from 1.25 above its
 /// middle on: how wide it is there, and one over that; how light, and how much
@@ -146,7 +165,7 @@ fn sky(c: &[V3; 5], y: f32) -> V3 {
 }
 
 fn small_ones(y: f32) -> f32 {
-    smoothstep(60.0, 330.0, y)
+    smoothstep(40.0, 330.0, y)
 }
 
 fn colors(stage: &Stage) -> Arc<Colors> {
@@ -178,33 +197,46 @@ fn blown(stage: &Stage, size: &Size, y: f32) -> f32 {
     stage.time * 0.07 + (y + size.moved * stage.pan.y) * 0.01 + size.seed
 }
 
-fn squares(stage: &Stage, size: &Size, step: f32, from: V2, to: V2) -> Sky {
-    let up = f64::from(stage.time) * f64::from(size.rise);
-    let moved = size.moved * stage.pan;
-    let cell = |at: f32, moved: f64| ((f64::from(at) + moved) / f64::from(size.wide)).floor();
-    let (left, right) = (cell(from.x - 5.0, moved.x.into()), cell(to.x + 5.0, moved.x.into()));
-    let (top, bottom) = (cell(from.y, f64::from(moved.y) + up), cell(to.y, f64::from(moved.y) + up));
-    let (wide, high) = ((right - left) as usize + 1, (bottom - top) as usize + 1);
+/// The far lanterns there are from one corner to the other.
+fn far(stage: &Stage, from: V2, to: V2) -> Vec<Afar> {
+    static LIT: [Once<([i64; 4], f32), Vec<Lit>>; 2] = [const { Once::new() }; 2];
     let day = stage.seed.floor();
-    let mut squares = Vec::with_capacity(wide * high);
-    for y in 0..high {
-        for x in 0..wide {
-            let cell = v2((left + x as f64) as f32, (top + y as f64) as f32) + size.seed;
-            let h = hash22(cell + day);
-            squares.push(if h.x < 0.56 {
-                Square::default()
-            } else {
-                let at = 0.25 + 0.5 * hash22(cell + 9.0);
-                Square { at: [part(at.x), part(at.y)], bright: part(0.55 + 0.45 * h.y), larger: (1024.0 / (0.045 + 0.035 * h.y)) as i16 }
-            });
-        }
+    let mut all = Vec::new();
+    for (k, size) in SIZES.iter().enumerate() {
+        let up = f64::from(stage.time) * f64::from(size.rise);
+        let moved = size.moved * stage.pan;
+        let out = 0.5 * size.wide;
+        let cell = |at: f32, moved: f64| ((f64::from(at) + moved) / f64::from(size.wide)).floor() as i64;
+        let (left, right) = (cell(from.x - 5.0 - out, moved.x.into()), cell(to.x + 5.0 + out, moved.x.into()));
+        let (top, bottom) = (cell(from.y - out, f64::from(moved.y) + up), cell(to.y + out, f64::from(moved.y) + up));
+        let lit = LIT[k].get(([left, right, top, bottom], day), || {
+            let crowd = stage.own(3.0) + size.seed;
+            let mut lit = Vec::new();
+            for y in top..=bottom {
+                for x in left..=right {
+                    let cell = v2(x as f32, y as f32);
+                    let h = hash22(cell + size.seed + day);
+                    // (Most squares have none anywhere.)
+                    if h.x < 1.0 - size.many || h.x < 1.0 - size.many * smoothstep(0.25, 0.7, noise(cell * 0.15 + crowd)) {
+                        continue;
+                    }
+                    let r = 0.032 + 0.05 * h.y * h.y;
+                    let at = v2((x - left) as f32, (y - top) as f32) + hash22(cell + size.seed + 9.0);
+                    lit.push(Lit { at, bright: 0.5 + 0.5 * h.y, over: (128.0 * (0.5 / r).powi(2)) as i16 });
+                }
+            }
+            lit
+        });
+        let place = |first: i64, moved: f64| (first as f64 * f64::from(size.wide) - moved) as f32;
+        let first = v2(place(left, moved.x.into()), place(top, f64::from(moved.y) + up));
+        all.extend(lit.iter().map(|lit| Afar { size: k, x: first.x + lit.at.x * size.wide, y: first.y + lit.at.y * size.wide, bright: lit.bright, over: lit.over }));
     }
-    let line = PAD + (size.wide / step) as usize + 24;
-    let sides = (0..PHASES * line).map(|n| {
-        let at = ((n % line) as f32 - PAD as f32 + ((n / line) as f32 + 0.5) / PHASES as f32) * step / size.wide;
-        part(smoothstep(0.0, 0.22, min(at, 1.0 - at)))
-    }).collect();
-    Sky { squares, wide, first: [left, top], sides, line }
+    all
+}
+
+/// How far across the wind has the far lanterns of either size at a height.
+fn winds(stage: &Stage, y: f32) -> [f32; 2] {
+    SIZES.map(|size| 5.0 * blown(stage, &size, y).fsin())
 }
 
 pub fn prepare(stage: &Stage) -> Prep {
@@ -215,7 +247,9 @@ pub fn prepare(stage: &Stage) -> Prep {
     let last = from.x + many as f32 * on.x;
 
     // (The ripples show as much as 32 more to either side.)
-    let skies = [0, 1].map(|k| squares(stage, &SIZES[k], on.x, v2(from.x - 34.0, 0.0), v2(last + 34.0, 404.0)));
+    let far = far(stage, v2(from.x - 34.0, 0.0), v2(last + 34.0, 404.0));
+    let bands = |more: f32| Bands::sort(stage, 8.0, far.iter().map(|far| (far.y - 0.5 * SIZES[far.size].wide - more, far.y + 0.5 * SIZES[far.size].wide + more)));
+    let (above, below) = (bands(0.0), bands(0.5 * SWAY));
 
     let day = stage.seed.floor();
     let (mut near, mut lamps) = (Vec::new(), Vec::new());
@@ -262,15 +296,16 @@ pub fn prepare(stage: &Stage) -> Prep {
         }).unzip()
     });
     let [(corner, past), (corners, pasts)] = ripples;
-    let bright = |much: f32| SIZES.map(|size| part(size.bright * much));
     prepared(Frame {
-        skies,
+        far,
+        above,
+        below,
         near,
         lamps,
         colors: colors(stage),
         hills,
         highest: SHORE + nodes.iter().copied().fold(0.0, min),
-        lake: Lake::new([corner, corners], [past, pasts], bright(GLOW), bright(FLAME)),
+        lake: Lake::new([corner, corners], [past, pasts]),
         glow: light(stage.c[2]),
         flame: light(stage.c[3]),
         ground: light(stage.c[0] * 0.5),
@@ -333,34 +368,40 @@ pub fn row(stage: &Stage, row: &mut Row) {
     if row.y > SHORE {
         return water(stage, frame, &tables, many, row);
     }
-    let squares = [0, 1].map(|k| {
-        let (size, sky) = (&SIZES[k], &frame.skies[k]);
-        let much = size.bright * if k == 0 { small_ones(row.y) } else { 1.0 };
-        let down = (f64::from(row.y + size.moved * stage.pan.y) + f64::from(stage.time) * f64::from(size.rise)) / f64::from(size.wide) - sky.first[1];
-        let f = down.fract() as f32;
-        let left = (sky.first[0] * f64::from(size.wide)) as f32 - size.moved * stage.pan.x - 5.0 * blown(stage, size, row.y).fsin();
-        Squares {
-            at: &sky.squares[down as usize * sky.wide..][..sky.wide],
-            left: (left - row.x) / row.step,
-            wide: size.wide / row.step,
-            sides: &sky.sides,
-            line: sky.line,
-            down: part(f),
-            side: part(smoothstep(0.0, 0.22, min(f, 1.0 - f))),
-            glow: part(much * GLOW),
-            flame: part(much * FLAME),
+    let winds = winds(stage, row.y);
+    let much = [SIZES[0].bright * small_ones(row.y), SIZES[1].bright];
+    let far: Vec<Far> = frame.above.at(row.y).iter().filter_map(|&n| {
+        let far = &frame.far[n as usize];
+        let out = 0.5 * SIZES[far.size].wide;
+        let down = (row.y - far.y) / out;
+        if down.abs() >= 1.0 {
+            return None;
         }
-    });
+        let x = far.x - winds[far.size];
+        let point = |across: f32| (x + across - row.x) / row.step;
+        let blocks = |half: f32| [(max(point(-half), 0.0) as usize / 8) as i32, (((max(point(half), -1.0) + 1.0) as usize).div_ceil(8)).min(many / 8) as i32];
+        let across = blocks(out * (1.0 - down * down).sqrt());
+        if across[0] >= across[1] {
+            return None;
+        }
+        // Its flame goes a little over a lantern up and down, and less to
+        // the sides.
+        let own = out / (f32::from(far.over) / 128.0).sqrt();
+        let burns = if (row.y - far.y).abs() < 1.12 * own { blocks(0.81 * own) } else { [0; 2] };
+        let begins = row.x + (8 * across[0]) as f32 * row.step - x;
+        let bright = far.bright * much[far.size];
+        Some(Far { across: Even::near(begins / out * 8192.0, row.step / out * 8192.0), down: part(down * down), over: far.over, glow: part(bright * GLOW), flame: part(bright * FLAME), blocks: across, burns })
+    }).collect();
     let hung: Vec<Hung> = frame.near.iter().enumerate().filter_map(|(n, near)| hung(n, near, row, many)).collect();
     let land = (row.y > frame.highest - 0.7).then(|| Land { hills: &frame.hills, high: row.y - SHORE, ground: frame.ground });
-    eights::lanterns::sky(stage, &tables, &squares, &frame.lamps, &hung, light(sky(&frame.colors.of, row.y)), land, row);
+    eights::lanterns::sky(stage, &tables, &far, &frame.lamps, &hung, light(sky(&frame.colors.of, row.y)), land, row);
 }
 
 fn water(stage: &Stage, frame: &Frame, tables: &Tables, many: usize, row: &mut Row) {
     let deep = row.y - SHORE;
     let t = f64::from(stage.time);
     // How far the ripples move what is seen: across, and down.
-    let sway = [(1.2 + 0.2 * deep) * 5.0, 22.0];
+    let sway = [(1.2 + 0.2 * deep) * 5.0, SWAY];
     let corners = frame.lake.corners();
     let lines = [f64::from(deep) * 0.8 - t * 0.9, f64::from(deep) * 0.55 + t * 0.7];
     let line: [Vec<i16>; 2] = [0, 1].map(|k| {
@@ -371,34 +412,31 @@ fn water(stage: &Stage, frame: &Frame, tables: &Tables, many: usize, row: &mut R
         (0..corners[k]).map(|n| part(mix(at(n, y), at(n, y + 1.0), on))).collect()
     });
     let shows = SHORE - deep * 4.6;
-    let far = [0, 1].map(|k| {
-        let (size, sky) = (&SIZES[k], &frame.skies[k]);
-        let places = (1 << size.fine) as f32 / size.wide;
-        let moved = size.moved * stage.pan;
-        // The wind has them farther across by how high they are; close to one
-        // height that is as good as even.
-        let (sin, cos) = blown(stage, size, shows).fsin_cos();
-        let left = MIDDLE.x + moved.x + 5.0 * sin + 0.05 * cos * (MIDDLE.y - shows);
-        let up = f64::from(MIDDLE.y + moved.y) + t * f64::from(size.rise);
-        Mirrored {
-            at: &sky.squares,
-            wide: sky.wide,
-            fine: size.fine,
-            across: part(places / 64.0),
-            down: part(places / 128.0),
-            aslant: part(0.05 * cos * places / 128.0),
-            from: [(f64::from(left), 0), (up, 1)].map(|(at, n)| ((at / f64::from(size.wide) - sky.first[n]) * f64::from(1 << size.fine)) as f32),
+    // (That the wind has one a little farther across at its top than at its
+    // foot doesn't show in the water.)
+    let block = |x: f32| (max((x - row.x) / row.step, 0.0) as usize / 8).min(many / 8);
+    let far: Vec<Dipped> = frame.below.at(shows).iter().filter_map(|&n| {
+        let far = &frame.far[n as usize];
+        let size = &SIZES[far.size];
+        let out = 0.5 * size.wide;
+        let x = far.x - 5.0 * blown(stage, size, far.y).fsin();
+        let reach = out + 0.5 * sway[0];
+        let (from, to) = (block(x - reach), (block(x + reach) + 1).min(many / 8));
+        if (far.y - shows).abs() >= out + 0.5 * SWAY || x + reach < row.x || from >= to {
+            return None;
         }
-    });
+        let place = |v: f32, fine: f32| (v * fine).clamp(-32767.0, 32767.0) as i16;
+        let bright = far.bright * size.bright;
+        Some(Dipped { at: [place(x - MIDDLE.x, 64.0), place(far.y - MIDDLE.y, 128.0)], over: far.over, glow: part(bright * GLOW), flame: part(bright * FLAME), large: far.size as i16, from: from as i32, to: to as i32 })
+    }).collect();
     let seen: Vec<Seen> = frame.near.iter().enumerate().filter_map(|(n, near)| {
         let (cos, sin) = (near.cos * near.r, near.sin.abs() * near.r);
         let ends = v2(ENDS.x * cos + ENDS.y * sin + 0.5 * sway[0], ENDS.y * cos + ENDS.x * sin + 0.5 * sway[1]);
-        let block = |x: f32| (max((x - row.x) / row.step, 0.0) as usize / 8).min(many / 8);
         let (from, to) = (block(near.at.x - ends.x), (block(near.at.x + ends.x) + 1).min(many / 8));
         ((near.at.y - shows).abs() < ends.y && from < to).then(|| Seen { lamp: n as i32, from: from as i32, to: to as i32 })
     }).collect();
     let water = Water {
-        far,
+        far: &far,
         line: [&line[0], &line[1]],
         sway: [(sway[0] * 64.0) as i16, (sway[1] * 128.0) as i16],
         across: Even::new(f64::from(row.x - MIDDLE.x - 0.5 * sway[0]) * 64.0, f64::from(row.step) * 64.0),

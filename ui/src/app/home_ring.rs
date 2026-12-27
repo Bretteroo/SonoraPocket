@@ -47,8 +47,17 @@ impl App {
         self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| u == coordinator)).map_or("", |h| h.generation.as_str())
     }
 
-    /// The groups in the order Home lists them. With two rings (S1 and S2
-    /// rooms both in the house, and the owner asking for it), the player's
+    /// Whether Home has two rings: S1 and S2 rooms are both in the house, and
+    /// the owner has asked for it.
+    pub(crate) fn rings_split(&self) -> bool {
+        let mut speakers = self.state.groups.iter().filter(|g| g.coordinator != LOCAL_UUID && self.zone(&g.coordinator).is_some());
+        self.settings.split_rings && speakers.next().is_some_and(|first| {
+            let s2 = |g: &model::Group| self.generation_of(&g.coordinator) == "S2";
+            speakers.any(|g| s2(g) != s2(first))
+        })
+    }
+
+    /// The groups in the order Home lists them. With two rings, the player's
     /// own room first, then the S1 rooms, then the S2 rooms.
     pub(super) fn home_groups(&self) -> (Vec<&model::Group>, bool) {
         // Groups of two or more rooms come before the rooms playing alone.
@@ -59,9 +68,7 @@ impl App {
             return (self.by_name(every), false);
         }
         let s2 = |g: &&model::Group| self.generation_of(&g.coordinator) == "S2";
-        let speakers = every.iter().filter(|g| !local(g)).count();
-        let s2_count = every.iter().filter(|g| !local(g) && s2(g)).count();
-        if s2_count == 0 || s2_count >= speakers {
+        if !self.rings_split() {
             return (every, false);
         }
         let mut order: Vec<&model::Group> = every.iter().copied().filter(local).collect();

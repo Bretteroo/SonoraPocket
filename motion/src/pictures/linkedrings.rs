@@ -30,10 +30,8 @@ const APART: f32 = 5.0;
 /// How many steps to one of Sonora's pixels the light across a line is kept
 /// in.
 const FINE: usize = 16;
-/// How nearly closed a circle can be, as Sonora reckons it, and how long the
-/// lines may be that it is then drawn as: past every edge of the screen.
-const THINNEST: f32 = 0.02;
-const LONGEST: f32 = 4000.0;
+/// The least a circle that closes is open, so that there is a way round it.
+const THINNEST: f32 = 0.25;
 
 /// One circle, as it lies on the screen: an ellipse.
 struct Circle {
@@ -131,14 +129,11 @@ pub fn prepare(s: &Stage) -> Prep {
             // Outward is to this side of the way round it.
             let side = if long.x * short.y - long.y * short.x < 0.0 { -1.0 } else { 1.0 };
             let square = v2(-long.y, long.x) * (side / long.length());
-            // Sonora's program lets no circle be seen quite edge on: one that
-            // is all but closed grows instead, until it is two long lines
-            // across the whole screen. (The thinner it is, the further past
-            // its ends its light runs on.)
-            let (was, thin) = (long.length(), short.length());
-            let short_ = max(thin, THINNEST * S * S / was);
-            let long_ = max(was, min(was * short_ / max(thin, 1e-6) * (1.0 + 0.5 / (short_ * short_)), LONGEST));
-            let (long, short) = (long * (long_ / was), square * short_);
+            // Seen edge on it closes to a line as long as it is. Its near side
+            // and its far side are then one, and that is evenly lit.
+            let open = smoothstep(0.0, 5.0, short.length());
+            let (long_, short_) = (long.length(), max(short.length(), THINNEST));
+            let short = square * short_;
             // Off to one side, the whole of it is.
             let reach = v2((long.x * long.x + short.x * short.x).sqrt(), (long.y * long.y + short.y * short.y).sqrt());
             if at.x + reach.x < low.x || at.x - reach.x > high.x || at.y + reach.y < low.y || at.y - reach.y > high.y {
@@ -155,7 +150,7 @@ pub fn prepare(s: &Stage) -> Prep {
                 let near = 0.5 + 0.5 * clamp((rho * u.z + u.z * cu + v.z * su) * 0.42, -1.0, 1.0);
                 let go = fract((angle + first) / TAU - head);
                 let run = (go * -7.0).fexp() + ((1.0 - go) * -90.0).fexp();
-                faint * (0.2 + near * near) * (0.6 + 1.3 * run)
+                faint * mix(0.45, (0.2 + near * near) * (0.6 + 1.3 * run), open)
             };
 
             // Round it, from one end of its long arm by the other. A piece
@@ -166,22 +161,33 @@ pub fn prepare(s: &Stage) -> Prep {
             let circle = Circle { ink, along: Edge::new(at, square), cuts: cuts.len() };
             let mut angle = 0.0f32;
             let mut stop = 0;
-            let mut before: Option<(V2, f32)> = None;
+            let mut before: Option<(V2, V2, f32)> = None;
             let mut nth = 0;
             loop {
                 let (sin, cos) = angle.fsin_cos();
                 let place = at + long * cos + short * sin;
                 let way = short * cos - long * sin;
                 let speed = max(way.length(), 0.001);
-                cuts.push(Edge::new(place, way * (1.0 / speed)));
+                let way = way * (1.0 / speed);
+                cuts.push(Edge::new(place, way));
                 let light = light_at(angle, sin, cos);
-                if let Some((was, light_was)) = before {
+                if let Some((was, way_was, light_was)) = before {
                     let (from, to) = (was.min(place) - FAR, was.max(place) + FAR);
                     let chord = place - was;
                     let length = chord.length();
-                    if length > 1e-4 && to.x > low.x + FAR && from.x < high.x - FAR && to.y > low.y + FAR && from.y < high.y - FAR {
-                        let along = chord * (1.0 / length);
-                        let rise = along * ((light - light_was) / length);
+                    if to.x > low.x + FAR && from.x < high.x - FAR && to.y > low.y + FAR && from.y < high.y - FAR {
+                        // (A short one, at the tip of a circle that is all
+                        // but closed, is the nearest for much more than lies
+                        // beside it. So its light is the same all over, and
+                        // which way it goes comes from the circle: its ends
+                        // are too close together to tell.)
+                        let (along, light_was, rise) = if length > 3.0 {
+                            let along = chord * (1.0 / length);
+                            (along, light_was, along * ((light - light_was) / length))
+                        } else {
+                            let along = way_was + way;
+                            (along * (1.0 / max(along.length(), 1e-6)), 0.5 * (light + light_was), V2::ZERO)
+                        };
                         pieces.push(Piece {
                             circle: all.len() as u32,
                             nth: nth - 1,
@@ -192,7 +198,7 @@ pub fn prepare(s: &Stage) -> Prep {
                         });
                     }
                 }
-                before = Some((place, light));
+                before = Some((place, way, light));
                 nth += 1;
                 if angle >= TAU {
                     break;

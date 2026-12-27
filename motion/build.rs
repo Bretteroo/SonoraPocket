@@ -21,6 +21,10 @@ fn main() {
     // nearest whole number is that (lanes/functions.h). And whole numbers
     // that run over come round again, as places round a circle are to.
     let compile = |files: Vec<std::path::PathBuf>, name: &str| {
+        // (Every picture that moves may have been written by hand.)
+        if files.is_empty() {
+            return;
+        }
         cc::Build::new().files(files).include(root.join("lanes")).std("gnu11").opt_level(3).flag("-ffast-math").flag("-fno-associative-math").flag("-fwrapv").warnings(false).compile(name);
     };
     let written = |folder: &std::path::Path| {

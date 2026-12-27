@@ -8,6 +8,7 @@
 //! way round, so a row goes straight across it there. Each row is cut where
 //! it meets the mirrors, and each piece walks over the cover in even steps.
 
+use super::{LX, WY};
 use crate::glsl::*;
 use crate::paint::{Edge, Soft, Stretch, Strip};
 use crate::{Prep, PrepareFn, Row, Stage, prepared};
@@ -59,7 +60,7 @@ pub fn prepare(s: &Stage) -> Prep {
     let t = s.time;
     // About the middle of the left half, and nearer the cover where one
     // stands on the page.
-    let middle = v2(515.0, 242.5).mix(v2(s.art[0], s.art[1]), 0.6 * s.art[3]) - 0.3 * s.pan;
+    let middle = v2(LX + 40.0, WY).mix(v2(s.art[0], s.art[1]), 0.6 * s.mv[0]) - 0.3 * s.pan;
     let ways: [V2; MIRRORS] = std::array::from_fn(|n| {
         let a = n as f32 * (TAU / MIRRORS as f32) - t * 0.085;
         v2(a.cos(), a.sin())

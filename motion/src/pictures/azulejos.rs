@@ -143,7 +143,7 @@ const NONE: i32 = i32::MIN;
 
 pub fn prepare(s: &Stage) -> Prep {
     let slid = 0.4 * s.pan + v2(17.0, 21.0);
-    let from = v2(s.ring[0], s.ring[1]).mix(v2(s.art[0], s.art[1]), s.art[3]);
+    let from = v2(s.ring[0], s.ring[1]).mix(v2(s.art[0], s.art[1]), s.mv[0]);
     let cell = |p: V2| ((p + slid) * (1.0 / TILE)).floor();
     let (low, high) = (cell(s.to_sonora(0.0, 0.0)), cell(s.to_sonora(s.screen.0 as f32, s.screen.1 as f32)));
     let across = (high.x - low.x) as usize + 1;

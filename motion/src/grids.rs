@@ -7,12 +7,13 @@
 //! same picture at every pixel, or, where that is too slow, the finest a
 //! slow player's cores can draw some ten times a second.
 
+// (Nobody asks while every picture that moves is written by hand.)
+#![allow(dead_code)]
+
 /// Those not here are drawn at half the screen's pixels.
-pub const USUAL: f32 = 2.0;
+const USUAL: f32 = 2.0;
+const OTHERS: &[(&str, f32)] = &[];
 
 pub fn of(name: &str) -> f32 {
-    match name {
-        "silk" => 3.0,
-        _ => USUAL,
-    }
+    OTHERS.iter().find(|other| other.0 == name).map_or(USUAL, |other| other.1)
 }

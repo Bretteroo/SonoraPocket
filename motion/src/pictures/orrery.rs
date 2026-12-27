@@ -82,8 +82,8 @@ struct Moon {
 
 pub fn prepare(s: &Stage) -> Prep {
     let t = s.time;
-    let mid = v2(s.ring[0], s.ring[1]).mix(v2(s.art[0], s.art[1]), s.art[3]);
-    let body = mix(s.ring[2], s.art[2], s.art[3]);
+    let mid = v2(s.ring[0], s.ring[1]).mix(v2(s.art[0], s.art[1]), s.mv[0]);
+    let body = mix(s.ring[2], s.art[2], s.mv[0]);
     // The rings lean a little: from their own directions to the screen's.
     let (sin, cos) = (-0.17f32).sin_cos();
     let out = |d: V2| v2(cos * d.x + sin * d.y, cos * d.y - sin * d.x);

@@ -148,13 +148,13 @@ fn leaf(stage: &Stage, n: usize) -> Option<Growing> {
         v2(850.0, 470.0 * (1.0 - (round - 0.72) / 0.28))
     };
     let aim = v2(400.0, 150.0) + v2(330.0, 150.0) * (hash22(v2(k + 9.0, 3.0)) - 0.5) - root;
-    let sway = (t * 0.5).sin();
-    let a = atan2(aim.y, aim.x) + 0.5 * (h.y - 0.5) + (0.026 + 0.03 * h.x) * (t * (0.4 + 0.3 * h.y) + 6.0 * h.x).sin() + 0.012 * sway;
+    let sway = (t * 0.64).sin();
+    let a = atan2(aim.y, aim.x) + 0.5 * (h.y - 0.5) + (0.05 + 0.05 * h.x) * (t * (0.56 + 0.4 * h.y) + 6.0 * h.x).sin() + 0.035 * (t * 0.64 - 0.004 * root.x).sin();
     let (s, co) = a.sin_cos();
     let turned = |v: V2| [(co * v.x + s * v.y) / long, (co * v.y - s * v.x) / long];
 
     let kind = n % 3;
-    let bend = 0.32 * (h.x - 0.5);
+    let bend = 0.32 * (h.x - 0.5) + 0.07 * (t * (0.8 + 0.4 * h.y) + 6.0 * h.x + 1.0).sin();
     let toward = |half: f32| half * (0.5 * s - 0.86 * co);
     let green = c[2].mix(c[3], 0.25 + 0.6 * h.y).mix(c[4], 0.55 * near * h.x).mix(c[1], 0.5 * (1.0 - near));
     let leaf = Leaf {
@@ -212,7 +212,7 @@ fn sun(stage: &Stage, low: V2, high: V2, near: f32, sway: f32) -> Sun {
     let mut all = vec![0; rows * wide];
     for (n, out) in all.chunks_exact_mut(wide).enumerate() {
         let p = v2(first.x + (8 * block) as f32 * apart.x, (row + n) as f32 * 4.0 * apart.y);
-        let from = p * 0.0075 + v2(0.05 * sway, 0.013 * stage.time) + 3.0 * near;
+        let from = p * 0.0075 + v2(0.12 * sway, 0.04 * stage.time) + 3.0 * near;
         eights::fbm(from, v2(4.0 * apart.x * 0.0075, 0.0), 3, out);
     }
     Sun { first: row, block, wide, all }
@@ -221,7 +221,7 @@ fn sun(stage: &Stage, low: V2, high: V2, near: f32, sway: f32) -> Sun {
 pub fn prepare(stage: &Stage) -> Prep {
     let leaves = (0..LEAVES).rev().filter_map(|n| leaf(stage, n)).collect();
     // The motes go by slowly, in cells that each have one or none.
-    let gone = v2(0.05 * stage.time, -0.03 * stage.time);
+    let gone = v2(0.16 * stage.time, -0.104 * stage.time);
     let (first, last) = (stage.to_sonora(0.0, 0.0) / CELL + gone, stage.to_sonora(stage.screen.0 as f32, stage.screen.1 as f32) / CELL + gone);
     let mut motes = Vec::new();
     for y in first.y.floor() as i32..=last.y.floor() as i32 {
@@ -349,7 +349,7 @@ pub fn row(stage: &Stage, row: &mut Row) {
     // The shafts, at every eighth point.
     let mut shafts = vec![0; whole(many / 8 + 1)];
     let ray = row.x * 0.8 + row.y * 0.6;
-    eights::noise(v2(ray * 0.012 + 0.02 * stage.time, 2.0), v2(8.0 * row.step * 0.8 * 0.012, 0.0), &mut shafts);
+    eights::noise(v2(ray * 0.012 + 0.056 * stage.time, 2.0), v2(8.0 * row.step * 0.8 * 0.012, 0.0), &mut shafts);
     let air = Air {
         through: light(c[2].mix(c[5], 0.45)),
         pale: light(c[2].mix(c[0], 0.55)),

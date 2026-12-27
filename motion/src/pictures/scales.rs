@@ -27,6 +27,8 @@ pub const PREPARE: Option<PrepareFn> = Some(prepare);
 
 /// How far one scale of a row is from the next.
 const SIZE: f32 = 46.0;
+/// How far to either side the body bends, in scales.
+const BEND: f32 = 0.7;
 
 fn part(v: f32) -> i16 {
     (v * 32767.0).round() as i16
@@ -105,7 +107,7 @@ struct Frame {
 
 /// How far along the body a place is, and how far across it but for its bend.
 fn place(stage: &Stage, p: V2) -> V2 {
-    (p + 0.2 * stage.pan) / SIZE + v2(-stage.time * 0.035, 0.06 * (stage.time * 0.4).sin())
+    (p + 0.2 * stage.pan) / SIZE + v2(-stage.time * 0.22, 0.1 * (stage.time * 0.7).sin())
 }
 
 pub fn prepare(stage: &Stage) -> Prep {
@@ -114,8 +116,8 @@ pub fn prepare(stage: &Stage) -> Prep {
     // The body runs left to right, slowly sliding toward the right and rising
     // and falling as the snake breathes; across it, a slow bend.
     let (from, to) = (place(stage, low), place(stage, high));
-    let first = v2(floor(from.x) - 2.0, floor(from.y - 0.55) - 2.0);
-    let rows = ((to.y + 0.55 - first.y) * 2.0) as usize + 6;
+    let first = v2(floor(from.x) - 2.0, floor(from.y - BEND) - 2.0);
+    let rows = ((to.y + BEND - first.y) * 2.0) as usize + 6;
     let columns = (((to.x - first.x) * 2.0) as usize + 4).min(OWN);
     let mut own = vec![0; rows * OWN];
     for (r, own) in own.chunks_exact_mut(OWN).enumerate() {
@@ -126,9 +128,9 @@ pub fn prepare(stage: &Stage) -> Prep {
     let pixel = stage.to_sonora(1.0, 0.0).x - low.x;
     let bend = (0..(stage.screen.0 as usize).div_ceil(8) + 2).map(|i| {
         let x = low.x + (0.5 + 8.0 * i as f32) * pixel;
-        0.55 * ((x + 0.2 * stage.pan.x) / SIZE * 0.16 + t * 0.05).sin()
+        BEND * ((x + 0.2 * stage.pan.x) / SIZE * 0.16 + t * 0.22).sin()
     }).collect();
-    let light = v3(0.55 * (t * 0.07).sin(), -0.45 + 0.15 * (t * 0.05).cos(), 1.0).normalize();
+    let light = v3(0.55 * (t * 0.21).sin(), -0.45 + 0.15 * (t * 0.15).cos(), 1.0).normalize();
     prepared(Frame { film: film(stage), first, own, bend, light, halfway: (light + v3(0.0, 0.0, 1.0)).normalize() })
 }
 
@@ -136,7 +138,7 @@ pub fn row(stage: &Stage, row: &mut Row) {
     let f = stage.prepared::<Frame>();
     let at = place(stage, v2(row.x, row.y)) - f.first;
     // The color sweeping across: bands that travel the length of the body.
-    let sweep = [(f64::from(row.x) * 0.85 + f64::from(row.y) * 0.5) / 560.0 - f64::from(stage.time) * 0.085, f64::from(row.step) * 0.85 / 560.0];
+    let sweep = [(f64::from(row.x) * 0.85 + f64::from(row.y) * 0.5) / 560.0 - f64::from(stage.time) * 0.14, f64::from(row.step) * 0.85 / 560.0];
     let to = |v: V3| [part(v.x), part(v.y), part(v.z)];
     let skin = Skin { tables: tables(), film: &f.film, own: &f.own, light: to(f.light), halfway: to(f.halfway), colors: [light(stage.c[0]), light(stage.c[2]), light(stage.c[1])] };
     let told = Row8 {

@@ -19,16 +19,24 @@ use crate::image::Image;
 /// What there is to do.
 enum Job {
     /// A frame of the picture as it stands: `w` by `h`, on a page of words
-    /// or not, and how long after the one before it, in seconds, that is.
-    Frame { engine: Box<Engine>, w: u32, h: u32, quiet: bool, after: f32 },
+    /// or not, and what goes with it.
+    Frame { engine: Box<Engine>, w: u32, h: u32, quiet: bool, of: Of },
     /// A style to make ready.
     Fit(Box<Fitting>),
 }
 
+/// How long after the one before it, in seconds, a frame shows the picture, and
+/// which page it is for: they are counted, where another has the picture
+/// otherwise.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Of {
+    pub after: f32,
+    pub page: u64,
+}
+
 /// What was done.
 pub enum Done {
-    /// A frame, and how long after the one before it it shows the picture.
-    Frame(Image, f32),
+    Frame(Image, Of),
     Fitted(Box<Fitted>),
 }
 
@@ -60,7 +68,7 @@ impl Worker {
                 while let Ok((generation, job)) = inbox.recv() {
                     let done = match job {
                         _ if generation < wanted.load(Ordering::Relaxed) => None,
-                        Job::Frame { engine, w, h, quiet, after } => engine.try_render_on(w, h, quiet, threads).map(|image| Done::Frame(image, after)),
+                        Job::Frame { engine, w, h, quiet, of } => engine.try_render_on(w, h, quiet, threads).map(|image| Done::Frame(image, of)),
                         Job::Fit(fitting) => Some(Done::Fitted(Box::new(fitting.fit(threads)))),
                     };
                     if outbox.send((generation, done)).is_err() {
@@ -91,11 +99,10 @@ impl Worker {
         self.waiting > 0
     }
 
-    /// Draw the picture as it stands now, `after` seconds from the one before,
-    /// unless it has all it can take.
-    pub fn offer(&mut self, generation: u64, engine: &Engine, w: u32, h: u32, quiet: bool, after: f32) {
+    /// Draw the picture as it stands now, unless it has all it can take.
+    pub fn offer(&mut self, generation: u64, engine: &Engine, w: u32, h: u32, quiet: bool, of: Of) {
         if !self.busy() {
-            self.send(generation, Job::Frame { engine: Box::new(engine.clone()), w, h, quiet, after });
+            self.send(generation, Job::Frame { engine: Box::new(engine.clone()), w, h, quiet, of });
         }
     }
 

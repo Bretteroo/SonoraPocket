@@ -126,7 +126,7 @@ fn main() {
             photo_lod: 0.0,
             photo_on: 0.0,
             prep: None,
-            pan: v2(mv[0] * 26.0, 70.0 * (2.0 * place - 1.0)),
+            pan: v2(0.0, 70.0 * (2.0 * place - 1.0)),
         };
         picture.prepare(&mut stage);
         let mut rgba = vec![255u8; W * H * 4];

@@ -51,7 +51,7 @@ fn still(stage: &Stage, pool: [f32; 3]) -> Arc<Still> {
 
 pub fn prepare(stage: &Stage) -> Prep {
     let t = stage.time;
-    let pool: [f32; 3] = std::array::from_fn(|n| mix(stage.ring[n], stage.art[n], stage.art[3]));
+    let pool: [f32; 3] = std::array::from_fn(|n| mix(stage.ring[n], stage.art[n], stage.mv[0]));
     let part = |v: f32| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i32;
     // How far something has gone on, of which only the last sixteen bits count.
     let round = |v: f64| (v.round() as i64 & 0xffff) as u32;

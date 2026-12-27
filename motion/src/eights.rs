@@ -12,7 +12,7 @@
 //! Those that have a row of their own in C have a file of their own beside
 //! it, and one here (eights/) that hands it what it reads.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
 
 use crate::glsl::{CORNERS, PLACES, V2, V3, numbers};
 use crate::kept::{Keeps, keeping};
@@ -59,11 +59,13 @@ pub mod plumage;
 pub mod pointillist;
 pub mod pool;
 pub mod rainrings;
+pub mod record;
 pub mod rings;
 pub mod saturn;
 pub mod scales;
 pub mod seasparkle;
 pub mod shore;
+pub mod silk;
 pub mod slotcanyon;
 pub mod snowglobe;
 pub mod solarflare;
@@ -211,6 +213,31 @@ impl<T: Send + Sync, const PLACES: usize> Shared<T, PLACES> {
         };
         *place = Some((n, kept.clone()));
         kept
+    }
+
+    /// The same where one takes longer to make than its rows to show: a core
+    /// that would have to wait for another to make it makes one of the next
+    /// meanwhile. `many` is how many there are in all.
+    pub fn get_ahead(&self, n: usize, many: usize, of: impl Fn(usize, Option<T>) -> T) -> Arc<T> {
+        let free = |n: usize| match self.0[n % PLACES].try_lock() {
+            Ok(place) => Some(place),
+            Err(TryLockError::Poisoned(place)) => Some(place.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        for next in n..many.min(n + PLACES / 2) {
+            let is_free = free(next).is_some_and(|place| next == n || place.as_ref().is_none_or(|(was, _)| *was != next));
+            if is_free {
+                let kept = self.get(next, |old| of(next, old));
+                if next == n {
+                    return kept;
+                }
+            }
+            // (It may be there by now.)
+            if next > n && free(n).is_some() {
+                break;
+            }
+        }
+        self.get(n, |old| of(n, old))
     }
 }
 
@@ -481,4 +508,32 @@ unsafe extern "C" {
 pub struct Mote {
     pub at: u16,
     pub much: i16,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    use super::Shared;
+
+    #[test]
+    fn what_is_made_ahead_is_what_is_asked_for() {
+        const MANY: usize = 300;
+        let (shared, next) = (Shared::<usize, 8>::brief(), AtomicUsize::new(0));
+        std::thread::scope(|cores| {
+            for _ in 0..3 {
+                cores.spawn(|| {
+                    // Four rows after one another ask for each.
+                    while let Some(n) = Some(next.fetch_add(1, Relaxed) / 4).filter(|n| *n < MANY) {
+                        let made = shared.get_ahead(n, MANY, |n, _| {
+                            assert!(n < MANY);
+                            std::thread::yield_now();
+                            n * n
+                        });
+                        assert_eq!(*made, n * n);
+                    }
+                });
+            }
+        });
+    }
 }

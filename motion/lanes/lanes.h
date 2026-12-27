@@ -40,7 +40,7 @@ typedef struct { float x, y, z, w; } sv4;
 #define WHEEL_X 988.25f
 #define WHEEL_Y 263.75f
 #define WHEEL_ARC 652.0f
-#define LEFT_X 152.0f
+#define LEFT_X 252.0f
 #define TAU 6.2831853f
 
 // The tables of random numbers (lanes.rs): how many there are for one whole

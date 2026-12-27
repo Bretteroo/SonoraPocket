@@ -168,7 +168,7 @@ pub fn prepare(s: &Stage) -> Prep {
     // (There are cells only where both are even, or both odd.)
     let awake = awake.map(|(x, y)| if (x + y) % 2 == 0 { smoothstep(0.62, 0.95, noise(v2(x as f32, y as f32) * 0.13 + drift)) } else { 0.0 }).collect();
 
-    let mix_of = |n: usize| mix(s.ring[n], s.art[n], s.art[3]);
+    let mix_of = |n: usize| mix(s.ring[n], s.art[n], s.mv[0]);
     let body = mix_of(2);
     let loose = 1.0 - smoothstep(0.0, 1.0, 1.0 - s.mv[3]);
     let loose = loose * loose;

@@ -6,12 +6,7 @@
 
 #include "more.h"
 
-enum { FINE = 1024, BODY = 128, GLOW = 2410, LINES = 640, HALVES = 288, ROUND = 1024, LIT = 800, PAD = 16, PHASES = 16 };
-
-// A square of the sky for a lantern far off: where in it the lantern is, in
-// 32768ths; how bright it is, which one that isn't there is not at all; and how
-// many times as large as the lantern its square is, in 1024ths.
-struct square { int16_t at[2], bright, larger; };
+enum { FINE = 1024, BODY = 128, GLOW = 2410, LINES = 640, HALVES = 288, ROUND = 1024, LIT = 800 };
 
 // The tables (../src/pictures/lanterns.rs has what each goes by), and the
 // colors of a glow and of a flame.
@@ -20,13 +15,12 @@ struct tables {
   int16_t glow[4], flame[4];
 };
 
-// A row of the squares of one size: how many, where the first begins, in
-// 65536ths of a point, and how wide each is; how much of one a point is, in
-// 32768ths; how much of a glow there is by how far a point is from its sides,
-// `line` to each sixteenth of a point that a square can begin at; how far down
-// them the row is, and how much of a glow there is so far down; and how bright a
-// glow and a flame are in this row.
-struct squares { const struct square *at; int32_t many, left, wide, each, line; const int16_t *sides; int16_t down, side, glow, flame; };
+// A lantern far off in a row of the sky: how far its points are from its middle,
+// of as far as its glow goes, in 8192ths, from the first of its blocks of eight
+// on; how far down from there the row is, times itself; that way of its glow in
+// lanterns, times itself, in 128ths; how bright its glow and its flame are here;
+// and its blocks, and those its flame is in.
+struct far { struct even across; int16_t down, over, glow, flame; int32_t from, to, burns, burnt; };
 
 // A near lantern: how bright its glow is, its light, and its paper, and how much
 // it shines past the bound; how sharp its edge is; and for the lake, where it is,
@@ -52,44 +46,23 @@ INLINE void add(w8i *restrict to, uint8_t *restrict mark, int bit, w8i much) {
 INLINE w8i far_glow(const struct tables *restrict tables, w8i off) {
   return w8_from(tables->far, w8_pick(off < w8(FINE), off, w8(FINE - FINE / 16) + (off >> 4)));
 }
-// A flame, by how far across and down a point is times themselves.
+// A flame, by how far across and down a point is times themselves, in 128ths.
 INLINE w8i far_flame(const struct tables *restrict tables, w8i xx, w8i yy) {
   xx = w8_least(xx, w8(4 * BODY)), yy = w8_least(yy, w8(4 * BODY));
   return w8_from(tables->body, w8_least(w8_more(xx + (xx >> 1) + (xx >> 4), w8_by(yy, 0.81f)), w8(BODY)));
 }
+// How much of its glow there is, from how far a point is times itself: it is
+// gone where that comes to one.
+INLINE w8i far_light(const struct tables *restrict tables, w8i off, int16_t over) {
+  return w8_times(far_glow(tables, w8_times_by(off, over)), w8_squared(w8(32767) - off));
+}
 
-static void lay_squares(const struct tables *restrict tables, const struct squares *restrict of, int n, const struct amounts *restrict to) {
-  const w8i side = w8(of->side);
-  for (int k = 0; k < of->many; k++) {
-    const struct square *square = of->at + k;
-    if (!square->bright) continue;
-    const int down = ((of->down - square->at[1]) * square->larger) >> 14;
-    if (down > 28000 || down < -28000) continue;
-    const int left = of->left + k * of->wide, first = (left + 65535) >> 16, last = (left + of->wide) >> 16;
-    if (last < 0 || first >= n) continue;
-    const int part = (first << 16) - left, yy = (down * down) >> 15;
-    const int16_t *restrict sides = of->sides + (part >> 12) * of->line + PAD - first;
-    // How far across it the row's first point is, and how much on each is.
-    const struct even across = {(int32_t)((uint32_t)((int)(((int64_t)part * of->each) >> 16) - square->at[0]) * (uint32_t)square->larger * 4u - (uint32_t)first * ((uint32_t)of->each * square->larger * 4u)), (int32_t)((uint32_t)of->each * square->larger * 4u)};
-    const w8i by = w8_even_by(across), high = w8(yy);
-    const int16_t glow = (int16_t)((square->bright * of->glow) >> 15);
-    const int end = last < n - 1 ? last >> 3 : (n - 1) >> 3;
-    for (int b = first > 0 ? first >> 3 : 0; b <= end; b++) {
-      const w8i x = w8_even(across, by, 8 * b);
-      const w8i there = w8_least(w8_load(sides + 8 * b), side);
-      add(to->glow + b, to->marks + b, A_GLOW, w8_times_by(w8_times(far_glow(tables, w8_more(w8_squared(x), high)), there), glow));
-    }
-    if (yy < 160) {
-      // Its flame is a few points across.
-      const int middle = left + (int)(((int64_t)square->at[0] * of->wide) >> 15);
-      const int reach = (int)(((int64_t)of->wide * 820) / square->larger);
-      const int from = (middle - reach) >> 16, until = (middle + reach + 65535) >> 16;
-      const int16_t flame = (int16_t)((square->bright * of->flame) >> 15);
-      for (int b = from > 0 ? from >> 3 : 0; b <= until >> 3 && b < n >> 3; b++) {
-        const w8i x = w8_even(across, by, 8 * b);
-        add(to->flame + b, to->marks + b, A_FLAME, w8_times_by(far_flame(tables, w8_squared(x), high), flame));
-      }
-    }
+static void lay_far(const struct tables *restrict tables, const struct far *restrict of, const struct amounts *restrict to) {
+  const w8i by = w8_even_by(of->across), down = w8(of->down);
+  for (int b = of->from; b < of->to; b++) {
+    const w8i xx = w8_squared(4 * w8_least(w8_size(w8_even(of->across, by, 8 * (b - of->from))), w8(8191)));
+    add(to->glow + b, to->marks + b, A_GLOW, w8_times_by(far_light(tables, w8_more(xx, down), of->over), of->glow));
+    if (b >= of->burns && b < of->burnt) add(to->flame + b, to->marks + b, A_FLAME, w8_times_by(far_flame(tables, w8_times_by(xx, of->over), w8_times_by(down, of->over)), of->flame));
   }
 }
 
@@ -161,11 +134,11 @@ INLINE void put_together(const struct tables *restrict tables, const struct amou
 // its points begins, in 512ths, `high` being how far down the row is; and
 // `ground` is its color. There is room for seven numbers for each point in
 // `room`, and for a mark for each block in `marks`.
-void sonora_lanterns_sky(const uint8_t *restrict shown, const struct bound *restrict bound, const struct tables *restrict tables, const struct squares *restrict squares, const struct lamp *restrict lamps, const struct hung *restrict hung, int many, const int16_t *restrict behind, const int16_t *restrict hills, int high, const int16_t *restrict ground, int n, w8i *restrict room, uint8_t *restrict marks, uint8_t *restrict rgba) {
+void sonora_lanterns_sky(const uint8_t *restrict shown, const struct bound *restrict bound, const struct tables *restrict tables, const struct far *restrict far, int fars, const struct lamp *restrict lamps, const struct hung *restrict hung, int many, const int16_t *restrict behind, const int16_t *restrict hills, int high, const int16_t *restrict ground, int n, w8i *restrict room, uint8_t *restrict marks, uint8_t *restrict rgba) {
   const int blocks = n / 8;
   const struct amounts amounts = {room, room + blocks, room + 2 * blocks, room + 3 * blocks, room + 4 * blocks, marks};
   memset(marks, 0, (size_t)blocks);
-  for (int k = 0; k < 2; k++) if (squares[k].glow) lay_squares(tables, squares + k, n, &amounts);
+  for (int k = 0; k < fars; k++) lay_far(tables, far + k, &amounts);
   for (int k = 0; k < many; k++) lay_lamp(tables, lamps + hung[k].lamp, hung + k, &amounts);
   const w8i none[3] = {w8(0), w8(0), w8(0)}, all[3] = {w8(behind[0]), w8(behind[1]), w8(behind[2])}, land[3] = {w8(ground[0]), w8(ground[1]), w8(ground[2])};
   uint8_t plain[32], earth[32];
@@ -197,10 +170,11 @@ void sonora_lanterns_sky(const uint8_t *restrict shown, const struct bound *rest
   }
 }
 
-// The squares of one size as the lake shows them: `wide` to a row, `fine` places
-// to each, as a power of two; how many of those it is to a 64th across and to a
-// 128th down, from where on, and how much farther across for each 128th down.
-struct mirrored { const struct square *at; int32_t wide, last, fine; int16_t across, down, aslant, from[2], unused; };
+// A lantern far off as the lake shows it: where it is, in 64ths across and in
+// 128ths down; the way of its glow in lanterns, times itself, in 128ths; how
+// bright its glow and its flame are; whether it is of the larger ones; and the
+// blocks it can be seen in.
+struct dipped { int16_t at[2], over, glow, flame, large; int32_t from, to; };
 
 // The lake: how the water stands at each point of a row, of two kinds of ripple,
 // as which corner of it is before the point, and how far past that it is.
@@ -209,29 +183,33 @@ struct lake {
   // What the sky is at every quarter of one down, and how bright the smaller of
   // the far ones are there.
   const int16_t *skies;
-  int16_t glow[2], flame[2];
 };
 
 // A row of it: the corners of both, how far they move what is seen, across in
 // 64ths and down in 128ths, where the row's points would show without, how bright
 // all is, and the lamps that can be seen, and in which blocks.
 struct seen { int32_t lamp, from, to; };
-struct water { struct mirrored far[2]; const int16_t *line[2]; int16_t sway[2]; struct even across; int32_t down; int16_t much, unused; const struct seen *seen; int32_t many; };
+struct water { const int16_t *line[2]; int16_t sway[2]; struct even across; int32_t down; int16_t much, unused; const struct dipped *far; const struct seen *seen; int32_t fars, many; };
 
-INLINE void far_in_lake(const struct tables *restrict tables, const struct mirrored *restrict of, w8i x, w8i y, w8i bright, int16_t glow, int16_t flame, const struct amounts *restrict to) {
-  const w8i gx = w8_times_by(x, of->across) + w8_times_by(y, of->aslant) + w8(of->from[0]), gy = w8_times_by(y, of->down) + w8(of->from[1]);
-  const w8i within = w8((1 << of->fine) - 1);
-  const int up = 15 - of->fine;
-  const w8i fx = (gx & within) * w8(1 << up), fy = (gy & within) * w8(1 << up);
-  const w8i cell = (of->fine == 9 ? gy >> 9 : gy >> 10) * w8(of->wide) + (of->fine == 9 ? gx >> 9 : gx >> 10);
-  const struct fours square = w8_four_from((const int16_t *)of->at, w8_least_whole(cell, w8(of->last)));
-  if (!w8_some(square.c > w8(0))) return;
-  const w8i dx = w8_shifted(w8_times(fx - square.a, square.d), 1), dy = w8_shifted(w8_times(fy - square.b, square.d), 1);
-  const w8i xx = w8_squared(dx), yy = w8_squared(dy), off = w8_more(xx, yy);
-  const w8i side = w8_least(w8_least(fx, w8(32767) - fx), w8_least(fy, w8(32767) - fy)), much = w8_times(square.c, bright);
-  add(to->glow, to->marks, A_GLOW, w8_times_by(w8_times(w8_times(far_glow(tables, off), w8_ease(w8_part(side, 0, 7209))), much), glow));
-  if (w8_some(off < w8(160))) add(to->flame, to->marks, A_FLAME, w8_times_by(w8_times(far_flame(tables, xx, yy), much), flame));
+// How far off, of as far as a glow goes: that is 9 for the smaller ones, and 17
+// for the larger, told in 64ths, or in 128ths.
+#define OF_WAY(off, up, large) ({ \
+  const w8i way_ = large ? w8_least(off, w8(17 * 64 << (4 - up))) << up : w8_least(off, w8(9 * 64 << (5 - (up + 1)))) << (up + 1); \
+  way_ + w8_times_by(way_, large ? 28900 : 25470); })
+INLINE void far_in_lake(const struct tables *restrict tables, const struct dipped *restrict of, w8i x, w8i y, w8i bright, const struct amounts *restrict to) {
+  const w8i dx = w8_size(w8_less(x, w8(of->at[0]))), dy = w8_size(w8_less(y, w8(of->at[1])));
+  const w8i xx = w8_squared(OF_WAY(dx, 4, of->large)), yy = w8_squared(OF_WAY(dy, 3, of->large)), off = w8_more(xx, yy);
+  if (!w8_some(off < w8(32500))) return;
+  w8i glow = w8_times_by(far_light(tables, off, of->over), of->glow);
+  if (!of->large) glow = w8_times(glow, bright);
+  add(to->glow, to->marks, A_GLOW, glow);
+  const w8i ax = w8_times_by(xx, of->over), ay = w8_times_by(yy, of->over);
+  if (!w8_some(w8_more(ax, ay) < w8(160))) return;
+  w8i flame = w8_times_by(far_flame(tables, ax, ay), of->flame);
+  if (!of->large) flame = w8_times(flame, bright);
+  add(to->flame, to->marks, A_FLAME, flame);
 }
+#undef OF_WAY
 
 INLINE void lamp_in_lake(const struct tables *restrict tables, const struct lamp *restrict lamp, w8i x, w8i y, const struct amounts *restrict to) {
   const w8i dx = w8_less(x, w8(lamp->at[0])), dy = w8_less(y >> 1, w8(lamp->at[1]));
@@ -265,8 +243,7 @@ void sonora_lanterns_lake(const uint8_t *restrict shown, const struct bound *res
     w8i amount[7], col[3] = {sky.a, sky.b, sky.c}, spark[3];
     uint8_t mark = 0;
     const struct amounts amounts = {amount, amount + 1, amount + 2, amount + 3, amount + 4, &mark};
-    far_in_lake(tables, water->far, x, y, sky.d, lake->glow[0], lake->flame[0], &amounts);
-    far_in_lake(tables, water->far + 1, x, y, w8(32767), lake->glow[1], lake->flame[1], &amounts);
+    for (const struct dipped *far = water->far; far < water->far + water->fars; far++) if (i >= 8 * far->from && i < 8 * far->to) far_in_lake(tables, far, x, y, sky.d, &amounts);
     for (const struct seen *seen = water->seen; seen < water->seen + water->many; seen++) if (i >= 8 * seen->from && i < 8 * seen->to) lamp_in_lake(tables, lamps + seen->lamp, x, y, &amounts);
     put_together(tables, &amounts, 0, col, spark);
     for (int c = 0; c < 3; c++) col[c] = w8_times_by(col[c], water->much), spark[c] = w8_by(spark[c], 0.3f);

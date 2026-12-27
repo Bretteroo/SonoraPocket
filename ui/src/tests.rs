@@ -1744,6 +1744,58 @@ fn covered(app: &App, fonts: &mut Fonts) -> bool {
     frame.cmds.iter().any(|cmd| matches!(cmd, crate::draw::Cmd::Image { rect, alpha, .. } if (rect.w, rect.h) == (w as f32, h as f32) && *alpha >= 1.0))
 }
 
+/// Go on for so many refreshes, the screen covered at each: how much of the
+/// picture of the page before there still was.
+fn went(app: &mut App, fonts: &mut Fonts, refreshes: usize) -> Vec<f32> {
+    let mut left = Vec::new();
+    for _ in 0..refreshes {
+        app.settle_motion();
+        app.tick(1.0 / 60.0);
+        assert!(covered(app, fonts));
+        left.push(app.motion_left().map_or(0.0, |(_, k)| k));
+    }
+    left
+}
+
+#[test]
+fn a_picture_set_about_the_cover_goes_as_its_page_does() {
+    // Long Play's record is about the cover: at Home, and on Now Playing.
+    let (mut app, mut fonts) = (wearing("long-play"), Fonts::new());
+    assert!(went(&mut app, &mut fonts, 60).iter().all(|k| *k == 0.0));
+    for (key, takes) in [(Input::Select, 9), (Input::Back, 5)] {
+        app.input(key);
+        let there = went(&mut app, &mut fonts, 40);
+        // The last picture there was goes from over the first of the new page,
+        // which is a few refreshes on its way.
+        let from = there.iter().position(|k| *k > 0.0).unwrap();
+        let left: Vec<f32> = there[from..].iter().copied().take_while(|k| *k > 0.0).collect();
+        assert!(from <= 4 && left[0] == 1.0 && left.is_sorted_by(|a, b| a >= b), "{there:?}");
+        assert_eq!(left.len(), takes, "{there:?}");
+        assert!(there[from + takes..].iter().all(|k| *k == 0.0), "{there:?}");
+    }
+    assert!(app.ring_shown());
+}
+
+#[test]
+fn pages_leave_a_picture_where_it_is() {
+    let (mut app, mut fonts) = (wearing("warp"), Fonts::new());
+    let at = |app: &App| app.motion.as_ref().unwrap().pan();
+    focus(&mut app, "Settings");
+    went(&mut app, &mut fonts, 120);
+    let was = at(&app);
+    assert!(was.1 != 0.0, "the wheel has gone by some rows");
+    // Into a list and further, and back out: what is not about a cover goes on
+    // as it was.
+    for key in [Input::Select, Input::Select, Input::Back, Input::Back] {
+        app.input(key);
+        assert!(went(&mut app, &mut fonts, 60).iter().all(|k| *k == 0.0));
+        assert_eq!(at(&app), was);
+    }
+    app.input(Input::WheelCounterclockwise);
+    went(&mut app, &mut fonts, 120);
+    assert!((at(&app).1 - was.1).abs() > 1.0);
+}
+
 #[test]
 fn a_style_stays_on_until_the_next_is_ready() {
     let (mut app, mut fonts) = (among_styles("running-neon"), Fonts::new());

@@ -128,7 +128,7 @@ def texture(side, k):
 
 
 def moments(style):
-    """What a picture is told: the page and the time, a few ways."""
+    """What a picture is told: the page and the time, at Home and on Now Playing."""
     same = {
         "seed": 431.7, "spin": 1.2, "ground": light(style["ground"]), "rim": [0.9, 0.7, 0.5, 0.0], "coverLook": [0.8, 0.6, 1.4, 0.0],
         "cover": texture(32, 0.3), "sleeve": texture(128, 1.1), "sleeveWas": texture(128, 2.7), "look": [style["peak"], style["rings"], 40.0, 1.0 if style["light"] else 0.0],
@@ -137,8 +137,8 @@ def moments(style):
     if style["still"]:
         return [{**same, "time": 0.0, "page": [0, 0, 0, 0], "move": [0, 0, 0, 0], "place": 0.5, "art": [110, 132, 84, 0], "ring": [152, 243, 74, 0], "tune": [0, 0, 1, 0], "hours": [0, 1], "sun": [0, 0, 1]}]
     return [
-        {**same, "time": 75.0, "page": [1, 0, 1, 0.4], "move": [1, 3, 0, 0], "place": 0.3, "art": [156, 200, 100, 0], "ring": [152, 243, 74, 0], "tune": [1, 0, 1, 0], "hours": [36610.4, 1], "sun": [0.36, -0.39, 0.85]},
-        {**same, "time": 1234.5, "page": [0, 0, 0.6, 0.8], "move": [2.5, -7, 0.4, 0.5], "place": 0.9, "art": [166, 210, 110, 1], "ring": [152, 243, 74, 0], "tune": [3, 2, 0.4, 0], "hours": [79200.2, 0], "sun": [-0.8, 0.2, -0.57]},
+        {**same, "time": 75.0, "page": [1, 0, 1, 0.4], "move": [0, 3, 0, 0], "place": 0.3, "art": [156, 200, 100, 0], "ring": [252, 242.5, 74, 1], "tune": [1, 0, 1, 0], "hours": [36610.4, 1], "sun": [0.36, -0.39, 0.85]},
+        {**same, "time": 1234.5, "page": [0, 0, 0.6, 0.8], "move": [1, -7, 0.4, 0.5], "place": 0.9, "art": [166, 210, 110, 1], "ring": [252, 242.5, 74, 0], "tune": [3, 2, 0.4, 0], "hours": [79200.2, 0], "sun": [-0.8, 0.2, -0.57]},
     ]
 
 
@@ -176,7 +176,11 @@ def main():
                 start = program.index("float hash1(float n)")
                 end = program.index("\n", program.index("vec2 hash22(vec2 p)"))
                 program = program[:start] + ALIKE + program[end:]
-                program = program.replace("const float WX = 984.0;", "const float WX = 988.25;").replace("const float WY = 243.0;", "const float WY = 263.75;")
+                # What gathers about Home's cover has its place, there too.
+                written = ROOT / f"motion/src/pictures/{style['picture']}.rs"
+                about_home = written.exists() and "WY" in written.read_text()
+                for name, sonora, player in (("WX", "984.0", "988.25"), ("WY", "243.0", "242.5" if about_home else "263.75"), ("LX", "152.0", "252.0")):
+                    program = program.replace(f"const float {name} = {sonora};", f"const float {name} = {player};")
                 theirs = base64.b64decode(page.evaluate("([program, job]) => draw(program, job)", [program, job]))
                 # A browser's rows go up.
                 theirs = b"".join(theirs[y * W * 4 : (y + 1) * W * 4] for y in range(H - 1, -1, -1))

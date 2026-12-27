@@ -4,294 +4,204 @@
 
 use super::*;
 
-/// How many layers there are; how many kinds of lists for every eight rows of
-/// each; and how many points more than the screen has a row of light has room
-/// for on either side.
-pub const LAYERS: usize = 6;
-const KINDS: usize = 6;
-const MARGIN: usize = 16;
-
-/// A layer in this frame: the foot, in points of the screen; how many of those
-/// its own unit is; how much its threads sag; what the breath does to it; and
-/// which threads are its own.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct Layer {
-    pub foot: V2,
-    pub size: f32,
-    pub sag: f32,
-    pub breath: f32,
-    pub sway: f32,
-    pub first: i32,
-    pub many: i32,
-}
-
-/// The threads of a song: the sine and the cosine of the angle each is let go
-/// at, how long it is, and how much of an angle it keeps to on either side.
-#[derive(Default)]
-pub struct Threads {
-    pub sine: Vec<f32>,
-    pub cosine: Vec<f32>,
-    pub longs: Vec<f32>,
-    pub low: Vec<f32>,
-    pub high: Vec<f32>,
-}
-
-/// What is asked of a thread near the foot.
-#[repr(C, align(16))]
-#[derive(Clone, Copy, Default)]
-pub struct Spot {
-    pub angle: f32,
-    pub over_long: f32,
-    pub none: [f32; 2],
-    pub color: [f32; 4],
-}
-
-#[repr(C)]
-struct ThreadsTold {
-    sine: *const f32,
-    cosine: *const f32,
-    longs: *const f32,
-    low: *const f32,
-    high: *const f32,
-}
-
-#[repr(C)]
-struct FrameTold {
-    layers: *const Layer,
-    of: ThreadsTold,
-    wide: i32,
-    high: i32,
-    step: f32,
-    clear: f32,
-    steep: f32,
-    lift: i32,
-    before: i32,
-    nodes: i32,
-}
-
-#[repr(C)]
-struct ListsTold {
-    ends: *mut i32,
-    rooms: *mut i32,
-    room: *mut i16,
-    all: i32,
-    used: i32,
-    lasts: *mut Last,
-    many: i32,
-}
-
-#[repr(C)]
-struct LightTold {
-    of: *mut i16,
-    apart: i32,
-}
-
-/// The screen: how many points it has each way, and how much of one of
-/// Sonora's units each is.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Screen {
-    pub wide: usize,
-    pub high: usize,
-    pub step: f32,
-}
+/// How many fans of threads there are.
+pub const FANS: usize = 12;
+/// How many points more than the screen has a row of light has room for on
+/// either side: what sticks out is painted there.
+pub const MARGIN: usize = 40;
 
 /// Eight numbers, as the vector unit reads them soonest.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
-pub struct Eight([i16; 8]);
+pub struct Eight(pub [i16; 8]);
 
-/// Makes room for so many, and for no more than that.
-fn lengthen(out: &mut Vec<Eight>, to: usize) {
-    out.reserve_exact(to.saturating_sub(out.len()));
-    out.resize(to.max(out.len()), Eight::default());
-}
-
-/// The last of a thread by the curve that none gets past.
+/// Eight pieces of threads that go down more than across.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Last {
-    which: i32,
-    layer: i32,
-    from: f32,
-    top: i32,
-    bottom: i32,
-    left: f32,
-    right: f32,
+pub struct Steep {
+    pub across: [Eight; 2],
+    pub down: [Eight; 2],
+    pub lean: [Eight; 2],
+    pub much: [Eight; 2],
+    pub bow: Eight,
+    pub on: Eight,
+    pub rows: Eight,
+    pub whose: Eight,
 }
 
-/// All of a frame but what is painted: the layers, the threads, and the screen.
-pub struct Scene<'a> {
-    pub layers: &'a [Layer; LAYERS],
-    pub threads: &'a Threads,
-    pub screen: Screen,
-}
-
-impl Scene<'_> {
-    /// (`clear` is within how many points of the foot threads are not followed.)
-    fn told(&self, clear: f32) -> FrameTold {
-        let Scene { layers, threads, screen } = self;
-        let many = threads.sine.len();
-        assert!([&threads.cosine, &threads.longs, &threads.low, &threads.high].iter().all(|of| of.len() == many) && many < 1 << 15);
-        assert!(layers.iter().all(|layer| layer.first >= 0 && layer.many >= 0 && (layer.first + layer.many) as usize <= many));
-        // A window of eight points shows all of a thread that goes no further
-        // across than this for each point down.
-        let steep = ((screen.step * 4.0 / 1.72).powi(2) - 1.0).max(0.3).sqrt().min(2.3);
-        // How far off a thread a point is for each one on: there is room for
-        // some nine units, and for more where points are further apart.
-        let lift = (screen.step / 1.25).log2().ceil().max(0.0) as i32;
-        let of = ThreadsTold { sine: threads.sine.as_ptr(), cosine: threads.cosine.as_ptr(), longs: threads.longs.as_ptr(), low: threads.low.as_ptr(), high: threads.high.as_ptr() };
-        let before = ((layers[0].foot.x / 8.0).ceil() as i32 + 8) * 8;
-        FrameTold { layers: layers.as_ptr(), of, wide: screen.wide as i32, high: screen.high as i32, step: screen.step, clear, steep, lift, before, nodes: (screen.wide.div_ceil(8) + 20) as i32 }
-    }
-
-    fn bands(&self) -> usize {
-        self.screen.high.div_ceil(8)
-    }
-
-    /// Follows all threads as they hang without any breath, as pieces in lists
-    /// for every eight rows.
-    pub fn hang(&self, clear: f32) -> Hung {
-        let bands = self.bands();
-        let mut hung = Hung { ends: vec![-1; 2 * LAYERS * KINDS * bands], rooms: vec![0; bands], room: vec![Eight::default(); 1 << 14], lasts: vec![Last::default(); self.threads.sine.len()] };
-        let told = self.told(clear);
-        loop {
-            let mut to = ListsTold { ends: hung.ends.as_mut_ptr(), rooms: hung.rooms.as_mut_ptr(), room: hung.room.as_mut_ptr().cast(), all: hung.room.len() as i32, used: 0, lasts: hung.lasts.as_mut_ptr(), many: 0 };
-            // SAFETY: there is room for as many ends as there are lists, for
-            // how much each eight rows take, for the last of every thread, and
-            // for as many eights as it is told; and it says how many it would
-            // have needed.
-            let used = unsafe { sonora_fiberoptic_follow(&told, &mut to) } as usize;
-            let fits = used <= hung.room.len();
-            hung.lasts.truncate(if fits { to.many as usize } else { self.threads.sine.len() });
-            hung.room.resize(used, Eight::default());
-            if fits {
-                let mut in_order = vec![Eight::default(); used];
-                to.room = hung.room.as_mut_ptr().cast();
-                // SAFETY: the lists are as they were just made, and what is
-                // written takes as much room as what is read.
-                unsafe { sonora_fiberoptic_in_order(&told, &mut to, in_order.as_mut_ptr().cast()) };
-                hung.room = in_order;
-                return hung;
-            }
-        }
-    }
-
-    /// How far the breath takes everything aside in this frame.
-    pub fn sway(&self, out: &mut Vec<i16>) {
-        let told = self.told(0.0);
-        out.resize(2 * LAYERS * told.nodes as usize, 0);
-        // SAFETY: there is room for two numbers at each place of each layer.
-        unsafe { sonora_fiberoptic_sway(&told, out.as_mut_ptr()) };
-    }
-
-    /// Eight rows' pieces, as the breath has them now. `colors` are four
-    /// numbers of each thread.
-    pub fn sweep(&self, hung: &Hung, sway: &[i16], colors: &[[i16; 4]], band: usize, out: &mut Vec<Eight>) {
-        let told = self.told(0.0);
-        assert!(hung.ends.len() == 2 * LAYERS * KINDS * self.bands() && sway.len() == 2 * LAYERS * told.nodes as usize && colors.len() == self.threads.sine.len());
-        let room = 8 + hung.rooms[band] as usize;
-        lengthen(out, room);
-        let mut lists = hung.told();
-        // SAFETY: the lists are as `hang` left them for this screen, and say
-        // how much room these eight rows take.
-        unsafe { sonora_fiberoptic_swept(&told, &mut lists, sway.as_ptr(), colors.as_ptr().cast(), band as i32, out.as_mut_ptr().cast()) };
-    }
-}
-
-/// The pieces of all threads, as long as the foot stays where it is.
-pub struct Hung {
-    ends: Vec<i32>,
-    rooms: Vec<i32>,
-    room: Vec<Eight>,
-    lasts: Vec<Last>,
-}
-
-impl Hung {
-    fn told(&self) -> ListsTold {
-        ListsTold { ends: self.ends.as_ptr().cast_mut(), rooms: self.rooms.as_ptr().cast_mut(), room: self.room.as_ptr().cast_mut().cast(), all: self.room.len() as i32, used: 0, lasts: self.lasts.as_ptr().cast_mut(), many: self.lasts.len() as i32 }
-    }
-}
-
-/// The end of a thread (`struct end` in the C, field for field).
-#[repr(C, align(16))]
+/// Eight of those that go across.
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct End {
-    grows: [[f32; 4]; 6],
-    at: [f32; 16],
-    lights: [[i16; 4]; 3],
-    top: i16,
-    bottom: i16,
-    which: i32,
-    layer: i32,
-    rows: i32,
-    last: i32,
+pub struct Level {
+    pub across: [Eight; 2],
+    pub down: [Eight; 2],
+    pub row: [Eight; 2],
+    pub much: [Eight; 2],
+    pub bow: Eight,
+    pub lean: Eight,
+    pub whose: Eight,
+    pub none: Eight,
 }
 
-/// The ends of threads that can be seen, and which of them each eight rows
-/// have to do with, one eight after another.
-#[derive(Default)]
-pub struct Ends {
-    all: Vec<End>,
-    rows: Vec<[i16; 2]>,
-    from: Vec<usize>,
-    which: Vec<u16>,
+/// Eight pieces that are the same in kind, whose numbers can be had one by one.
+pub trait Pieces: Copy + Default {
+    fn across(&self) -> &[Eight; 2];
+    fn whose(&self) -> &Eight;
 }
-
-impl Ends {
-    /// `hues` has a color for each thread, `shines` how much of its light it
-    /// has now, and `more` is how much stronger the music makes all of them.
-    pub fn find(&mut self, scene: &Scene, hung: &Hung, hues: &[[f32; 4]], shines: &[f32], more: f32) {
-        let many = scene.threads.sine.len();
-        assert!(hues.len() == many && shines.len() == many && hung.lasts.len() <= many);
-        self.all.resize(2 * many, End::default());
-        let told = scene.told(0.0);
-        loop {
-            let mut used = 0;
-            // SAFETY: there is room for two of every thread, and for as many
-            // rows as it is told; and it says how many it wanted.
-            let found = unsafe { sonora_fiberoptic_ends(&told, hung.lasts.as_ptr(), hung.lasts.len() as i32, hues.as_ptr().cast(), shines.as_ptr(), more, self.all.as_mut_ptr(), self.rows.as_mut_ptr(), self.rows.len() as i32, &mut used) };
-            if used as usize <= self.rows.len() {
-                self.all.truncate(found as usize);
-                break;
-            }
-            self.rows.resize(used as usize * 5 / 4, [0; 2]);
-        }
-        let bands = scene.bands();
-        let rows = |end: &End| (end.top as usize / 8, end.bottom as usize / 8 + 1);
-        self.from.clear();
-        self.from.resize(bands + 2, 0);
-        for end in &self.all {
-            let (from, until) = rows(end);
-            (from..until).for_each(|band| self.from[band + 2] += 1);
-        }
-        (2..bands + 2).for_each(|n| self.from[n] += self.from[n - 1]);
-        self.which.resize(self.from[bands + 1], 0);
-        for (n, end) in self.all.iter().enumerate() {
-            let (from, until) = rows(end);
-            for band in from..until {
-                self.which[self.from[band + 1]] = n as u16;
-                self.from[band + 1] += 1;
-            }
-        }
+impl Pieces for Steep {
+    fn across(&self) -> &[Eight; 2] {
+        &self.across
+    }
+    fn whose(&self) -> &Eight {
+        &self.whose
+    }
+}
+impl Pieces for Level {
+    fn across(&self) -> &[Eight; 2] {
+        &self.across
+    }
+    fn whose(&self) -> &Eight {
+        &self.whose
     }
 }
 
-impl Scene<'_> {
-    /// What is seen of the ends in each of eight rows.
-    pub fn see(&self, ends: &Ends, band: usize, out: &mut Vec<Eight>) {
-        let told = self.told(0.0);
-        assert!(ends.from.len() == self.bands() + 2);
-        let which = &ends.which[ends.from[band]..ends.from[band + 1]];
-        loop {
-            // SAFETY: `which` are of these ends, and it keeps to the room it
-            // is told there is, or says how much it wants.
-            let wanted = unsafe { sonora_fiberoptic_seen(&told, ends.all.as_ptr(), which.as_ptr(), which.len() as i32, band as i32, out.as_mut_ptr().cast(), out.len() as i32) } as usize;
-            if wanted <= out.len() {
-                return;
-            }
-            lengthen(out, wanted);
+/// The pieces of every eight rows and each fan, one list after another.
+pub struct Cut<T> {
+    of: Vec<T>,
+    reach: Vec<[i16; 2]>,
+    from: Vec<i32>,
+}
+
+#[repr(C)]
+struct CutTold {
+    of: *const std::ffi::c_void,
+    reach: *const [i16; 2],
+    from: *const i32,
+}
+
+impl<T: Pieces> Cut<T> {
+    /// `pieces` are in the order they were found in, each with the list it is
+    /// for; `put` writes one to its place among eight.
+    pub fn new<P>(lists: usize, pieces: &[(u16, P)], put: impl Fn(&mut T, usize, &P)) -> Cut<T> {
+        let mut from = vec![0i32; lists + 1];
+        for (list, _) in pieces {
+            from[*list as usize + 1] += 1;
         }
+        for n in 0..lists {
+            from[n + 1] = from[n] + (from[n + 1] + 7) / 8;
+        }
+        let many = from[lists] as usize;
+        let mut cut = Cut { of: vec![T::default(); many], reach: vec![[i16::MAX, i16::MIN]; many], from };
+        let mut used: Vec<i32> = cut.from.iter().map(|n| n * 8).collect();
+        for (list, piece) in pieces {
+            let (n, i) = (used[*list as usize] as usize / 8, used[*list as usize] as usize % 8);
+            used[*list as usize] += 1;
+            put(&mut cut.of[n], i, piece);
+            for end in 0..2 {
+                let at = cut.of[n].across()[end].0[i];
+                cut.reach[n] = [cut.reach[n][0].min(at), cut.reach[n][1].max(at)];
+            }
+        }
+        cut
+    }
+
+    fn told(&self) -> CutTold {
+        CutTold { of: self.of.as_ptr().cast(), reach: self.reach.as_ptr(), from: self.from.as_ptr() }
+    }
+
+    /// Whether all of them are of so many threads, in so many lists.
+    fn are_of(&self, threads: usize, lists: usize) -> bool {
+        self.from.len() == lists + 1 && self.of.iter().all(|of| of.whose().0.iter().all(|n| (0..threads as i32).contains(&(*n as i32))))
+    }
+}
+
+/// A fan as it is now (`struct fan` in the C, field for field).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Fan {
+    pub foot: i32,
+    pub wide: i16,
+    pub spread: i16,
+    pub bend: i16,
+    pub push: i16,
+    pub side: i16,
+    pub flat: i16,
+    pub shown: i16,
+    pub less: i16,
+    pub least: i16,
+    pub most: i16,
+}
+
+/// The end of a thread: where it is, in 32nds of a point, and the colors of
+/// its glow and of its spark.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct End {
+    pub across: i32,
+    pub down: i32,
+    pub glow: [i16; 4],
+    pub spark: [i16; 4],
+}
+
+const PHASES: usize = 32;
+const NARROWS: usize = 8;
+const WIDES: usize = 12;
+const BROADS: usize = 14;
+const GLOWS: usize = 96;
+
+/// How much light there is about a thread and about its end, for a screen whose
+/// points are so far apart (`struct tables` in the C, field for field).
+#[repr(C, align(16))]
+pub struct Tables {
+    narrow: [[[i16; 4]; PHASES]; NARROWS],
+    wide: [[[i16; 8]; PHASES]; WIDES],
+    broad: [[[i16; 16]; 8]; BROADS],
+    glow: [[[i16; 48]; 4]; GLOWS],
+    across: [[i16; 8]; PHASES],
+    down: [i16; 4 * PHASES],
+    glows: [u8; GLOWS],
+    off: [u8; 32],
+    reach: f32,
+    narrows: i32,
+    wides: i32,
+    far: i32,
+}
+
+/// How many rows a thread that goes across is seen on either side of its own.
+pub fn reach(step: f32) -> f32 {
+    1.81 / step
+}
+
+impl Tables {
+    pub fn new(step: f32) -> Box<Tables> {
+        let part = |v: f32| (v * 32767.0 + 0.5) as i16;
+        // A thread's light by how far off it a point is, and how far that is
+        // for one so far across, where it goes so far across for each down.
+        let thread = |across: f32, lean: f32| (-(across * step).powi(2) / 0.5 / (1.0 + lean * lean)).exp();
+        let at = |phase: usize| (phase as f32 + 0.5) / PHASES as f32;
+        let narrow = std::array::from_fn(|n| std::array::from_fn(|p| std::array::from_fn(|k| part(thread(k as f32 - 1.0 - at(p), (n as f32 + 0.5) / 8.0)))));
+        let wide = std::array::from_fn(|n| std::array::from_fn(|p| std::array::from_fn(|k| part(thread(k as f32 - 3.0 - at(p), 1.0 + (n as f32 + 0.5) / 4.0)))));
+        let broad = std::array::from_fn(|n| std::array::from_fn(|p| std::array::from_fn(|k| part(thread(k as f32 - 7.0 - (p as f32 + 0.5) / 8.0, 2.5 + (n as f32 + 0.5) / 2.0)))));
+        let far = ((10.0 / step).ceil() as i32).min(24);
+        let glow: [[[i16; 48]; 4]; GLOWS] = std::array::from_fn(|down| std::array::from_fn(|p| std::array::from_fn(|k| {
+            let (x, y) = (k as f32 + 1.0 - far as f32 - p as f32 / 4.0, down as f32 / 4.0);
+            part(((-(x * x + y * y).sqrt() * step / 4.0).exp() - 0.082).max(0.0))
+        })));
+        let glows = std::array::from_fn(|down| (0..6).rev().find(|k| glow[down].iter().any(|of| of[8 * k..8 * k + 8].iter().any(|v| *v > 0))).map_or(0, |last| last as u8 + 1));
+        let spark = |off: f32| part((-(off * step).powi(2) / 2.1).exp());
+        // Up to how far across for each down so many points show all of it.
+        let shows = |points: f32| (256.0 * ((points / 2.0 * step).powi(2) / 2.3 - 1.0).max(0.0).sqrt()) as i32;
+        Box::new(Tables {
+            narrow, wide, broad, glow,
+            across: std::array::from_fn(|p| std::array::from_fn(|k| spark(k as f32 - 3.0 - at(p)))),
+            down: std::array::from_fn(|p| spark(p as f32 / PHASES as f32)),
+            glows,
+            off: std::array::from_fn(|n| (thread(n as f32 / 16.0, 0.0) * 255.0 + 0.5) as u8),
+            reach: reach(step),
+            narrows: shows(4.0).min(256),
+            wides: shows(8.0).min(640),
+            far,
+        })
     }
 }
 
@@ -300,71 +210,113 @@ fn apart(wide: usize) -> usize {
     whole(wide) + 2 * MARGIN
 }
 
+/// The ends that can be seen, and which of them come into each eight rows.
+#[derive(Default)]
+pub struct Ends {
+    all: Vec<End>,
+    from: Vec<u32>,
+    which: Vec<u16>,
+}
+
+impl Ends {
+    /// `deep` is how many rows up and down their glow goes.
+    pub fn new(all: Vec<End>, bands: usize, deep: i32) -> Ends {
+        let rows = |end: &End| {
+            let at = |row: i32| row.div_euclid(8).clamp(0, bands as i32) as usize;
+            at((end.down >> 5) - deep)..at((end.down >> 5) + deep + 9)
+        };
+        let mut from = vec![0; bands + 2];
+        all.iter().flat_map(rows).for_each(|band| from[band + 2] += 1);
+        (2..bands + 2).for_each(|n| from[n] += from[n - 1]);
+        let mut which = vec![0; from[bands + 1] as usize];
+        for (n, end) in all.iter().enumerate() {
+            for band in rows(end) {
+                which[from[band + 1] as usize] = n as u16;
+                from[band + 1] += 1;
+            }
+        }
+        Ends { all, from, which }
+    }
+
+    fn of(&self, band: usize) -> &[u16] {
+        &self.which[self.from[band] as usize..self.from[band + 1] as usize]
+    }
+}
+
+/// All threads of a song, cut into pieces for one place of the foot.
+pub struct Hung {
+    steep: Cut<Steep>,
+    level: Cut<Level>,
+    threads: usize,
+    bands: usize,
+}
+
+impl Hung {
+    pub fn new(steep: Cut<Steep>, level: Cut<Level>, threads: usize, bands: usize) -> Hung {
+        assert!(steep.are_of(threads, FANS * bands) && level.are_of(threads, FANS * bands));
+        // (The rows a piece is in are among the eight it was listed for.)
+        assert!(steep.of.iter().all(|of| of.rows.0.iter().all(|rows| (rows >> 8) >= 0 && (rows >> 8) + (rows & 255) <= 8)));
+        Hung { steep, level, threads, bands }
+    }
+}
+
+/// Everything that eight rows are painted from.
+pub struct Scene<'a> {
+    pub tables: &'a Tables,
+    pub fans: &'a [Fan; FANS],
+    pub hung: &'a Hung,
+    pub colors: &'a [[i16; 4]],
+    pub ends: &'a Ends,
+}
+
+impl Scene<'_> {
+    /// The light of the threads and the glow of their ends in the nth eight
+    /// rows of a screen so wide.
+    pub fn paint(&self, band: usize, wide: usize, light: &mut Vec<i16>) {
+        light.clear();
+        light.resize(24 * apart(wide), 0);
+        let which = self.ends.of(band);
+        assert!(band < self.hung.bands && self.colors.len() == self.hung.threads);
+        // SAFETY: the pieces are of threads that have a color, in rows that are
+        // among these eight; it keeps to the points a row of light has; and
+        // `which` are of these ends.
+        unsafe { sonora_fiberoptic_paint(self.tables, self.fans.as_ptr(), &self.hung.steep.told(), &self.hung.level.told(), self.colors.as_ptr().cast(), self.ends.all.as_ptr(), which.as_ptr(), which.len() as i32, band as i32, whole(wide) as i32, light.as_mut_ptr()) };
+    }
+}
+
 /// What the ground is: its light where there is no glow, and all of the glow.
 pub struct Ground {
     pub dark: [i16; 4],
     pub glow: [i16; 4],
 }
 
-/// What a row is made of. `swept` and `seen` are what `sweep` and `see` made of
-/// the eight it is one of; `spots` are what is asked of the threads near the
-/// foot, up to `near` points from it, with how many each layer has to half a
-/// round and which it begins with; and `ground` is four rows of what is known
-/// at every eighth point.
-pub struct Line<'a> {
-    pub scene: Scene<'a>,
-    pub swept: &'a [Eight],
-    pub seen: &'a [Eight],
-    pub ends: &'a Ends,
-    pub spots: &'a [Spot],
-    pub begins: &'a [i32; LAYERS],
-    pub manies: &'a [f32; LAYERS],
-    pub near: f32,
-    pub ground: &'a [i16],
-    pub of: &'a Ground,
-}
+/// Room for a row's sparks, and which eights of points there are any in. Every
+/// row leaves it dark.
+#[derive(Default)]
+pub struct Sparks(Vec<i16>, Vec<u8>);
 
-impl Line<'_> {
-    /// Row `y` of the screen. `light` is room to work in, which every row
-    /// leaves dark.
-    pub fn draw(&self, stage: &Stage, y: usize, light: &mut Vec<i16>, rgba: &mut [u8]) {
-        let screen = self.scene.screen;
-        let apart = apart(screen.wide);
-        if light.len() != 6 * apart {
-            light.clear();
-            light.resize(6 * apart, 0);
-        }
-        let light = light.as_mut_ptr();
-        let told = self.scene.told(0.0);
-        let held = Held::of(stage);
-        assert!(y < screen.high && self.spots.len() == self.scene.threads.sine.len() && self.swept.len() >= 8 && self.seen.len() >= 12);
-        assert!(self.ground.len() >= 4 * (whole(screen.wide) / 8 + 1));
-        fill(rgba, |rgba| {
-            assert!(rgba.len() / 4 == whole(screen.wide));
-            // SAFETY: the pieces and the ends are as `sweep` and `see` left them
-            // for these eight rows of this screen, and there are three rows
-            // of light, and three of what shines, with room on either side
-            // for what sticks out.
-            unsafe {
-                let light = || LightTold { of: light.add(MARGIN), apart: apart as i32 };
-                sonora_fiberoptic_threads(&told, self.swept.as_ptr().cast(), y as i32, light());
-                sonora_fiberoptic_foot(&told, self.spots.as_ptr(), self.begins.as_ptr(), self.manies.as_ptr(), self.near, y as i32, light());
-                sonora_fiberoptic_shine(&told, self.ends.all.as_ptr(), self.ends.rows.as_ptr(), self.seen.as_ptr().cast(), y as i32, light());
-                sonora_fiberoptic_finish(shown_table().as_ptr(), &bound(stage, &held), self.ground.as_ptr(), (self.ground.len() / 4) as i32, self.of.dark.as_ptr(), self.of.glow.as_ptr(), light(), whole(screen.wide) as i32, rgba.as_mut_ptr());
-            }
-        });
+/// Row `y` of the screen, from the light `paint` made of the eight it is one
+/// of. `known` is four rows of what is known of the ground at every eighth
+/// point.
+pub fn show(stage: &Stage, y: usize, scene: &Scene, light: &[i16], ground: &Ground, known: &[i16], room: &mut Sparks, rgba: &mut [u8]) {
+    let wide = stage.screen.0 as usize;
+    let (apart, held, which) = (apart(wide), Held::of(stage), scene.ends.of(y / 8));
+    if room.0.len() != 3 * apart {
+        *room = Sparks(vec![0; 3 * apart], vec![0; apart / 8]);
     }
+    assert!(light.len() == 24 * apart && known.len() >= 4 * (whole(wide) / 8 + 1));
+    fill(rgba, |rgba| {
+        assert!(rgba.len() / 4 == whole(wide));
+        // SAFETY: there are three rows of light for each of eight, three for
+        // sparks, and a mark for every eight points of one; `which` are of
+        // these ends; and the ground is known at one more than every eighth.
+        unsafe {
+            sonora_fiberoptic_show(shown_table().as_ptr(), &bound(stage, &held), scene.tables, known.as_ptr(), (known.len() / 4) as i32, ground.dark.as_ptr(), ground.glow.as_ptr(), light.as_ptr(), scene.ends.all.as_ptr(), which.as_ptr(), which.len() as i32, y as i32, whole(wide) as i32, room.0.as_mut_ptr(), room.1.as_mut_ptr(), rgba.as_mut_ptr());
+        }
+    });
 }
 
 unsafe extern "C" {
-    fn sonora_fiberoptic_follow(told: *const FrameTold, to: *mut ListsTold) -> i32;
-    fn sonora_fiberoptic_in_order(told: *const FrameTold, lists: *mut ListsTold, out: *mut i16);
-    fn sonora_fiberoptic_sway(told: *const FrameTold, out: *mut i16);
-    fn sonora_fiberoptic_swept(told: *const FrameTold, lists: *const ListsTold, sway: *const i16, colors: *const i16, band: i32, out: *mut i16);
-    fn sonora_fiberoptic_ends(told: *const FrameTold, lasts: *const Last, lasting: i32, hues: *const f32, shines: *const f32, more: f32, out: *mut End, rows: *mut [i16; 2], room: i32, used: *mut i32) -> i32;
-    fn sonora_fiberoptic_threads(told: *const FrameTold, swept: *const i16, row: i32, light: LightTold);
-    fn sonora_fiberoptic_foot(told: *const FrameTold, spots: *const Spot, begins: *const i32, manies: *const f32, near: f32, row: i32, light: LightTold);
-    fn sonora_fiberoptic_seen(told: *const FrameTold, ends: *const End, which: *const u16, many: i32, band: i32, out: *mut i32, room: i32) -> i32;
-    fn sonora_fiberoptic_shine(told: *const FrameTold, ends: *const End, rows: *const [i16; 2], seen: *const i32, row: i32, light: LightTold);
-    fn sonora_fiberoptic_finish(shown: *const u8, bound: *const Bound, ground: *const i16, apart: i32, dark: *const i16, glow: *const i16, light: LightTold, many: i32, rgba: *mut u8);
+    fn sonora_fiberoptic_paint(t: *const Tables, fans: *const Fan, steep: *const CutTold, level: *const CutTold, colors: *const i16, ends: *const End, which: *const u16, many: i32, band: i32, wide: i32, light: *mut i16);
+    fn sonora_fiberoptic_show(shown: *const u8, bound: *const Bound, t: *const Tables, ground: *const i16, known: i32, dark: *const i16, glow: *const i16, light: *const i16, ends: *const End, which: *const u16, some: i32, row: i32, many: i32, sparks: *mut i16, marks: *mut u8, rgba: *mut u8);
 }

@@ -35,6 +35,9 @@ const SHEET_H: f32 = 46.0;
 /// With Home on the ring: the ring's middle across the screen (CR300's,
 /// at four fifths), and where the list beside it begins.
 const RING_AT: f32 = 152.0 * 0.8;
+fn ring_middle() -> f32 {
+    STATUS_H + (screen_h() - STATUS_H) / 2.0
+}
 const RING_LIST_AT: f32 = 244.0;
 /// Where the list begins on a page with a column at its left: a
 /// setting's words, or what a room is made of.
@@ -45,6 +48,13 @@ pub(crate) const SIDE_TEXT: f32 = 1.1;
 mod now;
 
 impl App {
+    /// Where the cover among the rooms at Home is, if that is on the screen: its
+    /// middle and half its side.
+    pub(crate) fn home_cover_place(&self) -> Option<(f32, f32, f32)> {
+        let side = if self.rings_split() { crate::ring::COVER_SPLIT } else { crate::ring::COVER };
+        (self.ring_shown() && !self.connecting_shown()).then(|| (RING_AT, ring_middle(), side / 2.0))
+    }
+
     pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts) {
         list.clear();
         list.gradient(Rect::new(0.0, 0.0, screen_w(), screen_h()), self.style().ground_top, self.style().ground_bottom);
@@ -62,6 +72,9 @@ impl App {
                 list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), was, veil);
             }
             list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), frame, fade * veil);
+            if let Some((left, k)) = self.motion_left() {
+                list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), left, k * veil);
+            }
         } else if self.images.contains(backdrop(index)) {
             list.image(Rect::new(0.0, 0.0, screen_w(), screen_h()), backdrop(index), 1.0);
         }
@@ -96,9 +109,7 @@ impl App {
                 if self.ring_shown() {
                     // The ring at the left, the rooms beside it.
                     let view = self.ring_view();
-                    let area_top = crate::list::STATUS_H;
-                    let cy = area_top + (screen_h() - area_top) / 2.0;
-                    self.home.draw(list, &view, style, &self.images, RING_AT, cy, RING_LIST_AT + 12.0);
+                    self.home.draw(list, &view, style, &self.images, RING_AT, ring_middle(), RING_LIST_AT + 12.0);
                     screen.draw_from(list, fonts, style, &self.images, id, RING_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
                 } else if !words.is_empty() || screen.entries.iter().any(|e| !e.say.is_empty()) {
                     // A page whose settings say what they do: the words of

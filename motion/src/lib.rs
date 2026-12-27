@@ -7,12 +7,12 @@
 //! The Mali-400 can't run them as written (its fragment shaders have no
 //! high-precision float), so they are drawn on the processor.
 //!
-//! Most of those that move are written for it by hand (`pictures/`): they
-//! draw a whole row at a time, and work out only once what its points, or one
-//! frame and the next, have in common. The others are turned into C from
-//! Sonora's source whenever Sonora is taken (scripts/glsl-to-c.mjs), into
-//! `made/`, which is not committed, and the processor's vector unit draws
-//! four points of them at a time.
+//! Those that move are written for it by hand (`pictures/`): they draw a
+//! whole row at a time, and work out only once what its points, or one frame
+//! and the next, have in common. The still ones, and a new one that moves
+//! until it is written, are turned into C from Sonora's source whenever Sonora
+//! is taken (scripts/glsl-to-c.mjs), into `made/`, which is not committed, and
+//! the processor's vector unit draws four points of them at a time.
 //!
 //! This is a crate of its own so that a change to the interface does not
 //! compile them all again.

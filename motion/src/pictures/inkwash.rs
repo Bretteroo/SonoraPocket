@@ -42,6 +42,9 @@ fn place(v: f32) -> i16 {
     floor(v * 256.0) as i32 as i16
 }
 
+/// How far the hills slide in a second, the nearest the most.
+const SLIDE: f32 = 6.0;
+
 /// How far along a thing is that is begun at `a` and done at `b`.
 fn done(now: f32, a: f32, b: f32) -> f32 {
     clamp((now - a) / (b - a), 0.0, 1.0)
@@ -79,7 +82,7 @@ impl Turn {
             // One of those standing in view as its turn comes.
             w if w < 0.44 => {
                 let rank = floor(hash1(n + 11.3) * 3.999);
-                let mut hill = floor((hash1(n + 23.7) * 800.0 + 0.7 * (64.0 + n * TURN) * (0.4 + 0.3 * rank)) / (74.0 + 22.0 * rank));
+                let mut hill = floor((hash1(n + 23.7) * 800.0 + SLIDE * (64.0 + n * TURN) * (0.4 + 0.3 * rank)) / (74.0 + 22.0 * rank));
                 for _ in 0..3 {
                     if numbers(stage, rank, hill).x < 0.22 {
                         hill += 1.0;
@@ -278,7 +281,7 @@ fn shapes() -> &'static Shapes {
 pub fn prepare(stage: &Stage) -> Prep {
     let t = stage.time;
     let turn = Turn::of(stage);
-    let wind = 0.5 * (t * 0.6).fsin() + 0.3 * (t * 1.3 + 1.0).fsin() + 0.8 * stage.mv[2];
+    let wind = 0.85 * (t * 0.8).fsin() + 0.5 * (t * 1.7 + 1.0).fsin() + 0.8 * stage.mv[2];
     let its = floor(hash1(turn.n + 31.0) * 2.999);
     // (Where the paper begins: a leaf that ends before that is not seen.)
     let from = stage.to_sonora(0.0, 0.0) + 0.5 * stage.pan;
@@ -299,7 +302,7 @@ pub fn prepare(stage: &Stage) -> Prep {
             let h = clamp((460.0 - jy) / 460.0, 0.0, 1.2);
             let joint = v2(stalk(k, h, wind), jy);
             for f in [0.0, 1.0, 2.0, 3.0, 4.0] {
-                let a = 0.5 + 0.5 * f + 0.4 * (n * 3.0 + f * 1.7).sin() + 0.12 * wind * (1.0 + 0.2 * f) + if f > 2.5 { 2.1 } else { 0.0 };
+                let a = 0.5 + 0.5 * f + 0.4 * (n * 3.0 + f * 1.7).sin() + 0.17 * wind * (1.0 + 0.2 * f) + if f > 2.5 { 2.1 } else { 0.0 };
                 let pull = done(since, 2.0 + 1.9 * h + 0.18 * f, 2.35 + 1.9 * h + 0.18 * f);
                 // Those that hang are shorter.
                 let long = (50.0 + 12.0 * (f * 2.3 + n).sin()) * (1.0 - 0.42 * a.sin().abs()) * pull.sqrt();
@@ -319,7 +322,7 @@ pub fn prepare(stage: &Stage) -> Prep {
         Cane { k, grown: 1.3 * done(since, 0.0, 2.7), its, leaves }
     });
     // Geese, in a line, not a straight one, about once a minute.
-    let geese = (0..7).map(|k| k as f32).map(|k| (v2(850.0 - 46.0 * modf(t + 14.0, 57.0) + 21.0 * (k - 2.0).abs() + 3.0 * (k * 3.0).sin(), 66.0 + 10.0 * k + 4.0 * (t * 0.5 + 0.6 * k).sin()), (t * 4.0 - 0.8 * k).sin())).collect();
+    let geese = (0..7).map(|k| k as f32).map(|k| (v2(850.0 - 54.0 * modf(t + 14.0, 37.0) + 21.0 * (k - 2.0).abs() + 3.0 * (k * 3.0).sin(), 66.0 + 10.0 * k + 4.0 * (t * 0.5 + 0.6 * k).sin()), (t * 4.0 - 0.8 * k).sin())).collect();
     prepared(Frame { turn, wind, canes, geese, across: OnceLock::new() })
 }
 
@@ -337,7 +340,7 @@ fn ranks(stage: &Stage, turn: &Turn, x: f32, step: f32, many: usize) -> [Rank; 4
     let fields = Fields::new(stage);
     std::array::from_fn(|n| {
         let f = n as f32;
-        let slid = stage.pan * (0.05 + 0.06 * f) + v2(0.7 * t * (0.4 + 0.3 * f), 0.0);
+        let slid = stage.pan * (0.05 + 0.06 * f) + v2(SLIDE * t * (0.4 + 0.3 * f), 0.0);
         let first = x + slid.x;
         let last = first + many as f32 * step;
         let mine = match turn.whose {
@@ -351,7 +354,7 @@ fn ranks(stage: &Stage, turn: &Turn, x: f32, step: f32, many: usize) -> [Rank; 4
                 _ => {
                     // (It slides one way, and a little to either side as pages
                     // are gone into.)
-                    let new = Arc::new(Skyline::new(stage, f, mine, floor(first) - 24.0, last + 72.0));
+                    let new = Arc::new(Skyline::new(stage, f, mine, floor(first) - 24.0, last + 144.0));
                     if kept.replace(new.clone()).is_none() {
                         keeping(&SKYLINES[n]);
                     }
@@ -360,7 +363,7 @@ fn ranks(stage: &Stage, turn: &Turn, x: f32, step: f32, many: usize) -> [Rank; 4
             }
         };
         // The mist, which slides the other way over the hills, and up.
-        let seen = v2(first * 0.0056 - 0.045 * t + 3.0 * f, (236.0 + 37.0 * f - 290.0) * 0.015 + 0.012 * t + 3.0 * f) / MIST;
+        let seen = v2(first * 0.0056 - 0.11 * t + 3.0 * f, (236.0 + 37.0 * f - 290.0) * 0.015 + 0.03 * t + 3.0 * f) / MIST;
         let across = whole((many as f32 * step * 0.0056 / MIST.x) as usize + 26);
         let mist = {
             let mut kept = MISTS[n].lock().unwrap_or_else(PoisonError::into_inner);
@@ -496,8 +499,8 @@ fn river(stage: &Stage, turn: &Turn, fields: &Fields, strip: &Strip, ink: &mut [
     let x = strip.x + slid.x;
     let band = floor(o / 17.0);
     let (mut banks, mut mist) = (vec![0.0; many], vec![0.0; many]);
-    fields.noise(v2(x * 0.0072 + 0.02 * t + 3.0 * band, band * 5.0), v2(step * 0.0072, 0.0), &mut banks);
-    fields.noise(v2(x * 0.01 - 0.03 * t, o * 0.06), v2(step * 0.01, 0.0), &mut mist);
+    fields.noise(v2(x * 0.0072 + 0.06 * t + 3.0 * band, band * 5.0), v2(step * 0.0072, 0.0), &mut banks);
+    fields.noise(v2(x * 0.01 - 0.08 * t, o * 0.06), v2(step * 0.01, 0.0), &mut mist);
     let mine = turn.whose == Whose::River;
     let (drawn, washed) = if mine { (done(turn.now, 0.45 * band, 1.8 + 0.45 * band), done(turn.now, 0.5, 3.0)) } else { (1.0, 1.0) };
     let left = turn.left(Whose::River, fields, strip.y, strip.x, step, many);
@@ -505,7 +508,7 @@ fn river(stage: &Stage, turn: &Turn, fields: &Fields, strip: &Strip, ink: &mut [
         let x = x + n as f32 * step;
         let left = left.as_ref().map_or(1.0, |left| left[n]);
         // How far the nearest stroke is.
-        let v = fract(o / 17.0 + 0.12 * (x * 0.012 + band * 2.0 + 0.3 * t).fsin());
+        let v = fract(o / 17.0 + 0.12 * (x * 0.012 + band * 2.0 + 0.9 * t).fsin());
         let off = 17.0 * min(v, 1.0 - v);
         let stroke = if off < 1.5 { 0.24 * left * smoothstep(0.0, 70.0, 900.0 * drawn - x) * smoothstep(0.52, 0.72, banks[n]) * smoothstep(1.5, 0.2, off) * smoothstep(-8.0, 6.0, o) } else { 0.0 };
         (part(stroke), part(max(0.09 * smoothstep(0.5, 0.8, mist[n]) * (1.0 - o / 98.0) * left * washed, 0.0)))
@@ -518,12 +521,12 @@ fn river(stage: &Stage, turn: &Turn, fields: &Fields, strip: &Strip, ink: &mut [
 /// watching to see that he doesn't.
 fn boat(stage: &Stage, turn: &Turn, fields: &Fields, strip: &Strip, wet: &[u8], ink: &mut [i16]) {
     let t = stage.time;
-    let at = v2(168.0 + 40.0 * (t * 0.043).fsin(), 386.0 + 1.3 * (t * 0.9).fsin()) - 0.3 * stage.pan;
+    let at = v2(190.0 + 80.0 * (t * 0.08).fsin(), 386.0 + 1.9 * (t * 1.3).fsin()) - 0.3 * stage.pan;
     let down = strip.y - at.y;
     if !(-41.0..25.0).contains(&down) {
         return;
     }
-    let (sin, cos) = (0.02 * (t * 0.8).fsin()).sin_cos();
+    let (sin, cos) = (0.035 * (t * 1.1).fsin()).sin_cos();
     let pixels = strip.within(at.x - 80.0, at.x + 52.0);
     let left = turn.left(Whose::Boat, fields, strip.y, strip.at(pixels.start), strip.step, pixels.len());
     let reach = (turn.whose == Whose::Boat).then(|| 178.0 * done(turn.now, 0.0, 2.6) - 78.0);
@@ -660,7 +663,7 @@ fn sun(stage: &Stage, turn: &Turn, fields: &Fields, strip: &Strip, clear: &[i16]
     let (mut edge, mut grain, mut mist) = (vec![0.0; many], vec![0.0; many], vec![0.0; many]);
     fields.noise(v2(x - at.x, down) * 0.2, v2(strip.step * 0.2, 0.0), &mut edge);
     fields.noise(v2(x - at.x, down) * 0.13 + 4.0, v2(strip.step * 0.13, 0.0), &mut grain);
-    fields.fbm3(v2(x * 0.004 - 0.03 * stage.time, strip.y * 0.012), v2(strip.step * 0.004, 0.0), &mut mist);
+    fields.fbm3(v2(x * 0.004 - 0.08 * stage.time, strip.y * 0.012), v2(strip.step * 0.004, 0.0), &mut mist);
     let mine = turn.whose == Whose::Sun;
     let left = turn.left(Whose::Sun, fields, strip.y, x, strip.step, many);
     for (n, i) in pixels.enumerate() {
@@ -730,9 +733,9 @@ pub fn row(stage: &Stage, row: &mut Row) {
         if rank.highest + 1.4 < up {
             continue;
         }
-        let v = (q * 0.015 + 0.012 * stage.time + 3.0 * k) / MIST.y - rank.mist.from.1 as f32;
+        let v = (q * 0.015 + 0.03 * stage.time + 3.0 * k) / MIST.y - rank.mist.from.1 as f32;
         let down = (v as usize).min(MIST_DOWN - 2);
-        let at = (((row.x + rank.slid.x) * 0.0056 - 0.045 * stage.time + 3.0 * k) / MIST.x - rank.mist.from.0 as f32) * 256.0;
+        let at = (((row.x + rank.slid.x) * 0.0056 - 0.11 * stage.time + 3.0 * k) / MIST.x - rank.mist.from.0 as f32) * 256.0;
         let mut mist = vec![0; many];
         let line = |n: usize| &rank.mist.all[n * rank.mist.across..][..rank.mist.across];
         between(line(down), line(down + 1), i32::from(part(v - down as f32)), at as usize, (row.step / 8.0 * 256.0 + 0.5) as usize, &mut mist);
