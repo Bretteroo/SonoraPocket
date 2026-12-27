@@ -53,6 +53,7 @@
 pub mod device;
 pub mod audio;
 pub mod backend;
+mod beat;
 pub mod bluetooth;
 pub mod doom;
 pub mod fm;
@@ -89,11 +90,9 @@ use sonora_ui::model::{Event, Request};
 use sonora_ui::sample;
 use sonora_ui::text::Fonts;
 
+use beat::Beat;
 use device::{Ask, Device, Panel, Platform};
 
-/// A frame is drawn this much before it is due, since the wait for it is in
-/// whole milliseconds.
-const EARLY: Duration = Duration::from_millis(1);
 /// How often to look at the battery when nothing happens.
 const LOOK_EVERY: Duration = Duration::from_secs(20);
 /// How often the cable is looked at while the screen is lit, so that its
@@ -521,8 +520,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     let mut inputs = Vec::new();
 
     let started = Instant::now();
-    let mut last_tick = started;
-    let mut next_frame = started;
+    let mut beat = Beat::new(started, display.refresh());
     let mut last_rest = started;
     let mut last_look = started - LOOK_EVERY;
     let mut last_cable = started;
@@ -1033,18 +1031,13 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             fps_count = 0;
             fps_since = now;
         }
-        // No more frames than the owner wants. The panel refreshes a little
-        // faster than 60 times a second, so without this it sets the pace.
-        // A frame's time is counted from when it was due, not from when it
-        // was drawn, or each would be a refresh late.
-        let due = now + EARLY >= next_frame;
+        // A frame for each refresh of the panel at the most, or for each few
+        // of them, as the owner wants.
+        let each = beat.each(app.settings().frame_rate);
         let mut draw = false;
-        if due {
-            let step = Duration::from_secs(1) / u32::from(app.settings().frame_rate.clamp(10, 60));
-            next_frame = if now > next_frame + step { now + step } else { next_frame + step };
-            let dt = (now - last_tick).as_secs_f32();
-            last_tick = now;
+        if let Some(dt) = beat.tick(now, each) {
             app.set_clock(sonora_client::host::now_utc());
+            app.set_refresh(beat.every());
             draw = app.tick(dt);
         }
         // The tick may have asked for pictures or list pages.
@@ -1057,8 +1050,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             let t1 = Instant::now();
             display.draw(&mut frame, app.images());
             let t2 = Instant::now();
-            display.present()?;
+            let came = display.present()?;
             let t3 = Instant::now();
+            beat.shown(came, t3);
             // The backlight follows the picture, so the panel never shows
             // a stale frame.
             panel.set_backlight(true);
@@ -1100,7 +1094,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         let wake = app.wake_in().filter(|_| screen.lit);
         let moving = wake.is_some_and(|w| w < 0.1);
         let mut wait = match wake {
-            Some(seconds) => Duration::from_secs_f32(seconds).max(next_frame.saturating_duration_since(Instant::now())),
+            Some(seconds) => beat.wait(Instant::now(), seconds, each),
             None => IDLE_WAKE,
         };
         if let Some(timer) = key_timer {
@@ -1127,7 +1121,8 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         }
         let mut fds: Vec<libc::pollfd> = keys.fds().chain([wake_read]).map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
         unsafe {
-            libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait.as_millis().max(1) as libc::c_int);
+            // (None at all where the next frame is due already.)
+            libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, if wait.is_zero() { 0 } else { wait.as_millis().max(1) as libc::c_int });
         }
     }
 

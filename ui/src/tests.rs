@@ -1079,17 +1079,27 @@ fn the_clock_follows_the_locale() {
 
 #[test]
 fn power_settings_take_the_frame_rate_from_sixty_to_thirty_to_fifteen_and_back() {
-    let mut app = app();
-    for (row, sub) in [("Settings", "Controller Settings"), ("Controller Settings", "Power Settings"), ("Power Settings", "Maximum Frame Rate")] {
-        focus(&mut app, row);
-        keys(&mut app, &[Input::Select]);
-        assert!(titles(&app).contains(&sub), "{sub}: {:?}", titles(&app));
+    let on = |screen: f32| {
+        let mut app = app();
+        app.set_refresh(1.0 / screen);
+        for (row, sub) in [("Settings", "Controller Settings"), ("Controller Settings", "Power Settings"), ("Power Settings", "Maximum Frame Rate")] {
+            focus(&mut app, row);
+            keys(&mut app, &[Input::Select]);
+            assert!(titles(&app).contains(&sub), "{sub}: {:?}", titles(&app));
+        }
+        focus(&mut app, "Maximum Frame Rate");
+        app
+    };
+    // It says how often that screen shows a frame then, which few do exactly
+    // sixty times a second.
+    for (screen, values) in [(60.0, ["60 fps", "30 fps", "15 fps"]), (64.9, ["65 fps", "32 fps", "16 fps"])] {
+        let mut app = on(screen);
+        for (rate, value) in [60, 30, 15, 60].into_iter().zip(values.into_iter().cycle()) {
+            assert_eq!((app.settings.frame_rate, list(&app).focused().unwrap().value.as_str()), (rate, value));
+            keys(&mut app, &[Input::Select]);
+        }
     }
-    focus(&mut app, "Maximum Frame Rate");
-    for (rate, value) in [(60, "60 fps"), (30, "30 fps"), (15, "15 fps"), (60, "60 fps")] {
-        assert_eq!((app.settings.frame_rate, list(&app).focused().unwrap().value.as_str()), (rate, value));
-        keys(&mut app, &[Input::Select]);
-    }
+    let mut app = on(60.0);
     focus(&mut app, "Battery Percentage");
     for (shown, value) in [(false, "Off"), (true, "On"), (false, "Off")] {
         assert_eq!((app.settings.battery_percent, list(&app).focused().unwrap().value.as_str()), (shown, value));
@@ -2013,13 +2023,16 @@ fn the_screen_is_drawn_no_more_often_than_what_moves_on_it_needs() {
         app
     };
     // On a page where nothing else moves, a still style draws nothing, a
-    // slow picture only for its fade and the light on the arc, and a quick
-    // one as often as the screen can.
+    // slow picture only for its fade and the light on the arc, a quick one for
+    // each of its frames, and one that is quick to draw too as often as the
+    // screen can.
     assert_eq!(four_seconds(&mut app("basic-black")).1, 0);
-    let (_, slow) = four_seconds(&mut app("midnight-silk"));
+    let (_, slow) = four_seconds(&mut app("cumulus"));
     assert!((30..=80).contains(&slow), "{slow}");
     let (_, quick) = four_seconds(&mut app("swell"));
-    assert!(quick >= 200, "{quick}");
+    assert!((110..=130).contains(&quick), "{quick}");
+    let (_, quickest) = four_seconds(&mut app("warp"));
+    assert!(quickest >= 235, "{quickest}");
     // Home, where a room plays: its halo and bars.
     let mut home = app("basic-black");
     keys(&mut home, &[Input::Back]);
@@ -2029,36 +2042,61 @@ fn the_screen_is_drawn_no_more_often_than_what_moves_on_it_needs() {
 }
 
 #[test]
-fn a_picture_moves_on_evenly_however_unevenly_its_frames_get_done() {
-    let mut app = app();
-    app.settings.style = crate::style::ALL.iter().position(|s| s.id == "swell").unwrap();
-    app.draw_motion_apart(2);
-    app.refresh(|_| false);
-    (0..3).for_each(|_| { app.tick(1.0 / 60.0); });
-    // How far the picture on the screen has got: the times between the frames
-    // that are all the way in, and as much of the newest as has faded in.
-    let (mut count, mut base, mut shown, mut still, mut quick) = (0, 0.0, 0.0f32, 0, 0);
-    let mut dice = 12345u32;
-    for i in 0..1200 {
-        // A frame is done at two in five of the drawings, in no order.
-        dice = dice.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-        if (dice >> 16) % 5 < 2 {
-            app.settle_motion();
-        }
-        let before = app.motion_pace().unwrap().1;
-        app.tick(1.0 / 60.0);
-        let (now, period) = app.motion_pace().unwrap();
-        base += if now > count { before } else { 0.0 };
-        count = now;
-        let at = base + app.motion_frame().unwrap().1 * period;
-        if i >= 120 {
-            still += (at - shown < 0.5 / 60.0) as usize;
-            quick += (at - shown > 1.5 / 60.0) as usize;
-        }
-        shown = at;
+fn a_pictures_frames_are_whole_drawings_apart() {
+    // How many refreshes of the screen lie between those of a picture that
+    // can wait so long, and has to, at each of the frame rates.
+    for screen in [60.0, 64.9] {
+        let apart = |wait: f32, least: f32| [60, 30, 15].map(|rate| (crate::app::motion_gap(Some(wait), least, rate, 1.0 / screen).unwrap() * screen).round() as i32);
+        // One that is quick to draw comes with each drawing, and the others
+        // with each second or third.
+        assert_eq!(apart(0.01, 0.0), [1, 2, 4]);
+        assert_eq!(apart(0.01, 0.03), [2, 4, 8]);
+        assert_eq!(apart(0.01, 0.046), [3, 6, 12]);
+        // One that moves slowly, no more often than it needs.
+        assert_eq!(apart(0.125, 0.03)[0], (0.125 * screen + 0.1) as i32);
+        assert!(apart(1.0, 0.0).iter().all(|&n| (60..=65).contains(&n)));
     }
-    // (Shown as each is done, it stood still 338 times and jumped 145 times.)
-    assert!(count > 200 && still < 100 && quick < 10, "{count} frames, still {still} times and quick {quick} times of 1080");
+    // The sooner the better, but for one who saves the battery.
+    assert_eq!(crate::app::motion_gap(None, 0.03, 60, 1.0 / 60.0), None);
+    assert!(crate::app::motion_gap(None, 0.03, 30, 1.0 / 60.0).is_some());
+}
+
+#[test]
+fn a_picture_moves_on_evenly_however_unevenly_its_frames_get_done() {
+    // One whose frames are shown whole, at every second refresh of the
+    // player's screen, and one whose frames fade in over three.
+    const REFRESH: f32 = 0.0154;
+    for (id, each) in [("swell", 2), ("linked-rings", 3)] {
+        let mut app = app();
+        app.settings.style = crate::style::ALL.iter().position(|s| s.id == id).unwrap();
+        app.set_refresh(REFRESH);
+        app.draw_motion_apart(2);
+        app.refresh(|_| false);
+        (0..3).for_each(|_| { app.tick(REFRESH); });
+        let frames = app.motion_pace().unwrap().0;
+        let mut dice = 12345u32;
+        // How far the picture on the screen is behind the clock, in refreshes.
+        // (One shown whole stands still at every other of them: what counts
+        // is the least of two.)
+        let mut behind = Vec::new();
+        for i in 0..1200 {
+            // A frame is done one refresh after it was asked for, or two, in
+            // no order, and now and then takes longer.
+            dice = dice.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            if (dice >> 16) % 20 < 13 {
+                app.settle_motion();
+            }
+            app.tick(REFRESH);
+            behind.push(i as f32 - app.motion_got() / REFRESH);
+        }
+        let frames = app.motion_pace().unwrap().0 - frames;
+        let behind: Vec<f32> = behind.windows(2).map(|two| two[0].min(two[1])).collect();
+        let uneven = behind.windows(2).filter(|two| (two[1] - two[0]).abs() > 0.3).count();
+        let most = behind.iter().copied().fold(0.0, f32::max);
+        // (One frame in eight is too late for its turn at every second
+        // refresh, and one in 23 for each third one.)
+        assert!(frames as usize * each >= 1100 && uneven <= 45 && most < 20.0, "{id}: {frames} frames, uneven {uneven} times, behind by {most} at most");
+    }
 }
 
 #[test]

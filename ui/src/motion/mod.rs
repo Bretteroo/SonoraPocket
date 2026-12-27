@@ -86,20 +86,22 @@ pub const GONE_ID: u64 = FRAME_ID + 9;
 
 /// How much of a new frame may fade in over the last one from one drawing of
 /// the screen to the next, 0 to 1, before anyone could see it go in steps: no
-/// more than one point in a hundred may change by more than 2 of 255, and one
-/// in a thousand by more than 4. For a slow picture that is a few drawings a
-/// second instead of sixty, and drawing the screen is most of what it costs.
+/// more than one point in a hundred may change by more than 2 of 255, one in a
+/// thousand by more than 4, and one in eight thousand by more than 20, which
+/// is a light so small that it is no more than a dozen or two of them, but
+/// bright. For a slow picture that is a few drawings a second instead of sixty,
+/// and drawing the screen is most of what it costs.
 pub fn fade_step(was: &Image, now: &Image) -> f32 {
     if (was.w, was.h) != (now.w, now.h) {
         return 0.0;
     }
     let mut far = [0u32; 256];
-    // One point in seven of every third row is enough to tell, in other
+    // One point in three of every third row is enough to tell, in other
     // columns each time.
     let mut looked = 0;
     let long = now.w as usize * 4;
     for (y, (was, now)) in was.rgba.chunks_exact(long).zip(now.rgba.chunks_exact(long)).enumerate().step_by(3) {
-        for (a, b) in was.chunks_exact(4).zip(now.chunks_exact(4)).skip(y % 7).step_by(7) {
+        for (a, b) in was.chunks_exact(4).zip(now.chunks_exact(4)).skip(y / 3 % 3).step_by(3) {
             far[a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1])).max(a[2].abs_diff(b[2])) as usize] += 1;
             looked += 1;
         }
@@ -108,7 +110,7 @@ pub fn fade_step(was: &Image, now: &Image) -> f32 {
         let mut left = 0;
         (1..256).rev().find(|&n| { left += far[n]; left > looked / share }).unwrap_or(1) as f32
     };
-    (2.0 / beyond(100)).min(4.0 / beyond(1000)).min(1.0)
+    (2.0 / beyond(100)).min(4.0 / beyond(1000)).min(20.0 / beyond(8000)).min(1.0)
 }
 
 /// How much light (linear) a screen makes of a byte.
@@ -815,13 +817,22 @@ impl Engine {
     /// went on: no longer than what the wheel or the page moves takes to go
     /// half a pixel. None while that is quick: then the sooner the better.
     pub fn wait(&self) -> Option<f32> {
-        const LEAST: f32 = 1.0 / 20.0;
         const MOST: f32 = 1.0 / 3.0;
         /// While its light and colors change.
         const CHANGING: f32 = 1.0 / 10.0;
-        let clock = (sonora_motion::paces::of(self.motion.picture) / self.rate).clamp(LEAST, if self.changing { CHANGING } else { MOST });
+        /// While a record turns, by the music and not by the clock, as it is
+        /// at its full speed.
+        const TURNING: f32 = 1.0 / 60.0;
+        let turning = if sonora_motion::paces::turns(self.motion.picture) { TURNING / self.playing.max(0.01) } else { MOST };
+        let clock = (sonora_motion::paces::of(self.motion.picture) / self.rate).min(turning).min(if self.changing { CHANGING } else { MOST });
         let moved = 0.5 / self.speed.max(0.1);
         (!self.stirred && moved >= 1.0 / 60.0).then(|| clock.min(moved))
+    }
+
+    /// The least time from one frame to the next, however quickly the picture
+    /// moves by itself, in seconds: what a player can bear.
+    pub fn least(&self) -> f32 {
+        sonora_motion::paces::least(self.motion.picture)
     }
 
     /// How many points across and down a frame is made of, for a screen
@@ -1105,24 +1116,24 @@ mod tests {
         let style = |id: &str| crate::style::ALL[crate::style::index_of(id).unwrap()].motion.unwrap();
         let want = Want { lens: true, playing: true, place: 0.4, song: Some((0.4, 0.004)), ..Default::default() };
         let run = |engine: &mut Engine, want: &Want| (0..200).for_each(|_| engine.step(0.05, want));
-        let mut silk = Engine::new(style("midnight-silk"), false, 0, "a day").unwrap();
-        silk.step(0.05, &want);
-        run(&mut silk, &want);
-        assert_eq!(silk.wait(), Some(1.0 / 3.0));
+        let mut clouds = Engine::new(style("cumulus"), false, 0, "a day").unwrap();
+        clouds.step(0.05, &want);
+        run(&mut clouds, &want);
+        assert_eq!(clouds.wait(), Some(1.0 / 3.0));
         // The wheel's stir has its clock go faster, and no more.
-        silk.turn(1);
-        silk.step(0.05, &want);
-        assert_eq!(silk.wait(), Some(1.0 / 10.0));
-        run(&mut silk, &want);
+        clouds.turn(1);
+        clouds.step(0.05, &want);
+        assert_eq!(clouds.wait(), Some(1.0 / 10.0));
+        run(&mut clouds, &want);
         // Neither does another room, which is somewhere else in its song.
-        silk.step(0.05, &Want { song: Some((0.8, 0.004)), ..want.clone() });
-        assert_eq!(silk.wait(), Some(1.0 / 3.0));
+        clouds.step(0.05, &Want { song: Some((0.8, 0.004)), ..want.clone() });
+        assert_eq!(clouds.wait(), Some(1.0 / 3.0));
         // The list takes all of it along: that is followed at once, and less
         // closely as it comes to rest.
         let moved = Want { place: 0.9, ..want.clone() };
         let waits: Vec<_> = (0..40).map(|_| {
-            silk.step(0.05, &moved);
-            silk.wait()
+            clouds.step(0.05, &moved);
+            clouds.wait()
         }).collect();
         assert!(waits[..5].iter().all(Option::is_none) && waits[39] == Some(1.0 / 3.0) && waits.is_sorted(), "{waits:?}");
         let mut lava = Engine::new(style("lava"), false, 0, "a day").unwrap();
@@ -1209,69 +1220,85 @@ mod tests {
     }
 
     /// How far apart two frames of each picture can be (motion/src/paces.rs):
-    /// the most at which a fade between them is, halfway, more than 6 steps
-    /// of 255 from the frame that belongs there at no more than 5 points in a
-    /// thousand, and more than 20 at no more than one. A picture that shows
-    /// the cover is tried without one and with one that has hard edges.
+    /// the most at which a fade between them is, halfway, no more than 3, 4, or 5
+    /// steps of 255 from the frame that belongs there, over any 3 by 3 points of
+    /// it but 20. So a light no larger than that is seen to move evenly, too, which a
+    /// share of the whole screen would not tell. What comes or goes all at once
+    /// is no smoother for more frames: so 2 more than the closest frames are off
+    /// by will do as well, and the two worst moments of eight are passed over.
+    /// A picture that shows the cover is tried without one and with one that
+    /// has hard edges. A record's turning, which goes by the music, is left out.
     /// `cargo test --release -p sonora-ui paces -- --ignored --nocapture`,
     /// with PICTURES=one,another in front for only some of them.
     #[test]
     #[ignore]
     fn paces() {
         const GAPS: [f32; 13] = [0.0167, 0.025, 0.0333, 0.05, 0.0667, 0.0833, 0.1, 0.125, 0.167, 0.25, 0.333, 0.5, 1.0];
+        const MOMENTS: [u32; 8] = [7, 41, 61, 97, 163, 240, 333, 475];
         let only = std::env::var("PICTURES").ok();
         let wanted = |picture: &str| only.as_ref().is_none_or(|only| only.split(',').any(|one| one == picture));
         let styles: Vec<_> = crate::style::ALL.iter().filter(|s| s.motion.is_some_and(|m| wanted(m.picture))).collect();
         let cover = hard_cover();
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let lines = std::sync::Mutex::new(Vec::new());
+        let next = AtomicUsize::new(0);
+        let lines = Mutex::new(Vec::new());
+        // What all but 20 places are off by, at the most.
+        let off = |from: &Image, to: &Image, half: &Image| {
+            let w = from.w as usize;
+            let far: Vec<[i32; 3]> = from.rgba.chunks(4).zip(to.rgba.chunks(4)).zip(half.rgba.chunks(4)).map(|((a, b), half)| std::array::from_fn(|c| a[c] as i32 + b[c] as i32 - 2 * half[c] as i32)).collect();
+            let add = |three: [&[i32; 3]; 3]| -> [i32; 3] { std::array::from_fn(|c| three.iter().map(|one| one[c]).sum()) };
+            let mut many = [0u32; 256];
+            let rows: Vec<_> = far.chunks(w).collect();
+            for rows in rows.windows(3) {
+                let down: Vec<_> = (0..w).map(|x| add([&rows[0][x], &rows[1][x], &rows[2][x]])).collect();
+                for three in down.windows(3) {
+                    let about = add([&three[0], &three[1], &three[2]]);
+                    many[about.iter().map(|far| far.unsigned_abs()).max().unwrap() as usize / 18] += 1;
+                }
+            }
+            let mut left = 0;
+            (0..256).rev().find(|&n| { left += many[n]; left > 20 }).unwrap_or(0)
+        };
         std::thread::scope(|scope| {
-            for _ in 0..6 {
+            for _ in 0..7 {
                 scope.spawn(|| {
-                    while let Some(style) = styles.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    while let Some(style) = styles.get(next.fetch_add(1, Relaxed)) {
                         let motion = style.motion.unwrap();
-                        let mut worst = [(0.0f32, 0u8); GAPS.len()];
-                        let tries = if motion.cover.is_some() { 2 } else { 1 };
-                        for (moment, covered) in [7.0, 61.0, 163.0].iter().flat_map(|moment| (0..tries).map(move |n| (*moment, n == 1))) {
-                            let want = Want { lens: true, depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
-                            let mut engine = Engine::new(motion, style.light, 0x000000, "2026-12-13").unwrap();
-                            if covered {
-                                engine.subject(Some((1, &cover)), "a song", "a room");
-                            }
-                            for _ in 0..(moment as usize * 10) {
-                                engine.step(0.1, &want);
-                            }
-                            let (w, h) = engine.size(480, 360);
-                            let later = |by: f32| {
-                                let mut engine = engine.clone();
-                                engine.step(by, &want);
-                                engine.render_on(w, h, false, 1).rgba
-                            };
-                            let from = later(0.0);
-                            for (gap, worst) in GAPS.iter().zip(&mut worst) {
-                                let (half, to) = (later(gap / 2.0), later(*gap));
-                                let mut off = [0u32; 256];
-                                for ((a, b), m) in from.chunks(4).zip(to.chunks(4)).zip(half.chunks(4)) {
-                                    let far = (0..3).map(|n| ((a[n] as i32 + b[n] as i32) / 2 - m[n] as i32).unsigned_abs()).max().unwrap();
-                                    off[far as usize] += 1;
+                        let mut worst = [0; GAPS.len()];
+                        for covered in [false, true].into_iter().take(if motion.cover.is_some() { 2 } else { 1 }) {
+                            let mut found = [[0; MOMENTS.len()]; GAPS.len()];
+                            for (n, moment) in MOMENTS.iter().enumerate() {
+                                let want = Want { lens: true, depth: 1.0, place: 0.3, playing: true, song: Some((0.4, 0.004)), ..Want::default() };
+                                let mut engine = Engine::new(motion, style.light, 0x000000, "2026-12-13").unwrap();
+                                if covered {
+                                    engine.subject(Some((1, &cover)), "a song", "a room");
                                 }
-                                let all = (w * h) as f32;
-                                let many = off[7..].iter().sum::<u32>() as f32 / all * 1000.0;
-                                let mut left = 0;
-                                let least = (0..256).rev().find(|&n| { left += off[n]; left as f32 >= all / 1000.0 }).unwrap_or(0);
-                                *worst = (worst.0.max(many), worst.1.max(least as u8));
+                                (0..moment * 10).for_each(|_| engine.step(0.1, &want));
+                                let (w, h) = engine.size(480, 360);
+                                let later = |by: f32| {
+                                    let mut later = engine.clone();
+                                    later.step(by, &want);
+                                    later.spin = engine.spin;
+                                    later.render_on(w, h, false, 1)
+                                };
+                                let from = later(0.0);
+                                for (gap, found) in GAPS.iter().zip(&mut found) {
+                                    found[n] = off(&from, &later(*gap), &later(gap / 2.0));
+                                }
+                            }
+                            for (worst, mut found) in worst.iter_mut().zip(found) {
+                                found.sort();
+                                *worst = found[MOMENTS.len() - 3].max(*worst);
                             }
                         }
-                        let most = GAPS.iter().zip(&worst).take_while(|(_, (many, least))| *many <= 5.0 && *least <= 20).last().map_or(0.0, |(gap, _)| *gap);
-                        let said: Vec<String> = worst.iter().map(|(many, least)| format!("{many:5.1}/{least:<3}")).collect();
-                        lines.lock().unwrap().push(format!("{:<18} {most:<7} {}", motion.picture, said.join(" ")));
+                        let most = [3, 4, 5].map(|limit| GAPS.iter().zip(&worst).take_while(|(_, off)| **off <= limit.max(worst[0] + 2)).last().map_or(0.0, |(gap, _)| *gap));
+                        lines.lock().unwrap().push(format!("{:<18} {}   {}", motion.picture, most.map(|gap| format!("{gap:<6}")).join(" "), worst.map(|off| format!("{off:<6}")).join(" ")));
                     }
                 });
             }
         });
         let mut lines = lines.into_inner().unwrap();
         lines.sort();
-        eprintln!("{:<18} {:<7} {}", "seconds apart", "most", GAPS.map(|gap| format!("{gap:<9}")).join(" "));
+        eprintln!("{:<18} {:<20}   {}", "seconds apart", "off by 3, 4, or 5", GAPS.map(|gap| format!("{gap:<6}")).join(" "));
         eprintln!("{}", lines.join("\n"));
     }
 
@@ -1293,7 +1320,8 @@ mod tests {
                 for _ in 0..moment * 10 {
                     engine.step(0.1, &want);
                 }
-                let (gap, (w, h)) = (engine.wait().unwrap(), engine.size(480, 360));
+                let gap = crate::app::motion_gap(engine.wait(), engine.least(), 60, 0.0154).unwrap();
+                let (w, h) = engine.size(480, 360);
                 let was = engine.render_on(w, h, false, 6);
                 engine.step(gap, &want);
                 let step = fade_step(&was, &engine.render_on(w, h, false, 6));

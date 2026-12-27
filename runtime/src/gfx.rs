@@ -8,6 +8,7 @@ use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use sonora_ui::gpu::{Batch, Tessellator, Texture, Upload, Vertex, ATLAS_SIZE};
 use sonora_ui::image::{ImageId, Images};
@@ -249,10 +250,24 @@ void main() {
     gl_FragColor = v_color * texture2D(u_tex, v_uv);
 }";
 
-unsafe extern "C" fn flip_done(_fd: c_int, _seq: c_uint, _sec: c_uint, _usec: c_uint, user: *mut c_void) {
+/// A page flip that is waited for: when it came, by the clock the kernel
+/// tells it on, once it has.
+type Flipped = Option<Duration>;
+
+unsafe extern "C" fn flip_done(_fd: c_int, _seq: c_uint, sec: c_uint, usec: c_uint, user: *mut c_void) {
     unsafe {
-        *(user as *mut bool) = false;
+        *(user as *mut Flipped) = Some(Duration::new(u64::from(sec), usec.min(999_999) * 1000));
     }
+}
+
+/// The moment that was, given what that clock says now. (Where the kernel
+/// tells it on another, it is now.)
+fn moment(told: Duration) -> Instant {
+    let mut clock = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) };
+    let now = Instant::now();
+    let passed = Duration::new(clock.tv_sec as u64, clock.tv_nsec as u32).checked_sub(told);
+    passed.filter(|passed| *passed < Duration::from_millis(100)).and_then(|passed| now.checked_sub(passed)).unwrap_or(now)
 }
 
 pub struct Display {
@@ -547,8 +562,16 @@ impl Display {
         rgb
     }
 
-    /// Show the frame just drawn and wait for it to reach the panel.
-    pub fn present(&mut self) -> Result<(), Error> {
+    /// Seconds from one refresh of the panel to the next, by its mode.
+    pub fn refresh(&self) -> f64 {
+        let mode = &self.mode;
+        if mode.clock > 0 { f64::from(mode.htotal) * f64::from(mode.vtotal) / (f64::from(mode.clock) * 1000.0) } else { 1.0 / f64::from(mode.vrefresh.max(1)) }
+    }
+
+    /// Show the frame just drawn and wait for it to reach the panel: at which
+    /// refresh that was, unless the panel was only just turned on for it.
+    pub fn present(&mut self) -> Result<Option<Instant>, Error> {
+        let mut came = None;
         unsafe {
             if eglSwapBuffers(self.egl_display, self.egl_surface) == 0 {
                 return Err(egl_error("eglSwapBuffers"));
@@ -588,12 +611,12 @@ impl Display {
                     let _ = splash.write_all(b"PRESENTED 1\n");
                 }
             } else {
-                let mut waiting = true;
-                if drmModePageFlip(fd, self.crtc, fb, DRM_MODE_PAGE_FLIP_EVENT, (&mut waiting as *mut bool).cast()) != 0 {
+                let mut flipped: Flipped = None;
+                if drmModePageFlip(fd, self.crtc, fb, DRM_MODE_PAGE_FLIP_EVENT, (&mut flipped as *mut Flipped).cast()) != 0 {
                     return Err(format!("drmModePageFlip: {}", std::io::Error::last_os_error()).into());
                 }
                 let mut context = DrmEventContext { version: 2, vblank_handler: None, page_flip_handler: Some(flip_done) };
-                while waiting {
+                while flipped.is_none() {
                     let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
                     let ready = libc::poll(&mut pfd, 1, 1000);
                     if ready < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
@@ -604,13 +627,14 @@ impl Display {
                     }
                     drmHandleEvent(fd, &mut context);
                 }
+                came = flipped.map(moment);
             }
             if !self.shown.is_null() {
                 gbm_surface_release_buffer(self.surface, self.shown);
             }
             self.shown = bo;
         }
-        Ok(())
+        Ok(came)
     }
 
     /// Turn the panel's scanout off. The next `present` sets the mode again.
