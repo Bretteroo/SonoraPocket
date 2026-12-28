@@ -6,16 +6,21 @@
 //! of the wheel come in while the wheel has already moved on. Shown as they
 //! came they would pull the slider back, and the next step would be counted
 //! from an old level. A level set here is therefore shown over the reports
-//! for a while. The rule, and the way a group's rooms move along with it,
-//! are Sonora's (its `lib/store.jsx`).
+//! until the speaker has taken it, which one with a poor connection can be
+//! long about, and for a while after that. The rule, and the way a group's
+//! rooms move along with it, are Sonora's (its `lib/store.jsx`). But a level
+//! that a speaker did not take goes again at once.
 
 use super::*;
 
-/// A level set here is shown for this long at least, as reports of the
-/// steps before it may still be on their way.
+/// A level the speaker took is shown for this long at least, as reports of
+/// the steps before it may still be on their way.
 const HOLD: f32 = 1.5;
 /// It is shown for this long at most, where the speakers settle on another.
 const WAIT: f32 = 3.0;
+/// The longest a level waits for its answer. The backend gives one well
+/// before this, even for a speaker that says nothing.
+const LOST: f32 = 60.0;
 /// The speakers move a group's rooms from the levels they had when the
 /// change began, and begin a new one after this long without any.
 const TURN: f32 = 1.5;
@@ -34,7 +39,10 @@ struct Held {
     level: i32,
     /// What the speakers last said it was.
     told: i32,
-    /// Seconds since it was last set.
+    /// The command that set it (its path and body), until that is answered.
+    /// The rooms of a group have the group's.
+    asked: Option<(String, String)>,
+    /// Seconds since it was last set, or since it was taken.
     age: f32,
 }
 
@@ -50,7 +58,10 @@ struct GroupTurn {
 
 impl Held {
     fn over(&self) -> bool {
-        self.age >= WAIT || (self.age >= HOLD && self.told == self.level)
+        match self.asked {
+            Some(_) => self.age >= LOST,
+            None => self.age >= WAIT || (self.age >= HOLD && self.told == self.level),
+        }
     }
 }
 
@@ -74,29 +85,41 @@ fn moved(was: i32, from: i32, level: i32) -> i32 {
 }
 
 impl App {
-    /// Show a level just set for a room, or for a group by its leader.
-    pub(super) fn hold_level(&mut self, uuid: &str, group: bool, level: i32) {
+    /// Set the volume of a room, or of a group by its leader, and show it.
+    pub(super) fn set_level(&mut self, uuid: &str, group: bool, level: i32) {
+        let body = if group { format!("{{\"level\":{level},\"group\":true}}") } else { format!("{{\"level\":{level}}}") };
         // This player's own room is at its new level at once.
         if uuid == LOCAL_UUID {
-            return;
+            return self.local_command("volume", &body);
         }
+        let asked = (format!("/api/zones/{}/volume", encode(uuid)), body);
         if group {
-            self.hold_rooms_of(uuid, level);
+            self.hold_rooms_of(uuid, level, &asked);
         }
-        self.hold_one(uuid, group, level);
+        self.hold_one(uuid, group, level, &asked);
+        self.post(asked.0, asked.1);
     }
 
-    fn hold_one(&mut self, uuid: &str, group: bool, level: i32) {
+    /// A volume command was answered. A level set since then waits for an
+    /// answer of its own.
+    pub(super) fn level_answered(&mut self, path: &str, body: &str, taken: bool) {
+        for held in self.levels.held.iter_mut().filter(|h| h.asked.as_ref().is_some_and(|(p, b)| p == path && b == body)) {
+            held.asked = None;
+            held.age = if taken { 0.0 } else { WAIT };
+        }
+    }
+
+    fn hold_one(&mut self, uuid: &str, group: bool, level: i32, asked: &(String, String)) {
         let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) else { return };
         let told = std::mem::replace(level_of(zone, group), level);
         match self.levels.held.iter_mut().find(|h| h.uuid == uuid && h.group == group) {
-            Some(held) => (held.level, held.age) = (level, 0.0),
-            None => self.levels.held.push(Held { uuid: uuid.to_owned(), group, level, told, age: 0.0 }),
+            Some(held) => (held.level, held.asked, held.age) = (level, Some(asked.clone()), 0.0),
+            None => self.levels.held.push(Held { uuid: uuid.to_owned(), group, level, told, asked: Some(asked.clone()), age: 0.0 }),
         }
     }
 
     /// Move the rooms of a group to where the speakers will put them.
-    fn hold_rooms_of(&mut self, leader: &str, level: i32) {
+    fn hold_rooms_of(&mut self, leader: &str, level: i32, asked: &(String, String)) {
         let Some(zone) = self.zone(leader) else { return };
         let from = zone.group_volume;
         let rooms: Vec<(String, i32)> = zone.group_members.iter().filter_map(|m| self.zone(m)).filter(|z| !z.fixed_output).map(|z| (z.uuid.clone(), z.volume)).collect();
@@ -110,7 +133,7 @@ impl App {
         };
         turn.age = 0.0;
         for (uuid, was) in &turn.rooms {
-            self.hold_one(uuid, false, moved(*was, turn.from, level));
+            self.hold_one(uuid, false, moved(*was, turn.from, level), asked);
         }
         self.levels.turn = Some(turn);
     }
@@ -151,7 +174,12 @@ impl App {
 
     /// Seconds until a level held may be over.
     pub(super) fn levels_wake(&self) -> Option<f32> {
-        self.levels.held.iter().map(|h| if h.age < HOLD { HOLD - h.age } else { WAIT - h.age }).min_by(f32::total_cmp)
+        let left = |h: &Held| match h.asked {
+            Some(_) => LOST - h.age,
+            None if h.age < HOLD => HOLD - h.age,
+            None => WAIT - h.age,
+        };
+        self.levels.held.iter().map(left).min_by(f32::total_cmp)
     }
 }
 

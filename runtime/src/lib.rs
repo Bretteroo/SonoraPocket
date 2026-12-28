@@ -200,7 +200,10 @@ fn send(app: &mut App, client: &Option<Client>, read_only: bool, only: Option<&s
             continue;
         }
         match (client, request) {
-            (Some(_), Request::Post { path, body }) if read_only => eprintln!("not sent: POST {path} {body}"),
+            (Some(_), Request::Post { path, body }) if read_only => {
+                eprintln!("not sent: POST {path} {body}");
+                app.event(Event::Level { path, body, taken: true });
+            }
             (Some(_), Request::Delete { path }) if read_only => eprintln!("not sent: DELETE {path}"),
             (Some(_), Request::Put { path, body }) if read_only => eprintln!("not sent: PUT {path} {body}"),
             (Some(_), Request::PostFor { path, body, .. }) if read_only => eprintln!("not sent: POST {path} {body}"),
@@ -210,6 +213,7 @@ fn send(app: &mut App, client: &Option<Client>, read_only: bool, only: Option<&s
             (None, Request::Get { token, path }) => app.event(Event::Reply { token, result: sample::reply(&path) }),
             (None, Request::Art { id, .. }) => app.event(Event::Art { id, image: None }),
             (None, Request::Lyrics { token, .. }) => app.event(Event::Reply { token, result: Ok(sample::lyrics()) }),
+            (None, Request::Post { path, body }) => app.event(Event::Level { path, body, taken: true }),
             (None, _) => {}
         }
     }

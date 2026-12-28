@@ -7,6 +7,7 @@
 //! function supplied by the host is called after each event is queued, so
 //! a main loop that sleeps in `poll` can be woken.
 
+mod commands;
 pub mod host;
 mod lrclib;
 
@@ -19,11 +20,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sonora_ui::image::Image;
-use sonora_ui::model::{Event, Failure, PlaybackError, Request, State, Zone};
+use sonora_ui::model::{Event, Failure, PlaybackError, Request, State, Zone, NOT_REACHED, NO_ANSWER};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::Message;
 
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
+/// The backend asks a speaker three times before it says that there is no
+/// answer, and the longest it waits for one is half a minute each time. What
+/// became of a command is for it to say: this is only for a backend that
+/// says nothing at all.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 /// Some lists take the speakers most of a minute.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(65);
 const ART_TIMEOUT: Duration = Duration::from_secs(15);
@@ -34,17 +39,21 @@ const STREAM_SILENCE: Duration = Duration::from_secs(50);
 const STREAM_POLL: Duration = Duration::from_secs(2);
 const RETRY_FIRST: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(8);
-const FETCH_THREADS: usize = 3;
+/// As many as a browser has for one address: a room that is slow to answer
+/// leaves some for the others.
+const FETCH_THREADS: usize = 6;
 /// Pictures come on threads of their own, so a list page never waits
 /// behind a row of covers.
 const ART_THREADS: usize = 4;
 /// Thumbnails already decoded, kept for when a row comes back into view.
 const ART_KEPT: usize = 160;
 
+use commands::Commands;
+
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Client {
-    commands: Sender<Request>,
+    commands: Commands,
     fetches: Sender<Request>,
     arts: Sender<Request>,
     lyrics: Sender<(u64, sonora_ui::lyrics::Song)>,
@@ -75,11 +84,10 @@ impl Client {
         let out = Out { events, wake: Arc::new(wake) };
         let kick = Arc::new(AtomicBool::new(false));
 
-        let (commands, command_queue) = channel::<Request>();
-        {
-            let (base, out) = (base.clone(), out.clone());
-            thread::spawn(move || run_commands(&base, command_queue, out));
-        }
+        let commands = {
+            let (base, out, agent) = (base.clone(), out.clone(), agent(COMMAND_TIMEOUT));
+            Commands::start(move |request| command(&agent, &base, request, &out))
+        };
 
         let (fetches, fetch_queue) = channel::<Request>();
         let fetch_queue = Arc::new(Mutex::new(fetch_queue));
@@ -129,7 +137,10 @@ impl Client {
 
     pub fn send(&self, request: Request) {
         let _ = match request {
-            Request::Post { .. } | Request::Delete { .. } | Request::Put { .. } => self.commands.send(request),
+            Request::Post { .. } | Request::Delete { .. } | Request::Put { .. } => {
+                self.commands.send(request);
+                Ok(())
+            }
             Request::Get { .. } | Request::PostFor { .. } | Request::PutFor { .. } | Request::DeleteFor { .. } => self.fetches.send(request),
             Request::Art { .. } => self.arts.send(request),
             Request::Lyrics { token, song } => {
@@ -155,8 +166,27 @@ fn agent(timeout: Duration) -> ureq::Agent {
 fn failure(path: &str, error: ureq::Error) -> Failure {
     match error {
         ureq::Error::Status(code, response) => Failure::answer(path, code, &response.into_string().unwrap_or_default()),
-        ureq::Error::Transport(transport) => Failure::unreached(path, &transport.to_string()),
+        ureq::Error::Transport(transport) => {
+            log(&format!("nothing came back: {transport}"));
+            Failure::unanswered(path, no_answer(&transport))
+        }
     }
+}
+
+/// Why nothing came back: the time for it ran out, or the backend is not
+/// there. The library's own words for it, which name the address, are not
+/// for the screen.
+fn no_answer(error: &(dyn std::error::Error + 'static)) -> &'static str {
+    let late = |e: &&(dyn std::error::Error + 'static)| e.downcast_ref::<std::io::Error>().is_some_and(|io| matches!(io.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock));
+    match std::iter::successors(Some(error), |e| e.source()).find(late) {
+        Some(_) => NO_ANSWER,
+        None => NOT_REACHED,
+    }
+}
+
+/// The whole of an answer, or why it stopped coming.
+fn read(response: ureq::Response) -> Result<String, String> {
+    response.into_string().map_err(|e| no_answer(&e).to_owned())
 }
 
 /// A short reason for a failed request, from the backend's own words
@@ -169,7 +199,7 @@ fn reason(error: ureq::Error) -> String {
 /// failure is told whole first, as `Event::Failed`, and then its words.
 fn answer(out: &Out, token: u64, path: &str, body: &str, sent: Result<ureq::Response, ureq::Error>) {
     let result = match sent {
-        Ok(response) => response.into_string().map_err(|e| e.to_string()),
+        Ok(response) => read(response),
         Err(error) => {
             let failed = Failure { token: Some(token), ..failure(path, error).with_body(body) };
             let words = failed.message.clone();
@@ -180,56 +210,32 @@ fn answer(out: &Out, token: u64, path: &str, body: &str, sent: Result<ureq::Resp
     out.send(Event::Reply { token, result });
 }
 
-/// Of several volume levels for one room, or for one group, only the last
-/// matters. A group's goes by its leader's path, as the leader's own does.
-fn superseded(request: &Request, later: &[Request]) -> bool {
-    let group = |body: &str| body.contains("\"group\":true");
-    match request {
-        Request::Post { path, body } if path.ends_with("/volume") => {
-            later.iter().any(|r| matches!(r, Request::Post { path: p, body: b } if p == path && group(b) == group(body)))
+/// Send a command. Its answer is of interest only if it failed, except for
+/// a level, which the app shows until the speaker has taken it.
+fn command(agent: &ureq::Agent, base: &str, request: Request, out: &Out) {
+    let (path, body, result) = match request {
+        Request::Post { path, body } => {
+            let request = agent.post(&format!("{base}{path}"));
+            let result = if body.is_empty() { request.call() } else { request.set("Content-Type", "application/json").send_string(&body) };
+            (path, body, result)
         }
-        _ => false,
+        Request::Delete { path } => {
+            let result = agent.delete(&format!("{base}{path}")).call();
+            (path, String::new(), result)
+        }
+        Request::Put { path, body } => {
+            let result = agent.put(&format!("{base}{path}")).set("Content-Type", "application/json").send_string(&body);
+            (path, body, result)
+        }
+        _ => return,
+    };
+    let taken = result.is_ok();
+    let failed = result.err().map(|error| failure(&path, error).with_body(&body));
+    if path.ends_with("/volume") {
+        out.send(Event::Level { path, body, taken });
     }
-}
-
-fn run_commands(base: &str, queue: Receiver<Request>, out: Out) {
-    let agent = agent(COMMAND_TIMEOUT);
-    let mut waiting: Vec<Request> = Vec::new();
-    loop {
-        if waiting.is_empty() {
-            match queue.recv() {
-                Ok(request) => waiting.push(request),
-                Err(_) => return,
-            }
-        }
-        waiting.extend(queue.try_iter());
-        let mut i = 0;
-        while i < waiting.len() {
-            if superseded(&waiting[i], &waiting[i + 1..]) {
-                waiting.remove(i);
-            } else {
-                i += 1;
-            }
-        }
-        let (path, body, result) = match waiting.remove(0) {
-            Request::Post { path, body } => {
-                let request = agent.post(&format!("{base}{path}"));
-                let result = if body.is_empty() { request.call() } else { request.set("Content-Type", "application/json").send_string(&body) };
-                (path, body, result)
-            }
-            Request::Delete { path } => {
-                let result = agent.delete(&format!("{base}{path}")).call();
-                (path, String::new(), result)
-            }
-            Request::Put { path, body } => {
-                let result = agent.put(&format!("{base}{path}")).set("Content-Type", "application/json").send_string(&body);
-                (path, body, result)
-            }
-            _ => continue,
-        };
-        if let Err(error) = result {
-            out.send(Event::Failed(failure(&path, error).with_body(&body)));
-        }
+    if let Some(failed) = failed {
+        out.send(Event::Failed(failed));
     }
 }
 
@@ -240,7 +246,7 @@ fn run_fetch(base: &str, request: Request, out: &Out) {
                 .get(&format!("{base}{path}"))
                 .call()
                 .map_err(reason)
-                .and_then(|response| response.into_string().map_err(|e| e.to_string()));
+                .and_then(read);
             out.send(Event::Reply { token, result });
         }
         Request::DeleteFor { token, path, body } => {
@@ -499,18 +505,55 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_of_several_levels_is_sent_but_a_groups_is_not_its_leaders() {
-        let level = |uuid: &str, level: u8, group: bool| {
-            let body = if group { format!("{{\"level\":{level},\"group\":true}}") } else { format!("{{\"level\":{level}}}") };
-            Request::Post { path: format!("/api/zones/{uuid}/volume"), body }
+    fn a_request_nobody_answers_says_so_without_the_address() {
+        // One that takes the call and says nothing, and one that is gone.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/zones/RINCON_X/volume", silent.local_addr().unwrap());
+        let ask = |url: &str| failure("/api/zones/RINCON_X/volume", agent(Duration::from_millis(200)).post(url).send_string("{}").unwrap_err());
+        assert_eq!(ask(&url), Failure { path: "/api/zones/RINCON_X/volume".into(), message: NO_ANSWER.into(), ..Default::default() });
+        drop(silent);
+        assert_eq!(ask(&url).message, NOT_REACHED);
+    }
+
+    #[test]
+    fn the_app_hears_whether_a_level_was_taken() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let speaking = thread::spawn(move || {
+            for status in ["200 OK", "504 Gateway Timeout", "200 OK"] {
+                let (mut stream, _) = server.accept().unwrap();
+                let _ = stream.read(&mut [0; 1024]);
+                std::io::Write::write_all(&mut stream, format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 27\r\n\r\n{{\"error\": \"speaker_silent\"}}").as_bytes()).unwrap();
+            }
+        });
+        let (events, heard) = channel();
+        let out = Out { events, wake: Arc::new(|| {}) };
+        let ask = |path: &str| {
+            command(&agent(Duration::from_secs(5)), &base, Request::Post { path: path.into(), body: "{\"level\":9}".into() }, &out);
+            heard.try_iter().collect::<Vec<Event>>()
         };
-        let group = level("A", 20, true);
-        assert!(superseded(&group, &[level("B", 9, false), level("A", 22, true)]));
-        assert!(!superseded(&group, &[level("A", 22, false)]), "the leader's own level");
-        assert!(!superseded(&level("A", 22, false), &[level("A", 24, true), level("B", 22, false)]));
-        assert!(superseded(&level("A", 22, false), &[level("A", 24, true), level("A", 24, false)]));
-        let play = Request::Post { path: "/api/zones/A/play".into(), body: String::new() };
-        assert!(!superseded(&play, &[Request::Post { path: "/api/zones/A/play".into(), body: String::new() }]));
+        let volume = "/api/zones/RINCON_X/volume";
+        assert!(matches!(&ask(volume)[..], [Event::Level { path, body, taken: true }] if path == volume && body == "{\"level\":9}"));
+        assert!(matches!(&ask(volume)[..], [Event::Level { taken: false, .. }, Event::Failed(f)] if f.message == NO_ANSWER && f.status == 504));
+        assert!(ask("/api/zones/RINCON_X/transport/play").is_empty());
+        speaking.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_that_stops_part_way_says_so_too() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let (done, wait) = channel::<()>();
+        let speaking = thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            std::io::Write::write_all(&mut stream, b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nsome of it").unwrap();
+            let _ = wait.recv();
+        });
+        let answer = agent(Duration::from_millis(300)).get(&url).call().unwrap();
+        assert_eq!(read(answer), Err(NO_ANSWER.to_owned()));
+        drop(done);
+        speaking.join().unwrap();
     }
 
     #[test]

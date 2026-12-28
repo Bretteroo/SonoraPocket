@@ -605,6 +605,12 @@ pub enum Request {
     Lyrics { token: u64, song: crate::lyrics::Song },
 }
 
+/// Why a request failed that got no answer: the time for one ran out, or a
+/// speaker did not give the backend one. The app has words for it.
+pub const NO_ANSWER: &str = "no answer";
+/// Why a request failed that never got to the backend.
+pub const NOT_REACHED: &str = "not reached";
+
 /// What the backend said of a request it refused or could not carry
 /// out, as Sonora's ApiError reads it (lib/api.js).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -615,7 +621,7 @@ pub struct Failure {
     pub zone: String,
     /// The reply this is for, when the request's answer was wanted.
     pub token: Option<u64>,
-    /// The HTTP status, or 0 when the backend was not reached.
+    /// The HTTP status, or 0 when the backend did not answer.
     pub status: u16,
     /// The backend's name for it: "conflict", "speaker_refused",
     /// "speaker_silent", "alarm_taken", "other_account", and so on.
@@ -626,7 +632,7 @@ pub struct Failure {
     pub room: String,
     pub service: String,
     pub account: String,
-    /// The backend's own words, or why it could not be reached.
+    /// The backend's own words, or why there are none.
     pub message: String,
 }
 
@@ -644,11 +650,17 @@ impl Failure {
             Some(serde_json::Value::Number(n)) => n.to_string(),
             _ => String::new(),
         };
-        let message = Some(text("message")).filter(|m| !m.is_empty()).or_else(|| Some(text("detail")).filter(|d| !d.is_empty())).unwrap_or_else(|| format!("HTTP {status}"));
+        let error = Some(text("error")).filter(|e| !e.is_empty()).unwrap_or_else(|| text("kind"));
+        let message = match error.as_str() {
+            // The backend's words name the speaker's address and the action
+            // it was asked for, which say nothing to anyone here.
+            "speaker_silent" => NO_ANSWER.to_owned(),
+            _ => Some(text("message")).filter(|m| !m.is_empty()).or_else(|| Some(text("detail")).filter(|d| !d.is_empty())).unwrap_or_else(|| format!("HTTP {status}")),
+        };
         Failure {
             path: path.to_owned(),
             status,
-            error: Some(text("error")).filter(|e| !e.is_empty()).unwrap_or_else(|| text("kind")),
+            error,
             code: text("code"),
             room: text("room"),
             service: text("service"),
@@ -658,8 +670,9 @@ impl Failure {
         }
     }
 
-    /// The backend was not reached at all.
-    pub fn unreached(path: &str, why: &str) -> Failure {
+    /// Nothing came back from the backend: `why` is `NO_ANSWER` or
+    /// `NOT_REACHED`.
+    pub fn unanswered(path: &str, why: &str) -> Failure {
         Failure { path: path.to_owned(), message: why.to_owned(), ..Default::default() }
     }
 
@@ -699,6 +712,10 @@ pub enum Event {
     SceneQuiet { key: String, name: String, over: bool },
     Reply { token: u64, result: Result<String, String> },
     CommandFailed(String),
+    /// A volume command was answered: the speaker took the level, or it did
+    /// not, and `Failed` says why next. Of levels set in quick succession
+    /// only the last is sure to be sent, and so to be answered.
+    Level { path: String, body: String, taken: bool },
     /// The backend's account of a request that failed. For a request whose
     /// answer is wanted it comes just before that request's `Reply`.
     Failed(Failure),

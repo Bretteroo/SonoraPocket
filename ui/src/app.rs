@@ -5598,13 +5598,14 @@ impl App {
                 self.show_notice(self.t(Key::CannotPlayTitle).to_owned(), words);
             }
             Event::CommandFailed(message) => self.show_notice(self.t(Key::NoticeError).to_owned(), message),
+            Event::Level { path, body, taken } => self.level_answered(&path, &body, taken),
             Event::Failed(failure) => match failure.token {
                 Some(token) => {
                     self.failures.insert(token, failure);
                 }
                 None => self.command_failed(failure),
             },
-            Event::Reply { token, result } => self.reply(token, result),
+            Event::Reply { token, result } => self.reply(token, result.map_err(|why| self.unanswered(why))),
             Event::Art { id, image } => {
                 let state = match image {
                     Some(image) => {
@@ -5665,7 +5666,9 @@ impl App {
     /// A notice: what the system says went wrong, under its title. It
     /// stays until Back puts it away or another takes its place.
     fn show_notice(&mut self, title: String, message: String) {
-        self.show_toast(if message.is_empty() { title.clone() } else { message });
+        // With nothing more to say, the title is said by itself.
+        let (title, message) = if message.is_empty() { (String::new(), title) } else { (title, message) };
+        self.show_toast(message);
         self.toast_title = title;
         self.toast_timed = false;
     }
@@ -5711,7 +5714,17 @@ impl App {
         }
         match Self::refusal_key(failure) {
             Some(key) if !failure.room.is_empty() => strings::fill(self.t(key), &[("room", &failure.room)]),
-            _ => failure.message.clone(),
+            _ => self.unanswered(failure.message.clone()),
+        }
+    }
+
+    /// Why a request failed, in the reader's words where it got no answer.
+    /// What the backend said of any other is left as it is.
+    fn unanswered(&self, why: String) -> String {
+        match why.as_str() {
+            model::NO_ANSWER => self.t(Key::SilentTitle).to_owned(),
+            model::NOT_REACHED => self.t(Key::NoticeNetwork).to_owned(),
+            _ => why,
         }
     }
 
@@ -5728,8 +5741,8 @@ impl App {
         let room = if uuid.is_empty() { String::new() } else { self.room_label(&uuid) };
         let words = self.failure_words(&failure);
         let detail = if room.is_empty() { words } else { format!("{room}: {words}") };
-        if failure.status == 0 {
-            return self.show_notice(self.t(Key::NoticeNetwork).to_owned(), failure.message);
+        if failure.message == model::NOT_REACHED {
+            return self.show_notice(self.t(Key::NoticeNetwork).to_owned(), String::new());
         }
         let skip = failure.path.ends_with("/transport/next") || failure.path.ends_with("/transport/previous");
         if skip {
@@ -5746,8 +5759,8 @@ impl App {
             (describe.unwrap_or(Key::NoticeConflict), plain.unwrap_or(detail))
         } else if let Some(plain) = plain {
             (describe.unwrap_or(Key::NoticeError), plain)
-        } else if failure.error == "speaker_silent" {
-            (Key::SilentTitle, strings::fill(self.t(Key::SilentBody), &[("room", &room)]))
+        } else if failure.message == model::NO_ANSWER {
+            (Key::SilentTitle, if room.is_empty() { String::new() } else { strings::fill(self.t(Key::SilentBody), &[("room", &room)]) })
         } else {
             (describe.unwrap_or(Key::NoticeError), detail)
         };
@@ -5817,9 +5830,7 @@ impl App {
         if level == now {
             return;
         }
-        self.hold_level(&uuid, grouped, level);
-        let body = if grouped { format!("{{\"level\":{level},\"group\":true}}") } else { format!("{{\"level\":{level}}}") };
-        self.zone_post("volume", body);
+        self.set_level(&uuid, grouped, level);
     }
 
     /// Beside a group's volumes: which group it is, and what Play/Pause does
@@ -6928,16 +6939,7 @@ impl App {
                 self.position = value as f32;
                 self.act(Action::SeekTo(value as f32), Kind::NowMenu);
             }
-            Slide::Volume(uuid, group) => {
-                let level = value.clamp(0, 100);
-                self.hold_level(&uuid, group, level as i32);
-                if uuid == LOCAL_UUID {
-                    self.local_command("volume", &format!("{{\"level\":{level}}}"));
-                } else {
-                    let body = if group { format!("{{\"level\":{level},\"group\":true}}") } else { format!("{{\"level\":{level}}}") };
-                    self.post(format!("/api/zones/{}/volume", encode(&uuid)), body);
-                }
-            }
+            Slide::Volume(uuid, group) => self.set_level(&uuid, group, value.clamp(0, 100) as i32),
             Slide::SceneLevel(g, uuid, field) => self.scene_level_kept(g, &uuid, field, value),
             Slide::Tone(uuid, key) => self.act(Action::RoomPatch { uuid, verb: "tone", body: format!("{{\"{key}\":{value}}}"), back: false }, Kind::Rooms),
             Slide::Setting(uuid, key) => self.act(Action::RoomPatch { uuid, verb: "settings", body: serde_json::json!({ key: value }).to_string(), back: false }, Kind::Rooms),

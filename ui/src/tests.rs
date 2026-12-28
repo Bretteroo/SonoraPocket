@@ -148,8 +148,9 @@ fn select_opens_now_playing_and_only_the_volume_keys_set_the_volume() {
     assert_eq!(posts(&mut app), []);
     assert!(app.volume_shown <= 0.0, "no volume bar until the volume is changed");
     keys(&mut app, &[Input::VolumeUp, Input::VolumeUp, Input::VolumeDown]);
+    let sent = posts(&mut app);
     assert_eq!(
-        posts(&mut app),
+        sent,
         [
             (format!("{STUDY}/volume"), "{\"level\":25}".to_owned()),
             (format!("{STUDY}/volume"), "{\"level\":27}".to_owned()),
@@ -158,8 +159,11 @@ fn select_opens_now_playing_and_only_the_volume_keys_set_the_volume() {
     );
     assert_eq!(app.volume(), Some((25, false)));
     assert!(app.volume_shown > 0.0, "the bar shows while the volume is being changed");
-    // The backend's number takes over again once the keys have rested,
-    // and the bar goes.
+    // The backend's number takes over again once the speaker has answered
+    // and the keys have rested, and the bar goes.
+    for (path, body) in sent {
+        app.event(Event::Level { path, body, taken: true });
+    }
     app.tick(2.0);
     app.tick(2.0);
     assert_eq!(app.volume(), Some((23, false)));
@@ -773,8 +777,14 @@ fn refusals_are_said_in_plain_words() {
     assert_eq!(fail(&mut app, "/api/zones/RINCON_SAMPLE03/volume", 502, refused).1, "Gym + 1 could not finish that. Try again in a moment.");
     let silent = r#"{"error": "speaker_silent", "message": "timed out"}"#;
     assert_eq!(fail(&mut app, "/api/zones/RINCON_SAMPLE05/transport/play", 504, silent), ("The speaker did not answer".into(), "Study stopped answering for a moment. It usually comes back on its own; try again in a few seconds.".into()));
-    app.event(Event::Failed(crate::model::Failure::unreached("/api/zones/RINCON_SAMPLE05/volume", "connection refused")));
-    assert_eq!((app.toast_title.as_str(), app.toast.as_str()), ("Network error", "connection refused"));
+    assert_eq!(fail(&mut app, "/api/refresh", 504, silent), (String::new(), "The speaker did not answer".into()));
+    // No answer from the backend itself: it is still waiting for the
+    // speaker, or it is not there.
+    app.event(Event::Failed(crate::model::Failure::unanswered("/api/zones/RINCON_SAMPLE05/volume", crate::model::NO_ANSWER)));
+    assert_eq!(app.toast_title, "The speaker did not answer");
+    assert!(app.toast.starts_with("Study stopped answering for a moment."), "{}", app.toast);
+    app.event(Event::Failed(crate::model::Failure::unanswered("/api/zones/RINCON_SAMPLE05/volume", crate::model::NOT_REACHED)));
+    assert_eq!((app.toast_title.as_str(), app.toast.as_str()), ("", "Network error"));
     let other = r#"{"detail": {"error": "other_account", "service": "Harbor Music", "account": "Sam", "message": "That sign-in is Sam's"}}"#;
     assert!(fail(&mut app, "/api/services/9/link", 409, other).1.starts_with("That sign-in is Sam's, which is already on this system. Sign out of Harbor Music"));
     // Anything else is the backend's own words, for the room it was for.
@@ -788,7 +798,28 @@ fn refusals_are_said_in_plain_words() {
     assert!(app.toast_left <= 0.0);
     let other = r#"{"error": "conflict", "message": "UPnP 701", "code": "701", "room": "Study"}"#;
     fail(&mut app, "/api/zones/RINCON_SAMPLE05/transport/previous", 409, other);
+    fail(&mut app, "/api/zones/RINCON_SAMPLE05/transport/next", 504, silent);
     assert!(app.toast_left <= 0.0, "nothing new is said");
+}
+
+#[test]
+fn a_page_that_gets_no_answer_says_so_in_words() {
+    for (why, words) in [(crate::model::NO_ANSWER, "The speaker did not answer"), (crate::model::NOT_REACHED, "Network error")] {
+        let mut app = app();
+        focus(&mut app, "Settings");
+        keys(&mut app, &[Input::Select]);
+        focus(&mut app, "Alarms & Timers");
+        keys(&mut app, &[Input::Select]);
+        serve(&mut app);
+        focus(&mut app, "Alarms");
+        keys(&mut app, &[Input::Select]);
+        let asked: Vec<u64> = app.take_requests().iter().filter_map(|r| match r { Request::Get { token, .. } => Some(*token), _ => None }).collect();
+        assert!(!asked.is_empty());
+        for token in asked {
+            app.event(Event::Reply { token, result: Err(why.into()) });
+        }
+        assert_eq!(list(&app).message, words);
+    }
 }
 
 #[test]
@@ -908,6 +939,16 @@ fn turn(app: &mut App, input: Input) {
     app.tick(0.1);
 }
 
+/// The speakers answer every level asked for. Gives what was asked.
+fn answer_levels(app: &mut App, taken: bool) -> Vec<String> {
+    let sent = posts(app);
+    for (path, body) in &sent {
+        app.event(Event::Level { path: path.clone(), body: body.clone(), taken });
+    }
+    app.tick(0.1);
+    sent.into_iter().map(|(_, body)| body).collect()
+}
+
 #[test]
 fn late_reports_do_not_pull_back_a_room_being_turned_up_in_a_group() {
     let mut app = hold_row("Loft");
@@ -917,10 +958,10 @@ fn late_reports_do_not_pull_back_a_room_being_turned_up_in_a_group() {
         assert_eq!(mixer_level(&app, "Loft"), turned, "a report of {late} came late");
     }
     // Nor is the next step counted from an old level.
-    let sent: Vec<String> = posts(&mut app).into_iter().map(|(_, body)| body).collect();
-    assert_eq!(sent, ["{\"level\":26}", "{\"level\":28}", "{\"level\":30}", "{\"level\":32}"]);
+    assert_eq!(answer_levels(&mut app, true), ["{\"level\":26}", "{\"level\":28}", "{\"level\":30}", "{\"level\":32}"]);
     // Down again through a level already passed, whose report is still to come.
     turn(&mut app, Input::WheelCounterclockwise);
+    answer_levels(&mut app, true);
     report(&mut app, "Loft", |z| z.volume = 30);
     report(&mut app, "Loft", |z| z.volume = 32);
     assert_eq!(mixer_level(&app, "Loft"), 30);
@@ -944,16 +985,52 @@ fn a_level_a_speaker_does_not_take_gives_way_to_its_own() {
     // It stops short, as at its Max Volume.
     let mut app = hold_row("Loft");
     turn(&mut app, Input::WheelClockwise);
+    answer_levels(&mut app, true);
     report(&mut app, "Loft", |z| z.volume = 25);
     app.tick(2.0);
     assert_eq!(mixer_level(&app, "Loft"), 26);
     app.tick(1.0);
     assert_eq!(mixer_level(&app, "Loft"), 25);
-    // It says nothing at all.
+    // It says no more of it.
     let mut app = hold_row("Loft");
     turn(&mut app, Input::WheelClockwise);
+    answer_levels(&mut app, true);
     app.tick(3.0);
     assert_eq!(mixer_level(&app, "Loft"), 24);
+}
+
+#[test]
+fn a_level_is_shown_for_as_long_as_a_speaker_takes_to_answer() {
+    let mut app = hold_row("Loft");
+    turn(&mut app, Input::WheelClockwise);
+    let first = posts(&mut app).remove(0);
+    for _ in 0..20 {
+        app.tick(1.0);
+        // Other news of the room, with the level it still has.
+        report(&mut app, "Loft", |_| {});
+    }
+    assert_eq!(mixer_level(&app, "Loft"), 26);
+    // The next step counts from it, and has an answer of its own to come.
+    turn(&mut app, Input::WheelClockwise);
+    app.event(Event::Level { path: first.0, body: first.1, taken: true });
+    report(&mut app, "Loft", |z| z.volume = 26);
+    app.tick(10.0);
+    assert_eq!(mixer_level(&app, "Loft"), 28);
+    // It is not taken: the speaker's own is shown again at once.
+    assert_eq!(answer_levels(&mut app, false), ["{\"level\":28}"]);
+    assert_eq!(mixer_level(&app, "Loft"), 26);
+    // So it is with a group and its rooms.
+    let mut app = hold_row("Group");
+    let levels = |app: &App| ["Group", "Gym", "Loft"].map(|t| mixer_level(app, t));
+    turn(&mut app, Input::WheelClockwise);
+    app.tick(20.0);
+    assert_eq!(levels(&app), [29, 32, 26]);
+    answer_levels(&mut app, false);
+    assert_eq!(levels(&app), [27, 30, 24]);
+    // An answer that never comes is not waited for without end.
+    turn(&mut app, Input::WheelClockwise);
+    app.tick(60.0);
+    assert_eq!(levels(&app), [27, 30, 24]);
 }
 
 #[test]
@@ -971,6 +1048,7 @@ fn a_groups_rooms_move_with_it_as_the_speakers_will_move_them() {
     // Where the speakers settle a step off, theirs is shown in the end.
     report(&mut app, "Gym", |z| (z.volume, z.group_volume) = (34, 31));
     report(&mut app, "Loft", |z| z.volume = 29);
+    answer_levels(&mut app, true);
     app.tick(3.0);
     assert_eq!(levels(&app), [31, 34, 29]);
     // Down, each keeps its share of the group's level.
@@ -998,6 +1076,7 @@ fn the_volume_keys_level_holds_wherever_it_is_shown() {
     assert_eq!(app.volume().unwrap().0, level);
     assert_eq!(app.zone("RINCON_SAMPLE02").unwrap().group_volume, level, "the gauge in Home's ring reads this");
     report(&mut app, "Gym", |z| z.group_volume = level);
+    answer_levels(&mut app, true);
     app.tick(2.0);
     report(&mut app, "Gym", |z| z.group_volume = 10);
     assert_eq!(app.volume().unwrap().0, 10);
