@@ -2337,10 +2337,15 @@ impl App {
     /// A long list in letter order, other than an album's or a playlist's
     /// own songs: one a fast spin goes through by letters.
     fn lettered(list: &ListScreen) -> bool {
-        let kind_ok = matches!(&list.kind, Kind::Browse(id) if !id.starts_with("SQ:") && id != "FV:2" && !id.starts_with("R:"))
-            || matches!(&list.kind, Kind::Service { item, .. } if item != "root");
+        let kind_ok = match &list.kind {
+            Kind::Browse(id) => !id.starts_with("SQ:"),
+            Kind::Service { .. } | Kind::Favorites | Kind::Playlists | Kind::SavedRadio => true,
+            _ => false,
+        };
         let collection = list.subject.as_deref().is_some_and(|i| matches!(if i.kind.is_empty() { i.item_type.as_str() } else { i.kind.as_str() }, "album" | "playlist"));
-        kind_ok && !collection && list.total.max(list.entries.len()) > crate::letters::LONG_LIST
+        // In one laid out in shelves the rows are not where the letters are
+        // said to be.
+        kind_ok && !collection && list.shift == list.heads && list.total.max(list.listed().count()) > crate::letters::LONG_LIST
     }
 
     /// Ask where each letter starts in a long list just read.
@@ -2377,8 +2382,11 @@ impl App {
         let letter = match self.spin {
             Some((letter, ..)) => crate::letters::step(&starts, letter, way),
             None => {
+                // The letter of the row the wheel is on; from Search, say,
+                // the first there is.
+                let own = list.drum.focus() < list.heads;
                 let title = list.focused().map(|e| e.title.clone()).unwrap_or_default();
-                match crate::letters::start_letter(&starts, &title) {
+                match if own { starts.first().map(|(l, _)| *l) } else { crate::letters::start_letter(&starts, &title) } {
                     Some(l) => l,
                     None => return false,
                 }
@@ -2395,19 +2403,20 @@ impl App {
 
     /// Go to where a letter starts: at once if it has been read, else to
     /// its place, the rows before it held empty until read.
-    fn go_to_letter(&mut self, letter: char) {
+    pub(crate) fn go_to_letter(&mut self, letter: char) {
         let Some(Screen::List(list)) = self.stack.last_mut() else { return };
         let Some(target) = crate::letters::place_of(&list.letter_starts(), letter) else { return };
         if target >= list.entries.len() || list.entries[target].hole {
-            let total = list.total.max(target + 1);
-            while list.entries.len() < total {
+            let rows = (list.total + list.heads).max(target + 1);
+            while list.entries.len() < rows {
                 list.entries.push(Entry::hole());
             }
             list.next = None;
             list.jump(target);
             if !list.fetching {
                 let Some(Screen::List(mut list)) = self.stack.pop() else { return };
-                self.fetch(&mut list, target);
+                let start = target - list.heads;
+                self.fetch(&mut list, start);
                 self.stack.push(Screen::List(list));
             }
         } else {
@@ -4495,6 +4504,7 @@ impl App {
 
     /// Ask for a page of a fetched list.
     fn fetch(&mut self, list: &mut ListScreen, start: usize) {
+        list.reading = start;
         if list.kind == Kind::Queue && self.is_local() {
             let rows = self.local_queue_rows();
             list.fetching = false;
@@ -5023,10 +5033,14 @@ impl App {
         }
         let Some((screen, fetch)) = self.pending.remove(&token) else { return };
         let Some(at) = self.stack.iter().position(|s| matches!(s, Screen::List(l) if l.id == screen)) else { return };
-        let (kind, had, subject) = match &self.stack[at] {
-            Screen::List(l) => (l.kind.clone(), l.entries.len(), l.subject.as_ref().map(|i| (i.display_type.clone(), i.item_type.clone())).unwrap_or_default()),
+        let (kind, had, shift, subject) = match &self.stack[at] {
+            Screen::List(l) => (l.kind.clone(), l.entries.len(), l.shift, l.subject.as_ref().map(|i| (i.display_type.clone(), i.item_type.clone())).unwrap_or_default()),
             _ => return,
         };
+        // A later page that fails leaves the rows shown (Sonora's
+        // followPages). One gone to by its letter is what is looked at, and
+        // says what is wrong with it.
+        let later = matches!(&self.stack[at], Screen::List(l) if l.reading > 0 && l.focused().is_some_and(|e| !e.hole));
         let sid = match &kind {
             Kind::Service { sid, .. } => Some(*sid),
             Kind::SearchResults { sid, .. } => *sid,
@@ -5041,7 +5055,19 @@ impl App {
         let mut append = false;
         // A page read into the places of rows not read yet, part way down.
         let mut splice = None;
+        // The rows of the list's own put before the others, and how many
+        // rows the others make more than they are where they come from.
+        let (mut heads, mut more) = (0, 0);
+        // How many rows came.
+        let mut read = 0;
         match result {
+            // No answer: asked for again as the wheel goes on.
+            Err(_) if later => {
+                if let Screen::List(list) = &mut self.stack[at] {
+                    list.fetching = false;
+                }
+                return;
+            }
             Err(error) => (message, failed) = (error, true),
             Ok(body) => match fetch {
                 Fetch::Page | Fetch::Whole => {
@@ -5049,6 +5075,14 @@ impl App {
                     self.link_needed.remove(&screen);
                     self.browse_lines = (value.get("display_types").cloned().unwrap_or_default(), subject.0.clone(), subject.1.clone());
                     if let Some(error) = value.get("error") {
+                        // Refused: the list ends with what it has.
+                        if later {
+                            self.browse_lines = Default::default();
+                            if let Screen::List(list) = &mut self.stack[at] {
+                                (list.fetching, list.next) = (false, None);
+                            }
+                            return;
+                        }
                         (message, failed) = (self.page_error(&value), true);
                         // A service the speakers have but Sonora has no
                         // login for: CR300's words, and a row that links it.
@@ -5114,17 +5148,22 @@ impl App {
                     if matches!(&kind, Kind::Browse(id) if id.starts_with("S:")) {
                         sort_folder(&mut page.items, &self.settings.folder_sort);
                     }
+                    // Where it goes in the list: at its end, or among rows
+                    // that wait to be read.
                     let start = page.start.max(page.index);
-                    append = start > 0 && start == had;
-                    if start > 0 && start < had {
-                        splice = Some(start);
-                    }
+                    append = start > 0 && start + shift >= had;
+                    splice = (start > 0 && !append).then_some(start + shift);
                     let base = if append || splice.is_some() { start } else { 0 };
                     let count = page.items.len();
+                    read = count;
                     total = if matches!(fetch, Fetch::Whole) { count } else { page.total };
+                    if matches!(fetch, Fetch::Page) && count > 0 && base + count < total {
+                        next = Some(base + count);
+                    }
                     if shelf_count > 0 {
                         page.items.retain(|i| i.children.is_empty());
                         total = total.max(entries.len() + page.items.len());
+                        more = (entries.len() + page.items.len()).saturating_sub(count);
                     }
                     for (i, item) in page.items.into_iter().enumerate() {
                         // A place opens on the places in it until it is
@@ -5150,9 +5189,6 @@ impl App {
                             self.queue_items.insert(n as u32, item.clone());
                         }
                         entries.push(self.item_entry(item, sid, number));
-                    }
-                    if matches!(fetch, Fetch::Page) && count > 0 && base + count < total {
-                        next = Some(base + count);
                     }
                     if matches!(kind, Kind::PlaylistPick | Kind::ServicePlaylists(_)) {
                         total = entries.len();
@@ -5233,33 +5269,30 @@ impl App {
                 }
             },
         }
-        // A source's own list begins with Search, which searches that source.
-        if let Kind::Service { sid, item } = &kind {
-            if item == "root" && !append && message.is_empty() && !self.link_needed.contains_key(&screen) {
-                entries.insert(0, Entry::opens(self.t(Key::Search).to_owned(), Kind::SearchBy(Some(*sid))).bare());
+        let first_page = !append && splice.is_none();
+        if let (Kind::Service { sid, item }, true) = (&kind, first_page) {
+            let mut lead = Vec::new();
+            // Its own list begins with Search, which searches it.
+            if item == "root" && message.is_empty() && !self.link_needed.contains_key(&screen) {
+                lead.push(Entry::opens(self.t(Key::Search).to_owned(), Kind::SearchBy(Some(*sid))).bare());
             }
-            // Radio's own rows lead its list: the stations and shows kept,
-            // and the radio nearby.
-            if *sid == 254 && item == "root" && !append {
+            // Radio's own rows come next: the stations and shows kept, and
+            // the radio nearby.
+            if *sid == 254 && item == "root" {
                 let (node, city) = self.radio_location.clone();
                 let local = if city.is_empty() { self.t(Key::LocalRadio).to_owned() } else { strings::fill(self.t(Key::LocalRadioIn), &[("city", &city)]) };
                 let local_item = if node.is_empty() { "local".to_owned() } else { node };
-                let at = usize::from(message.is_empty());
-                let mine = [
-                    Entry::opens(self.t(Key::MyStations).to_owned(), Kind::Browse("R:0/0".into())),
-                    Entry::opens(self.t(Key::MyShows).to_owned(), Kind::Browse("R:0/1".into())),
-                    Entry::opens(local, Kind::Service { sid: 254, item: local_item }),
-                ];
-                for (n, row) in mine.into_iter().enumerate() {
-                    entries.insert((at + n).min(entries.len()), row);
-                }
+                lead.push(Entry::opens(self.t(Key::MyStations).to_owned(), Kind::Browse("R:0/0".into())));
+                lead.push(Entry::opens(self.t(Key::MyShows).to_owned(), Kind::Browse("R:0/1".into())));
+                lead.push(Entry::opens(local, Kind::Service { sid: 254, item: local_item }));
                 message.clear();
             }
-            // Local radio ends with the way to move it.
-            let local = item == "local" || (!self.radio_location.0.is_empty() && *item == self.radio_location.0);
-            if *sid == 254 && local && !append {
-                entries.push(Entry::opens(self.t(Key::ChangeLocation), Kind::LocationHow));
+            // Local radio begins with the way to move it.
+            if *sid == 254 && (item == "local" || (!self.radio_location.0.is_empty() && *item == self.radio_location.0)) {
+                lead.push(Entry::opens(self.t(Key::ChangeLocation), Kind::LocationHow));
             }
+            heads = lead.len();
+            entries.splice(0..0, lead);
         }
         if entries.is_empty() && message.is_empty() && !append {
             message = match &kind {
@@ -5269,30 +5302,15 @@ impl App {
             };
         }
 
-        // An album's or a playlist's page begins with a row for the whole of
-        // it (Sonora's PageHead).
-        if !append && !entries.is_empty() {
+        if first_page && !entries.is_empty() && message.is_empty() && self.lib_edit.as_ref() != Some(&kind) {
             if let Some(Screen::List(l)) = self.stack.get(at) {
-                if let Some(page) = l.subject.as_deref() {
-                    let kind = if page.kind.is_empty() { page.item_type.as_str() } else { page.kind.as_str() };
-                    let head = match kind {
-                        "album" => {
-                            let songs = strings::fill(self.t(if total == 1 { Key::SongsOne } else { Key::SongsOther }), &[("count", &total.to_string())]);
-                            Some(format!("{} ({songs})", self.t(Key::CompleteAlbum)))
-                        }
-                        "playlist" => Some(self.t(Key::AllSongs).to_owned()),
-                        _ => None,
-                    };
-                    if let Some(head) = head {
-                        let mut entry = Entry::new(head, Action::Whole);
-                        entry.art = page.art.clone();
-                        entries.insert(0, entry);
-                    }
+                if let Some(row) = l.subject.as_deref().and_then(|page| self.whole_row(page, total)) {
+                    entries.insert(0, row);
+                    heads += 1;
                 }
             }
         }
         self.browse_lines = Default::default();
-        let first_page = !append && splice.is_none();
         let Screen::List(list) = &mut self.stack[at] else { return };
         list.loading = false;
         list.fetching = false;
@@ -5307,21 +5325,25 @@ impl App {
             }
             // What is still to read past the last row read.
             let read_to = list.entries.iter().rposition(|e| !e.hole).map_or(0, |i| i + 1);
-            list.next = (read_to < list.total && list.entries.len() < list.total).then_some(list.entries.len());
+            let all = list.total + list.heads;
+            list.next = (read_to < all && list.entries.len() < all).then_some(list.entries.len() - list.heads);
             list.message.clear();
         } else if append {
+            list.shift += more;
             list.entries.extend(entries);
             list.message.clear();
         } else {
             (list.message, list.failed) = (message, failed);
+            (list.heads, list.shift) = (heads, heads + more);
             list.set_entries(entries);
         }
         if first_page {
             self.ask_letters(at);
         }
-        // Gone to a letter not read yet: read on from where the wheel is.
+        // Gone to a letter not read yet: read on from where the wheel is,
+        // as long as there is something there.
         if let Some(Screen::List(list)) = self.stack.get(at) {
-            if list.focused().is_some_and(|e| e.hole) {
+            if read > 0 && list.focused().is_some_and(|e| e.hole) {
                 if let Some(start) = list.want_page(PAGE, PAGE_AHEAD) {
                     let Screen::List(mut list) = std::mem::replace(&mut self.stack[at], Screen::Now) else { unreachable!() };
                     self.fetch(&mut list, start);
@@ -5342,6 +5364,22 @@ impl App {
         }
         self.mark_queue();
         self.dirty = true;
+    }
+
+    /// The row an album's or a playlist's page begins with, for the whole of
+    /// it (Sonora's PageHead).
+    fn whole_row(&self, page: &Item, total: usize) -> Option<Entry> {
+        let head = match if page.kind.is_empty() { page.item_type.as_str() } else { page.kind.as_str() } {
+            "album" => {
+                let songs = strings::fill(self.t(if total == 1 { Key::SongsOne } else { Key::SongsOther }), &[("count", &total.to_string())]);
+                format!("{} ({songs})", self.t(Key::CompleteAlbum))
+            }
+            "playlist" => self.t(Key::AllSongs).to_owned(),
+            _ => return None,
+        };
+        let mut row = Entry::new(head, Action::Whole);
+        row.art = page.art.clone();
+        Some(row)
     }
 
     /// The rows after the last song of the queue: Edit (Done while
@@ -5429,17 +5467,46 @@ impl App {
     fn lib_tail(&mut self, kind: &Kind) {
         let editing = self.lib_edit.as_ref() == Some(kind);
         let word = self.t(if editing { Key::Done } else { Key::EditRow }).to_owned();
+        let heading = self.t(Key::EditTitle).to_owned();
+        let whole = self.stack.iter().find_map(|s| match s {
+            Screen::List(l) if l.kind == *kind => self.whole_row(l.subject.as_deref()?, l.total),
+            _ => None,
+        });
         let mut items = Vec::new();
         for screen in &mut self.stack {
             let Screen::List(list) = screen else { continue };
             if list.kind != *kind {
                 continue;
             }
+            // While it is edited its heading says so, and there is no row
+            // for the whole of it.
+            match (editing, list.plain.take()) {
+                (true, None) => {
+                    let name = std::mem::take(&mut list.title);
+                    list.title = strings::fill(&heading, &[("name", &name)]);
+                    list.plain = Some(name);
+                    if list.entries.first().is_some_and(|e| e.action == Action::Whole) {
+                        list.entries.remove(0);
+                        (list.heads, list.shift) = (list.heads - 1, list.shift - 1);
+                        list.jump(list.drum.focus().saturating_sub(1));
+                    }
+                }
+                (true, name) => list.plain = name,
+                (false, Some(name)) => {
+                    list.title = name;
+                    if let Some(row) = whole.clone().filter(|_| !list.entries.is_empty()) {
+                        list.entries.insert(0, row);
+                        (list.heads, list.shift) = (list.heads + 1, list.shift + 1);
+                        list.jump(list.drum.focus() + 1);
+                    }
+                }
+                (false, None) => {}
+            }
             list.entries.retain(|e| !e.head && e.action != Action::LibEdit);
             items = list.entries.iter().filter_map(|e| match &e.action { Action::Item(item, _) => Some((**item).clone()), _ => None }).collect();
             if list.next.is_none() && !items.is_empty() {
                 list.entries.push(Entry::head(""));
-                list.entries.push(Entry::new(word.clone(), Action::LibEdit));
+                list.entries.push(Entry::new(word.clone(), Action::LibEdit).lead(if editing { "Check" } else { "Edit" }));
             }
             list.drum.clamp(list.entries.len());
         }
@@ -6070,20 +6137,7 @@ impl App {
         }
         // Its place among the page's songs, in the service's order: rows
         // not read yet count, the row for the whole page does not.
-        let mut number = 0;
-        for entry in &list.entries {
-            match &entry.action {
-                Action::Item(item, _) => {
-                    number += 1;
-                    if item.id == song.id && item.uri == song.uri {
-                        return Some((page.clone(), number));
-                    }
-                }
-                _ if entry.hole => number += 1,
-                _ => {}
-            }
-        }
-        None
+        Some((page.clone(), list.number_of(|item| item.id == song.id && item.uri == song.uri)?))
     }
 
     /// Play from Here: shuffle off and repeat as it was, then the page
@@ -8596,6 +8650,10 @@ impl App {
 
     fn push(&mut self, kind: Kind, title: String, subject: Option<Box<Item>>) {
         let title = self.system_title(&kind).unwrap_or(title);
+        // A list that opens is not being edited, whatever was left on.
+        if self.lib_edit.as_ref() == Some(&kind) {
+            self.lib_edit = None;
+        }
         // The cover goes from beside the menu to its place by the words.
         if kind == Kind::Lyrics && self.settings.lyrics_agreed && matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu) {
             self.cover_fly = Some((true, 0.0));
@@ -9451,9 +9509,11 @@ impl App {
             }
             Action::Item(item, _) if self.lib_edit.as_ref() == Some(&from) && lib_list(&from).is_some() => {
                 // In edit mode a row asks what to do with it.
-                let at = self.lib_items.iter().position(|i| i.id == item.id && i.title == item.title).map_or(0, |n| n + 1);
-                let Some(which) = lib_list(&from) else { return };
-                if at > 0 {
+                let at = match self.top() {
+                    Screen::List(l) => l.number_of(|i| i.id == item.id && i.title == item.title),
+                    _ => None,
+                };
+                if let (Some(which), Some(at)) = (lib_list(&from), at) {
                     let title = item.title.clone();
                     self.push(Kind::LibRow(which, at), title, Some(item));
                 }

@@ -916,6 +916,16 @@ pub struct ListScreen {
     /// Where the next page starts, if there is one.
     pub next: Option<usize>,
     pub fetching: bool,
+    /// Where the page last asked for starts.
+    pub reading: usize,
+    /// Rows of the list's own, before those of what it lists: Search, or
+    /// All Songs.
+    pub heads: usize,
+    /// How much further down a row is here than in what the list was read
+    /// from, for the rows of its own and the shelves laid out in it.
+    pub shift: usize,
+    /// Its own title, while it is being edited and its heading says so.
+    pub plain: Option<String>,
     pub total: usize,
     /// Shown in place of rows when the list could not be read, or beside
     /// the ones it has all the same.
@@ -958,6 +968,10 @@ impl ListScreen {
             loading: false,
             next: None,
             fetching: false,
+            reading: 0,
+            heads: 0,
+            shift: 0,
+            plain: None,
             total: 0,
             message: String::new(),
             failed: false,
@@ -972,6 +986,28 @@ impl ListScreen {
         }
     }
 
+    /// Which of what is listed the wheel is on, and how many there are.
+    pub fn count(&self) -> String {
+        if self.total == 0 {
+            return String::new();
+        }
+        format!("{} / {}", (self.drum.focus() + 1).saturating_sub(self.heads).clamp(1, self.total), self.total)
+    }
+
+    /// The rows of what is listed, each with its place on the page: without
+    /// the list's own rows before them, and Edit after them.
+    pub fn listed(&self) -> impl Iterator<Item = (usize, &Entry)> {
+        self.entries.iter().enumerate().skip(self.heads).filter(|(_, e)| !e.head && e.action != Action::LibEdit)
+    }
+
+    /// Which of what is listed an item is, counting from one. It is the one
+    /// the wheel is on, if that will do: a playlist may have a song twice.
+    pub fn number_of(&self, same: impl Fn(&Item) -> bool) -> Option<usize> {
+        let is = |e: &Entry| matches!(&e.action, Action::Item(item, _) if same(item));
+        let row = if self.focused().is_some_and(is) { self.drum.focus() } else { self.entries.iter().position(is)? };
+        Some(self.entries[..=row].iter().filter(|e| e.hole || matches!(e.action, Action::Item(..))).count())
+    }
+
     /// Whether the page has a row that says something is waited for.
     pub fn waiting(&self) -> bool {
         (self.loading && self.entries.is_empty()) || self.entries.iter().any(|e| e.waits)
@@ -979,8 +1015,9 @@ impl ListScreen {
 
     /// Where each letter starts: the backend's places, or the rows'.
     pub fn letter_starts(&self) -> Vec<(char, usize)> {
-        let rows: Vec<(usize, &str)> = self.entries.iter().enumerate().filter(|(_, e)| !e.hole && !e.head).map(|(i, e)| (i, e.title.as_str())).collect();
-        crate::letters::starts(&self.letters, &rows)
+        let given: Vec<(char, usize)> = self.letters.iter().map(|(letter, at)| (*letter, at + self.heads)).collect();
+        let rows: Vec<(usize, &str)> = self.listed().filter(|(_, e)| !e.hole).map(|(i, e)| (i, e.title.as_str())).collect();
+        crate::letters::starts(&given, &rows)
     }
 
     /// The page the wheel wants read next, `page` rows long: the rows not
@@ -1007,7 +1044,8 @@ impl ListScreen {
             // wheel comes down into it, the page ending at its foot when it
             // comes up.
             let from_foot = f >= b || (f >= a && b - f <= f - a);
-            return Some(if from_foot { a.max(b.saturating_sub(page)) } else { a });
+            let row = if from_foot { a.max(b.saturating_sub(page)) } else { a };
+            return Some(row.saturating_sub(self.heads));
         }
         self.next.filter(|_| f + ahead >= len)
     }
@@ -1083,7 +1121,7 @@ impl ListScreen {
         if self.kind != Kind::Rooms {
             let heading = TextStyle { size: 19.0, weight: 400, color: style.ink };
             let aside = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(0.72) };
-            let count = if self.total > 0 { format!("{} / {}", (self.drum.focus() + 1).min(self.total), self.total) } else { String::new() };
+            let count = self.count();
             let count_w = if count.is_empty() { 0.0 } else { fonts.draw_right(list, &count, w - 16.0, top + 22.0, aside) + 12.0 };
             let title = fonts.fit(&self.title, heading, w - 30.0 - count_w);
             fonts.draw(list, &title, 14.0, top + HEADING_H / 2.0 + 19.0 * BASELINE_SHIFT, heading);

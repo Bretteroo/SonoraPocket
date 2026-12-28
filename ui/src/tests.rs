@@ -15,6 +15,7 @@ use crate::text::Fonts;
 use crate::strings::Key;
 
 mod messages;
+mod pages;
 mod parity;
 mod side_words;
 
