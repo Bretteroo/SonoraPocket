@@ -14,6 +14,7 @@ use crate::sample;
 use crate::text::Fonts;
 use crate::strings::Key;
 
+mod messages;
 mod parity;
 mod side_words;
 
@@ -1510,7 +1511,7 @@ mod wifi {
         keys(&mut app, &[Input::Select]);
         assert_eq!(list(&app).kind, Kind::Wifi);
         assert_eq!(app.take_wifi_requests(), [Request::Scan]);
-        assert_eq!(list(&app).message, "Loading\u{2026}");
+        assert!(list(&app).waiting());
         assert!(app.wants_networks());
         app.set_wifi(Wifi { needed: true, networks: networks(), ..Default::default() });
         assert_eq!(titles(&app), ["Harbor House", "Cafe Open", "Old Place", "Office", "Other Network..."]);
@@ -3029,7 +3030,7 @@ fn doom_asks_for_its_data_then_plays_and_asks_before_leaving() {
         other => panic!("asked {other:?}"),
     };
     app.event(Event::Reply { token, result: Ok(r#"{"wad":false,"state":"fetching","received":1,"total":4}"#.into()) });
-    assert!(app.prose(list(&app)).contains("25%"));
+    assert!(list(&app).waiting() && titles(&app)[0].ends_with(" 25%"), "{:?}", titles(&app));
     app.tick(1.0);
     let token = match app.take_requests().as_slice() {
         [Request::Get { token, path }] if path == "/api/doom" => *token,

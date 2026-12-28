@@ -196,6 +196,8 @@ const SEARCH_HINT_AFTER: f32 = 30.0;
 const SEARCH_AGAIN: f32 = 30.0;
 /// How many times a second the looking dots move.
 const LOOKING_STEPS: f32 = 12.0;
+/// And the ring that turns while a page is waited for.
+const WAIT_STEPS: f32 = 30.0;
 /// Online Updates shows each look for at least this long, once around for
 /// its dots: the speakers' answer is mostly there before a frame is drawn.
 const UPDATES_LOOK_SHOWN: f32 = 1.0;
@@ -232,6 +234,8 @@ const STYLE_FADE: f32 = 0.25;
 pub(crate) struct LastFrame {
     pub(crate) key: String,
     pub(crate) depth: usize,
+    /// The page had something to wait for.
+    pub(crate) waiting: bool,
     pub(crate) cmds: Vec<crate::draw::Cmd>,
     pub(crate) backdrop: Option<u64>,
 }
@@ -2001,7 +2005,7 @@ impl App {
         let Some(song) = self.lyrics_song() else { return vec![note(Key::LyricsNone)] };
         let answer = match &self.lyrics {
             Some((k, a)) if *k == song.key() => a,
-            _ => return vec![note(Key::LyricsLoading)],
+            _ => return vec![Entry::waits(t(Key::LyricsLoading))],
         };
         match answer {
             Answer::Timed(_) => {
@@ -2125,6 +2129,10 @@ impl App {
         if let Some(words) = self.link_needed.get(&list.id) {
             return words.clone();
         }
+        // What a page has to say is said beside its rows, if it has any.
+        if !list.message.is_empty() && !list.entries.is_empty() {
+            return list.message.clone();
+        }
         match &list.kind {
             Kind::Info => return self.info_prose(),
             Kind::SceneEdit => return self.scene_side(),
@@ -2209,7 +2217,7 @@ impl App {
             }
             Kind::SceneDelete(id) => return strings::fill(self.t(Key::SceneDeleteBody), &[("name", &self.scene_name(id))]),
             Kind::SceneQuiet => return strings::fill(self.t(Key::SceneQuietBody), &[("name", self.scene_quiet.as_ref().map_or("", |q| q.1.as_str()))]),
-            Kind::InfoText { .. } => return self.info_text.clone().unwrap_or_else(|| self.t(Key::Loading).to_owned()),
+            Kind::InfoText { .. } => return self.info_text.clone().unwrap_or_default(),
             Kind::AlarmUseMusic => return self.t(Key::UseMusic).to_owned(),
             Kind::AlarmDelete => return self.t(Key::AlarmDeleteAsk).to_owned(),
             Kind::AlarmLeave => return self.t(Key::AlarmSaveAsk).to_owned(),
@@ -3121,11 +3129,10 @@ impl App {
     /// "Loading..." on the networks' page while it waits for the first.
     fn say_wifi_loading(&mut self) {
         let scanning = self.wifi.scanning;
-        let loading = self.t(Key::Loading).to_owned();
         for screen in &mut self.stack {
             if let Screen::List(list) = screen {
                 if list.kind == Kind::Wifi {
-                    list.message = if list.entries.is_empty() && scanning { loading.clone() } else { String::new() };
+                    list.loading = list.entries.is_empty() && scanning;
                 }
             }
         }
@@ -3274,12 +3281,9 @@ impl App {
             let title = self.t(Key::Wifi).to_owned();
             self.push(Kind::Wifi, title, None);
             self.wifi_requests.push(wifi::Request::Scan);
-            let loading = self.t(Key::Loading).to_owned();
             let scanning = self.wifi.scanning || self.wifi.networks.is_empty();
             if let Some(Screen::List(list)) = self.stack.last_mut() {
-                if list.entries.is_empty() && scanning {
-                    list.message = loading;
-                }
+                list.loading = list.entries.is_empty() && scanning;
             }
             self.dirty = true;
         }
@@ -3759,6 +3763,10 @@ impl App {
                     let title = strings::fill(t(Key::SearchService), &[("service", name)]);
                     rows.push(Entry::opens(more, Kind::SearchResults { sid: Some(*sid), category: String::new(), term: term.clone() }).with(Action::Open(Kind::SearchResults { sid: Some(*sid), category: String::new(), term: term.clone() }, title)).bare());
                 }
+                // The other services have yet to answer.
+                if !rows.is_empty() && !self.all_tokens.is_empty() {
+                    rows.push(Entry::waits(t(Key::Loading)));
+                }
                 rows
             }
             Kind::TimeSystems => self
@@ -4179,7 +4187,7 @@ impl App {
             ])
             .collect(),
             Kind::Account => match (&self.account_token, &self.account) {
-                (Some((_, true)), signed) => vec![Entry { dim: true, ..Entry::new(t(if matches!(signed, Some((true, _))) { Key::Loading } else { Key::SigningIn }), Action::None) }],
+                (Some((_, true)), signed) => vec![Entry::waits(if matches!(signed, Some((true, _))) { "" } else { t(Key::SigningIn) })],
                 (_, Some((true, _))) => vec![Entry::new(t(Key::SignOut), Action::AccountSignOut)],
                 (_, Some((false, _))) => vec![Entry::new(t(Key::SignIn), Action::AccountSignIn)],
                 (_, None) => Vec::new(),
@@ -5027,25 +5035,32 @@ impl App {
 
         let mut entries = Vec::new();
         let mut message = String::new();
+        let mut failed = false;
         let mut next = None;
         let mut total = 0;
         let mut append = false;
         // A page read into the places of rows not read yet, part way down.
         let mut splice = None;
         match result {
-            Err(error) => message = error,
+            Err(error) => (message, failed) = (error, true),
             Ok(body) => match fetch {
                 Fetch::Page | Fetch::Whole => {
                     let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                     self.link_needed.remove(&screen);
                     self.browse_lines = (value.get("display_types").cloned().unwrap_or_default(), subject.0.clone(), subject.1.clone());
                     if let Some(error) = value.get("error") {
-                        message = error.get("message").and_then(|m| m.as_str()).unwrap_or("").to_owned();
+                        (message, failed) = (self.page_error(&value), true);
                         // A service the speakers have but Sonora has no
                         // login for: CR300's words, and a row that links it.
                         if let (Some(sid), true) = (sid, error.get("needs_auth").and_then(|v| v.as_bool()) == Some(true)) {
                             message.clear();
                             entries.extend(self.needs_link(screen, sid));
+                        }
+                        // One that has ended says so, and then where to go to
+                        // remove it. A row here takes that sentence's place.
+                        if let Some(row) = sid.filter(|_| has_ended(&value)).and_then(|sid| self.remove_ended(sid)) {
+                            (message, failed) = (first_sentence(&message).to_owned(), false);
+                            entries.push(row);
                         }
                     }
                     // A service's home that comes as shelves (Sonos Radio's):
@@ -5146,8 +5161,8 @@ impl App {
                 Fetch::Categories(_) | Fetch::Found if !body.is_empty() => {
                     let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                     self.browse_lines = (value.get("display_types").cloned().unwrap_or_default(), String::new(), String::new());
-                    if let Some(error) = value.get("error") {
-                        message = error.get("message").and_then(|m| m.as_str()).unwrap_or("").to_owned();
+                    if value.get("error").is_some() {
+                        (message, failed) = (self.page_error(&value), true);
                     }
                     let found: Found = serde_json::from_value(value).unwrap_or_default();
                     if let Fetch::Categories(service) = fetch {
@@ -5247,7 +5262,11 @@ impl App {
             }
         }
         if entries.is_empty() && message.is_empty() && !append {
-            message = self.t(if kind == Kind::Queue { Key::QueueEmpty } else { Key::Empty }).to_owned();
+            message = match &kind {
+                Kind::Queue => self.t(Key::QueueEmpty).to_owned(),
+                Kind::SearchResults { sid, category, .. } => strings::fill(self.t(Key::NoResults), &[("category", &self.searched(*sid, category))]),
+                _ => self.t(Key::Empty).to_owned(),
+            };
         }
 
         // An album's or a playlist's page begins with a row for the whole of
@@ -5294,7 +5313,7 @@ impl App {
             list.entries.extend(entries);
             list.message.clear();
         } else {
-            list.message = message;
+            (list.message, list.failed) = (message, failed);
             list.set_entries(entries);
         }
         if first_page {
@@ -7723,7 +7742,16 @@ impl App {
                 return;
             }
             InfoPart::Text => {
-                self.info_text = Some(value.get("text").and_then(|v| v.as_str()).unwrap_or("").to_owned());
+                let text = value.get("text").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                let none = if text.is_empty() { self.t(Key::Empty).to_owned() } else { String::new() };
+                self.info_text = Some(text);
+                for screen in &mut self.stack {
+                    if let Screen::List(l) = screen {
+                        if matches!(l.kind, Kind::InfoText { .. }) {
+                            (l.loading, l.message) = (false, none.clone());
+                        }
+                    }
+                }
                 self.dirty = true;
                 return;
             }
@@ -8055,6 +8083,39 @@ impl App {
             self.stack.pop();
         }
         self.refresh(|k| matches!(k, Kind::Service { sid: 254, item } if item == "root"));
+    }
+
+    /// What a page says went wrong, in the reader's words where Sonora has
+    /// them (its `worded`, lib/api.js).
+    fn page_error(&self, page: &serde_json::Value) -> String {
+        let is = |k: &str| page.pointer(&format!("/error/{k}")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let text = |at: &str| page.pointer(at).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let key = match (is("system_login_refused"), is("refuses_caller")) {
+            (true, _) => Key::SystemLoginRefused,
+            (_, true) => Key::RefusesSonora,
+            _ => return text("/error/message"),
+        };
+        strings::fill(self.t(key), &[("service", &text("/service/name"))])
+    }
+
+    /// The row that removes a service that has ended from the system being
+    /// browsed, if that has it. It opens the question My Services asks.
+    fn remove_ended(&self, sid: i64) -> Option<Entry> {
+        let room = self.browse_room();
+        let household = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room))?.id.clone();
+        let account = self.account_here(&household, sid);
+        self.service(&household, sid, &account, true).filter(|s| s.get("on_system").and_then(|v| v.as_bool()) == Some(true))?;
+        Some(Entry::opens(self.t(Key::RemoveFromSonos), Kind::ServiceRemove(household, sid, account)))
+    }
+
+    /// What was searched: the category picked, or all of the source.
+    fn searched(&self, sid: Option<i64>, category: &str) -> String {
+        let rows = self.stack.iter().filter_map(|s| if let Screen::List(l) = s { Some(&l.entries) } else { None }).flatten();
+        let picked = rows.into_iter().find_map(|row| match &row.action {
+            Action::SearchIn { sid: of, category: id, label } if *of == sid && id == category => Some(label.clone()),
+            _ => None,
+        });
+        picked.unwrap_or_else(|| sid.map_or_else(|| self.t(Key::MusicLibraryShort).to_owned(), |sid| self.service_name(sid)))
     }
 
     /// A service's page that Sonora cannot read without its own login: the
@@ -8668,6 +8729,7 @@ impl App {
         }
         if let Kind::InfoText { sid, item, kind } = &list.kind {
             self.info_text = None;
+            list.loading = true;
             let zone = encode(&self.browse_room());
             let path = format!("/api/services/{sid}/text?item={}&type={}&zone={zone}", encode(item), encode(kind));
             self.info_get(InfoPart::Text, path);
@@ -10265,6 +10327,14 @@ impl App {
             self.looking_time = (before + real_dt) % 60.0;
             dirty |= step(before) != step(self.looking_time);
         }
+        // What a page waits for is said once the wait is long enough to
+        // notice, and the ring beside it turns.
+        if let Some(Screen::List(l)) = self.stack.last_mut() {
+            // The first step holds the wait before the page was opened.
+            let was = l.waited;
+            l.waited = if !l.waiting() { -1.0 } else if was < 0.0 { 0.0 } else { was + real_dt };
+            dirty |= l.waited >= crate::drum::WAIT_FROM && l.waited != was;
+        }
         // Now Playing's long lines take turns moving, drawn again only
         // while one moves.
         if self.shows_now() || matches!(self.top(), Screen::List(l) if l.kind == Kind::Lyrics) {
@@ -10762,6 +10832,11 @@ impl App {
         if self.looking_shown() && !self.dimmed {
             sooner(1.0 / LOOKING_STEPS);
         }
+        if let Screen::List(l) = self.top() {
+            if l.waiting() && !self.dimmed {
+                sooner((crate::drum::WAIT_FROM - l.waited.max(0.0)).max(1.0 / WAIT_STEPS));
+            }
+        }
         if self.volume_shown > 0.0 {
             sooner(self.volume_shown);
         }
@@ -11171,6 +11246,24 @@ fn sleep_clock(left: i64) -> String {
 
 fn slide_row(title: &str, slide: Slide, value: String) -> Entry {
     Entry { mark: Mark::Opens, ..Entry::new(title, Action::Slide(slide)) }.value(value)
+}
+
+/// Whether the service a page was asked of has ended. Sonos answers for those
+/// itself, from an address of its own, and says no more than that.
+fn has_ended(page: &serde_json::Value) -> bool {
+    page.pointer("/service/provider").and_then(|p| p.as_str()) == Some("reaper.ws.sonos.com")
+}
+
+/// The first sentence of `words`, or all of them where there is one.
+pub(crate) fn first_sentence(words: &str) -> &str {
+    let mut next = words.char_indices().peekable();
+    while let Some((_, c)) = next.next() {
+        let (end, space) = next.peek().map_or((words.len(), true), |(at, c)| (*at, c.is_whitespace()));
+        if c == '\u{3002}' || (matches!(c, '.' | '!' | '?') && space) {
+            return &words[..end];
+        }
+    }
+    words
 }
 
 /// Which of the four kinds a style is: dark, light, dark in motion, light

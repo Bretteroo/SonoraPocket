@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! What a page says where it has no rows: why it could not be read, that
+//! there is nothing in it, or that it is waited for.
+
+use super::*;
+use crate::draw::{Cmd, Rect};
+use crate::list::ListScreen;
+use crate::strings::{self, Key, LOCALES};
+
+/// The page of the made-up household's Tidewater Music, and the read of it
+/// that waits for an answer.
+fn open_service(app: &mut App) -> u64 {
+    open_music(app);
+    focus(app, "Tidewater Music");
+    keys(app, &[Input::Select]);
+    app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/services/9/browse") => Some(token), _ => None }).unwrap()
+}
+
+fn answer(app: &mut App, token: u64, body: &str) {
+    app.event(Event::Reply { token, result: Ok(body.to_owned()) });
+}
+
+fn drawn(app: &App, fonts: &mut Fonts) -> Vec<Cmd> {
+    let mut frame = DrawList::default();
+    app.draw(&mut frame, fonts);
+    frame.cmds
+}
+
+/// The part of the screen the letters drawn take up.
+fn letters(cmds: &[Cmd], fonts: &Fonts) -> Option<Rect> {
+    let boxes = cmds.iter().filter_map(|cmd| match cmd {
+        Cmd::Glyph { x, y, key, .. } => fonts.bitmap(*key).map(|b| (*x as f32, *y as f32, *x as f32 + b.w as f32, *y as f32 + b.h as f32)),
+        _ => None,
+    });
+    boxes.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))).map(|(l, t, r, b)| Rect::new(l, t, r - l, b - t))
+}
+
+#[test]
+fn words_in_place_of_rows_stay_inside_the_row_they_are_in() {
+    let mut fonts = Fonts::new();
+    let style = crate::style::ALL.iter().find(|s| s.band_line.is_some()).unwrap();
+    let (w, h) = (480.0, 360.0);
+    let mut tallest = 0.0f32;
+    for left in [0.0, 180.0, 184.0, 244.0] {
+        let mut say = |words: &str| -> usize {
+            let mut list = ListScreen::new(1, Kind::Services, String::new());
+            list.message = words.to_owned();
+            let mut frame = DrawList::default();
+            list.draw_from(&mut frame, &mut fonts, style, &Default::default(), |_| 0, left, w, h, "", "");
+            // The two lines that pick the row out, and what is between them.
+            let lines: Vec<Rect> = frame.cmds.iter().filter_map(|cmd| match cmd {
+                Cmd::Fill { rect, .. } if rect.h == 1.0 => Some(*rect),
+                _ => None,
+            }).collect();
+            let [top, bottom] = lines[..] else { panic!("{} lines", lines.len()) };
+            let at = letters(&frame.cmds, &fonts).unwrap();
+            assert!(at.y > top.y + 3.0 && at.y + at.h < bottom.y - 2.0, "{left}, {words:?}: {at:?} in {top:?} and {bottom:?}");
+            assert!(at.x >= top.x + 16.0 && at.x + at.w <= w - 22.0, "{left}, {words:?}: {at:?}");
+            // Nor do they touch the arc, which bends in above and below.
+            let (rail, line_y, r) = frame.cmds.iter().find_map(crate::drum::arc_of).map(|(x, y, _)| (x, y, crate::drum::RAIL_R)).unwrap();
+            for cmd in &frame.cmds {
+                if let Cmd::Glyph { x, y, key, .. } = cmd {
+                    let dy = (*y as f32 + fonts.bitmap(*key).map_or(0.0, |b| b.h as f32 / 2.0) - line_y).abs();
+                    let arc = rail + r - (r * r - dy * dy).sqrt();
+                    assert!(*x as f32 > arc + 15.0, "{left}, {words:?}: {x} at {y}, the arc at {arc}");
+                }
+            }
+            // About the line, as a row is, and clear of what is above.
+            assert!(((top.y + bottom.y + 1.0) / 2.0 - (62.0 + h) / 2.0).abs() < 0.51, "{left}, {words:?}: {top:?} and {bottom:?}");
+            assert!(top.y > 62.0 && bottom.y < h, "{left}, {words:?}: {top:?} and {bottom:?}");
+            let tall = bottom.y + 1.0 - top.y;
+            tallest = tallest.max(tall);
+            let more = (tall - 44.8) / 20.0;
+            assert!((more - more.round()).abs() < 0.01, "{tall}");
+            1 + more.round() as usize
+        };
+        assert_eq!(say("Nothing."), 1);
+        for locale in 0..LOCALES.len() {
+            for key in [Key::Empty, Key::QueueEmpty, Key::ServicesNone, Key::NoResults, Key::RefusesSonora, Key::SystemLoginRefused, Key::SilentTitle, Key::NoticeNetwork] {
+                let words = strings::fill(strings::text(locale, key), &[("service", "Tidewater Music & Stories"), ("category", "Albums")]);
+                say(&words);
+            }
+        }
+        // As much of a very long one as there is room for.
+        assert!(say(&"The harbor service had this to say about it. ".repeat(20)) > 9);
+    }
+    assert!(tallest > 200.0);
+}
+
+#[test]
+fn a_page_that_failed_says_why_in_the_color_for_it() {
+    let mut fonts = Fonts::new();
+    for id in ["", "above-the-clouds"] {
+        let mut app = app();
+        if !id.is_empty() {
+            app.settings.style = style_of(id);
+            app.refresh(|_| false);
+        }
+        let style = crate::style::ALL[app.settings.style];
+        assert_eq!(style.light, !id.is_empty());
+        let token = open_service(&mut app);
+        answer(&mut app, token, r#"{"service": {"id": 9, "name": "Tidewater Music", "provider": "music.example.com"}, "error": {"message": "The tide is out.", "from_service": true}}"#);
+        assert!(titles(&app).is_empty(), "a fault that may pass offers nothing to remove");
+        assert_eq!((list(&app).message.as_str(), list(&app).failed), ("The tide is out.", true));
+        (0..30).for_each(|_| { app.tick(0.1); });
+        let red = drawn(&app, &mut fonts).iter().filter(|cmd| matches!(cmd, Cmd::Glyph { color, .. } if *color == style.error())).count();
+        assert_eq!(red, "Thetideisout.".len());
+        // Nothing there is no failure.
+        app.refresh(|k| matches!(k, Kind::Service { .. }));
+        let token = asked_token(&app.take_requests());
+        answer(&mut app, token, r#"{"items": [], "total": 0}"#);
+        assert!(!list(&app).failed);
+    }
+}
+
+#[test]
+fn a_refusal_is_said_in_the_readers_words() {
+    for (flag, key) in [("refuses_caller", Key::RefusesSonora), ("system_login_refused", Key::SystemLoginRefused)] {
+        let mut app = app();
+        let token = open_service(&mut app);
+        app.settings.locale = "de-DE".into();
+        answer(&mut app, token, &format!(r#"{{"service": {{"id": 9, "name": "Tidewater Music"}}, "error": {{"message": "In English", "from_service": true, "{flag}": true}}}}"#));
+        let german = LOCALES.iter().position(|l| *l == "de-DE").unwrap();
+        assert_eq!(list(&app).message, strings::fill(strings::text(german, key), &[("service", "Tidewater Music")]));
+    }
+}
+
+#[test]
+fn a_service_that_has_ended_is_removed_from_its_own_page() {
+    let mut app = app();
+    let token = open_service(&mut app);
+    let ended = r#"{"service": {"id": 9, "name": "Tidewater Music", "provider": "reaper.ws.sonos.com"}, "error": {"message": "This service has ended. Go and remove it somewhere else.", "from_service": true}}"#;
+    answer(&mut app, token, ended);
+    // What happened, and a row in place of where to go about it.
+    assert_eq!(titles(&app), ["Remove from Sonos"]);
+    assert_eq!(app.prose(list(&app)), "This service has ended.");
+    assert!(!list(&app).failed);
+    let mut fonts = Fonts::new();
+    (0..30).for_each(|_| { app.tick(0.1); });
+    let words: Vec<Cmd> = drawn(&app, &mut fonts).into_iter().filter(|cmd| matches!(cmd, Cmd::Glyph { x, y, .. } if *y > 62 && *x < 184)).collect();
+    let at = letters(&words, &fonts).unwrap();
+    assert!(at.x + at.w < 176.0, "at the left of the row: {at:?}");
+    // It asks first, as My Services does, and No changes nothing.
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(&list(&app).kind, Kind::ServiceRemove(h, 9, account) if h == "Sonos_SAMPLE" && account == "3"), "{:?}", list(&app).kind);
+    assert_eq!(titles(&app), ["Sonora + Sonos S2", "Sonora", "Sonos S2"], "linked in both places, it asks where from");
+    keys(&mut app, &[Input::Back]);
+    assert_eq!(titles(&app), ["Remove from Sonos"]);
+    assert!(!app.take_requests().iter().any(|r| matches!(r, Request::DeleteFor { .. })));
+    keys(&mut app, &[Input::Select, Input::Select]);
+    let removed = app.take_requests().into_iter().find_map(|r| match r {
+        Request::DeleteFor { token, path, body } if path == "/api/services/9" => {
+            assert!(body.contains(r#""account_id":"3""#) && body.contains(r#""from_sonora":true,"from_system":true"#), "{body}");
+            Some(token)
+        }
+        _ => None,
+    });
+    answer(&mut app, removed.expect("the service is removed"), "{}");
+    serve(&mut app);
+    assert_eq!(titles(&app), ["Done"]);
+    // And on to Music, past the page of what is gone.
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Music);
+}
+
+#[test]
+fn a_service_that_has_ended_and_is_not_on_the_system_only_says_so() {
+    let mut app = app();
+    let token = open_service(&mut app);
+    // The speakers let go of it meanwhile, so there is nothing to remove.
+    for list in ["in_use", "available"] {
+        for service in app.services[0][list].as_array_mut().unwrap() {
+            service["on_system"] = false.into();
+        }
+    }
+    answer(&mut app, token, r#"{"service": {"id": 9, "name": "Tidewater Music", "provider": "reaper.ws.sonos.com"}, "error": {"message": "It has ended. Remove it.", "from_service": true}}"#);
+    assert!(titles(&app).is_empty());
+    assert_eq!((list(&app).message.as_str(), list(&app).failed), ("It has ended. Remove it.", true));
+}
+
+#[test]
+fn a_service_that_has_ended_shows_its_first_sentence() {
+    for (words, first) in [
+        ("It has ended. Please remove it.", "It has ended."),
+        ("It has ended", "It has ended"),
+        ("Version 2.5 has ended! Remove it.", "Version 2.5 has ended!"),
+        ("\u{7d42}\u{4e86}\u{3057}\u{307e}\u{3057}\u{305f}\u{3002}\u{524a}\u{9664}\u{3002}", "\u{7d42}\u{4e86}\u{3057}\u{307e}\u{3057}\u{305f}\u{3002}"),
+        ("", ""),
+    ] {
+        assert_eq!(crate::app::first_sentence(words), first);
+    }
+}
+
+/// How much is drawn at the right of the list, under its heading.
+fn beside(app: &App, fonts: &mut Fonts) -> usize {
+    drawn(app, fonts).iter().filter(|cmd| matches!(cmd, Cmd::Glyph { x, y, .. } if *x > 200 && *y > 62)).count()
+}
+
+#[test]
+fn a_ring_turns_once_a_page_has_been_waited_for_a_moment() {
+    let mut app = app();
+    let mut fonts = Fonts::new();
+    let token = open_service(&mut app);
+    assert!(list(&app).waiting());
+    // A wait too short to notice says nothing. (The key's own step came
+    // before the page, and does not count.)
+    for _ in 0..8 {
+        app.tick(1.0 / 30.0);
+        assert_eq!(beside(&app, &mut fonts), 0);
+    }
+    for _ in 0..12 {
+        app.tick(1.0 / 30.0);
+    }
+    assert_eq!(beside(&app, &mut fonts), "Loading\u{2026}".chars().count());
+    // The ring goes on turning, and wakes the app for each step.
+    let ring = |app: &App, fonts: &mut Fonts| -> Vec<(f32, f32)> {
+        let accent = crate::style::ALL[app.settings.style].accent;
+        drawn(app, fonts).iter().filter_map(|cmd| match cmd {
+            Cmd::Disc { cx, cy, radius, color } if *radius < 1.0 && *color == accent => Some((*cx, *cy)),
+            _ => None,
+        }).collect()
+    };
+    let was = ring(&app, &mut fonts);
+    assert!(was.len() > 10, "{}", was.len());
+    assert!(app.wake_in().is_some_and(|t| t <= 1.0 / 30.0 + 0.001), "{:?}", app.wake_in());
+    assert!(app.tick(1.0 / 30.0));
+    let now = ring(&app, &mut fonts);
+    assert_eq!(was.len(), now.len());
+    assert!((was[0].0 - now[0].0).hypot(was[0].1 - now[0].1) > 1.0);
+    // The rows take its place by a fade, and then nothing waits.
+    answer(&mut app, token, r#"{"items": [{"id": "a", "title": "Glass Harbor", "is_container": true}], "total": 1}"#);
+    app.tick(1.0 / 60.0);
+    let both = beside(&app, &mut fonts);
+    assert!(app.ghost.borrow().is_some());
+    (0..30).for_each(|_| { app.tick(1.0 / 60.0); });
+    assert!(app.ghost.borrow().is_none() && !list(&app).waiting());
+    assert!(beside(&app, &mut fonts) < both);
+}
+
+#[test]
+fn pages_that_wait_for_more_than_rows_have_the_ring_too() {
+    let mut app = app();
+    app.settings.lyrics_agreed = true;
+    keys(&mut app, &[Input::Select]);
+    app.act(Action::Open(Kind::Lyrics, "Lyrics".into()), Kind::NowMenu);
+    assert!(list(&app).waiting());
+    assert_eq!(titles(&app), ["Looking for lyrics\u{2026}"]);
+    // What a service tells of an album, which may be nothing.
+    for text in ["Recorded beside a harbor.", ""] {
+        let mut app = super::app();
+        app.act(Action::Open(Kind::InfoText { sid: 9, item: "a".into(), kind: "albumNotes".into() }, "Notes".into()), Kind::Info);
+        assert!(list(&app).waiting());
+        let token = asked_token(&app.take_requests());
+        answer(&mut app, token, &format!(r#"{{"text": "{text}"}}"#));
+        assert!(!list(&app).waiting());
+        assert_eq!(app.prose(list(&app)), text);
+        assert_eq!(list(&app).message, if text.is_empty() { "No selections are available." } else { "" });
+    }
+}
+
+#[test]
+fn doom_has_a_ring_until_its_first_picture() {
+    let mut app = app();
+    let mut fonts = Fonts::new();
+    app.set_doom_program(true);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Doom");
+    keys(&mut app, &[Input::Select]);
+    assert!(list(&app).waiting());
+    let token = asked_token(&app.take_requests());
+    answer(&mut app, token, r#"{"wad": true, "state": "idle"}"#);
+    assert!(matches!(app.top(), Screen::Game));
+    let discs = |app: &App, fonts: &mut Fonts| drawn(app, fonts).iter().filter(|cmd| matches!(cmd, Cmd::Disc { cx, cy, .. } if (cx - 240.0).hypot(cy - 180.0) < 12.0)).count();
+    app.tick(0.2);
+    app.tick(0.5);
+    assert!(discs(&app, &mut fonts) > 10 && app.wake_in().is_some_and(|t| t < 0.02));
+    app.doom_frame(crate::image::Image { w: 1, h: 1, rgba: vec![255; 4] }, 0, "");
+    assert_eq!(discs(&app, &mut fonts), 0);
+}
+
+#[test]
+fn rows_that_come_with_their_page_do_not_fade_in_twice() {
+    let mut app = app();
+    let mut fonts = Fonts::new();
+    drawn(&app, &mut fonts);
+    let token = open_service(&mut app);
+    app.tick(1.0 / 60.0);
+    drawn(&app, &mut fonts);
+    let left = |app: &App| app.ghost.borrow().as_ref().map(|(was, ..)| was.len());
+    let was = left(&app).expect("the page turns");
+    answer(&mut app, token, r#"{"items": [{"id": "a", "title": "Glass Harbor", "is_container": true}], "total": 1}"#);
+    app.tick(1.0 / 60.0);
+    drawn(&app, &mut fonts);
+    assert_eq!(left(&app), Some(was), "the page before is still the one that goes");
+}
+
+#[test]
+fn a_search_of_every_service_says_that_it_is_still_going() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select, Input::Select]);
+    focus(&mut app, "Music");
+    keys(&mut app, &[Input::Select]);
+    focus(&mut app, "Search All Services");
+    keys(&mut app, &[Input::Select]);
+    let Some(Screen::Entry(entry)) = app.stack_top_mut() else { panic!("the keyboard") };
+    entry.text = "harbor".into();
+    keys(&mut app, &[Input::PlayPause]);
+    assert!(list(&app).waiting() && titles(&app).is_empty());
+    let get = |app: &mut App, start: &str| -> Vec<u64> {
+        app.take_requests().into_iter().filter_map(|r| match r { Request::Get { token, path } if path.starts_with(start) => Some(token), _ => None }).collect()
+    };
+    let asked = get(&mut app, "/api/services?");
+    answer(&mut app, asked[0], r#"{"households": [{"in_use": [{"id": 254, "name": "Example Radio"}, {"id": 9, "name": "Tidewater Music"}]}]}"#);
+    let asked = get(&mut app, "/api/services/");
+    assert_eq!(asked.len(), 2);
+    let found = r#"{"categories": [{"id": "stations", "items": [{"id": "s1", "title": "Harbor FM"}]}]}"#;
+    answer(&mut app, asked[0], found);
+    assert_eq!(titles(&app), ["Example Radio", "Harbor FM", "More from Example Radio", "Loading\u{2026}"]);
+    assert!(list(&app).waiting());
+    answer(&mut app, asked[1], found);
+    assert!(!list(&app).waiting() && !titles(&app).contains(&"Loading\u{2026}"), "{:?}", titles(&app));
+}
+
+#[test]
+fn a_search_that_finds_nothing_names_what_it_searched() {
+    let mut app = app();
+    let token = open_service(&mut app);
+    answer(&mut app, token, r#"{"items": [{"id": "a", "title": "Glass Harbor", "is_container": true}], "total": 1}"#);
+    app.act(Action::Open(Kind::SearchBy(Some(9)), "Search".into()), Kind::Rooms);
+    let asked = asked_token(&app.take_requests());
+    answer(&mut app, asked, r#"{"available": [{"id": "albums", "title": "Albums"}, {"id": "tracks", "title": "Tracks"}]}"#);
+    for (category, said) in [("albums", "Albums"), ("", "Tidewater Music")] {
+        app.act(Action::Open(Kind::SearchResults { sid: Some(9), category: category.into(), term: "tide".into() }, "tide".into()), Kind::Rooms);
+        let asked = asked_token(&app.take_requests());
+        answer(&mut app, asked, r#"{"categories": []}"#);
+        assert_eq!(list(&app).message, format!("No results found in {said}. Please retype, or try a different category."));
+        keys(&mut app, &[Input::Back]);
+    }
+}

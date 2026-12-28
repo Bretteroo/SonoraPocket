@@ -83,13 +83,16 @@ impl App {
             Kind::DoomLeave => vec![Entry::new(t(Key::NoRoomsYes), Action::DoomLeave(true)), Entry::new(t(Key::No), Action::DoomLeave(false))],
             _ if !self.doom_program => vec![Entry::new(t(Key::Ok), Action::Cancel)],
             _ => match &self.doom_status {
-                None => Vec::new(),
-                Some(s) if s.state == "fetching" => Vec::new(),
+                None => vec![Entry::waits("")],
+                Some(s) if s.state == "fetching" => vec![Entry::waits(match (s.received, s.total) {
+                    (got, all) if all > 0 => format!("{} {}%", t(Key::DoomFetching), (got * 100 / all).min(100)),
+                    _ => t(Key::DoomFetching).to_owned(),
+                })],
                 Some(s) if !s.wad && s.state == "failed" && self.doom_asked => {
                     vec![Entry::new(t(Key::DoomAgain), Action::DoomFetch), Entry::new(t(Key::Cancel), Action::Cancel)]
                 }
                 Some(s) if !s.wad => vec![Entry::new(t(Key::DoomDownload), Action::DoomFetch), Entry::new(t(Key::Cancel), Action::Cancel)],
-                Some(_) => Vec::new(),
+                Some(_) => vec![Entry::waits("")],
             },
         }
     }
@@ -101,14 +104,10 @@ impl App {
             Kind::DoomLeave => format!("{}\n{}", t(Key::DoomLeaveAsk), t(Key::DoomLeaveMore)),
             _ if !self.doom_program => t(Key::DoomUnavailable).to_owned(),
             _ => match &self.doom_status {
-                None => t(Key::Loading).to_owned(),
-                Some(s) if s.state == "fetching" => match (s.received, s.total) {
-                    (got, all) if all > 0 => format!("{} {}%", t(Key::DoomFetching), (got * 100 / all).min(100)),
-                    _ => t(Key::DoomFetching).to_owned(),
-                },
+                Some(s) if s.state == "fetching" => String::new(),
                 Some(s) if !s.wad && s.state == "failed" && self.doom_asked => t(Key::DoomFailed).to_owned(),
                 Some(s) if !s.wad => format!("{}\n{}", t(Key::DoomAsk), unlinked(t(Key::DoomAskMore))),
-                Some(_) => t(Key::Loading).to_owned(),
+                _ => String::new(),
             },
         }
     }
@@ -194,6 +193,8 @@ impl App {
             let now = run.clock;
             let out = run.game.tick(now);
             self.doom_out.extend(out);
+            // The ring turns until the first picture.
+            self.dirty |= !covered && now >= crate::drum::WAIT_FROM && !self.images.contains(GAME_IMAGE);
         }
     }
 
@@ -379,9 +380,12 @@ impl App {
                     self.draw_legend(list, fonts, top, gh);
                 }
             }
-        } else {
-            let text = TextStyle { size: 18.0, weight: 400, color: style.ink.alpha(style.dim) };
-            fonts.draw_centered(list, self.t(Key::Loading), w / 2.0, h / 2.0, text);
+        } else if let Some(run) = &self.doom {
+            // A ring until its first picture (CR300's c3-doom-wait), on black
+            // in every style.
+            let shown = crate::drum::wait_shown(run.clock);
+            let lit = if style.light { Color::WHITE } else { style.accent };
+            crate::drum::draw_ring(list, w / 2.0, h / 2.0, 0.8, run.clock, Color::WHITE.alpha(0.18 * shown), lit.fade(shown));
         }
     }
 }

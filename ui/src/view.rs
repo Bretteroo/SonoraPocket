@@ -101,20 +101,22 @@ impl App {
             Screen::Entry(entry) => entry.draw(list, fonts, style, screen_w(), screen_h()),
             Screen::List(screen) => {
                 let list_from = list.cmds.len();
+                // Said beside the ring while the page is waited for.
+                let loading = self.t(if matches!(screen.kind, Kind::SysTime(_)) { Key::TimeLoading } else { Key::Loading });
                 let words = if self.ring_shown() { String::new() } else { self.side_words(screen) };
                 let id = |art: &str| App::art_id(&art_path(art, THUMB_ART));
                 if self.ring_shown() {
                     // The ring at the left, the rooms beside it.
                     let view = self.ring_view();
                     self.home.draw(list, &view, style, &self.images, RING_AT, ring_middle(), RING_LIST_AT + 12.0);
-                    screen.draw_from(list, fonts, style, &self.images, id, RING_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
+                    screen.draw_from(list, fonts, style, &self.images, id, RING_LIST_AT, screen_w(), screen_h(), loading, "");
                 } else if !words.is_empty() || screen.entries.iter().any(|e| !e.say.is_empty()) {
                     // A page whose settings say what they do: the words of
                     // the one on the line at the left, the list beside them.
-                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
+                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), loading, "");
                     if let Some(say) = Some(words.as_str()).filter(|s| !s.is_empty()) {
                         let k = crate::ease::ease((self.say_age / crate::app::SAY_IN).min(1.0));
-                        let y = crate::list::draw_side_words(list, fonts, style, say, SIDE_LIST_AT, 0.0, screen_h(), k);
+                        let y = crate::list::draw_side_words(list, fonts, style.ink.alpha(style.dim * k), say, SIDE_LIST_AT, 0.0, screen_h());
                         // Separate Rings shows Home's rings as it would
                         // leave them, under its words.
                         if screen.focused().is_some_and(|e| e.action == crate::list::Action::SplitRings) {
@@ -125,16 +127,16 @@ impl App {
                     }
                 } else if let Kind::RoomSetup(room) = &screen.kind {
                     self.draw_room_column(list, fonts, style, room);
-                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
+                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), loading, "");
                 } else if screen.kind == Kind::NowMenu {
                     // Now Playing's menu, with the song beside it.
                     let from = list.cmds.len();
-                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), "");
+                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), loading, "");
                     self.place_menu_rows(list, from);
                     self.draw_now_page(list, fonts, style);
                 } else if let Kind::AboutPlayer(uuid) = &screen.kind {
                     self.draw_player_picture(list, fonts, style, uuid);
-                    screen.draw_from(list, fonts, style, &self.images, id, PLAYER_PICTURE_W, screen_w(), screen_h(), self.t(Key::Loading), "");
+                    screen.draw_from(list, fonts, style, &self.images, id, PLAYER_PICTURE_W, screen_w(), screen_h(), loading, "");
                 } else {
                     // Info & Options says what it is about in its own panel.
                     let prose = if screen.kind == Kind::Info { String::new() } else { self.prose(screen) };
@@ -157,11 +159,11 @@ impl App {
                     // Pocket's own: CR300's address is clicked).
                     let qr = self.link_address().filter(|_| matches!(screen.kind, Kind::ServiceLink(..))).and_then(|url| draw_qr(list, url));
                     if let (true, Some(left_of)) = (alone, qr) {
-                        screen.draw_from(list, fonts, style, &self.images, id, 0.0, left_of, screen_h(), self.t(Key::Loading), &prose);
+                        screen.draw_from(list, fonts, style, &self.images, id, 0.0, left_of, screen_h(), loading, &prose);
                     } else if alone {
-                        screen.draw(list, fonts, style, &self.images, id, screen_w(), screen_h(), self.t(Key::Loading), &prose);
+                        screen.draw(list, fonts, style, &self.images, id, screen_w(), screen_h(), loading, &prose);
                     } else {
-                        screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), self.t(Key::Loading), &prose);
+                        screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), loading, &prose);
                         if prose.is_empty() {
                             self.draw_side(list, fonts, style, screen);
                         }
@@ -563,7 +565,12 @@ impl App {
         };
         let depth = self.stack.len();
         let mut last = self.last_frame.borrow_mut();
-        if last.key != key || last.depth != depth {
+        // What a page waited for takes the ring's place by the same fade, but
+        // for a page still coming itself: its rows come with it.
+        let waiting = matches!(self.top(), Screen::List(l) if l.waiting());
+        let came = last.waiting && !waiting && self.ghost.borrow().is_none();
+        last.waiting = waiting;
+        if last.key != key || last.depth != depth || came {
             let mut was = std::mem::take(&mut last.cmds);
             // A cover moving between the two pages is the new page's alone.
             if let (Some(_), Some((from, to))) = (self.cover_fly, old_cover) {
@@ -1169,7 +1176,7 @@ impl App {
             }
             _ => {}
         }
-        let Some(focused) = screen.focused().filter(|e| !e.head && !e.hole) else { return };
+        let Some(focused) = screen.focused().filter(|e| !e.head && !e.hole && !e.waits) else { return };
         // A row with no picture of its own on a page about one thing (an
         // album's songs, an item's menu): that thing's picture and name.
         let about;

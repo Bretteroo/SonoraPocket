@@ -70,6 +70,11 @@ pub struct Style {
 include!(concat!(env!("OUT_DIR"), "/styles.rs"));
 
 impl Style {
+    /// What a page says went wrong is in this (CR300's c3-error).
+    pub fn error(&self) -> Color {
+        Color::rgb(if self.light { 0xb3261e } else { 0xff9a9a })
+    }
+
     /// These colors with `there` of another style's in them, for what is
     /// drawn while the one fades into the other.
     pub(crate) fn toward(&self, other: &Style, there: f32) -> Style {

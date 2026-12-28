@@ -69,8 +69,9 @@
 //!                     give in place of the made-up household's: the start of
 //!                     the path asked for, and the answer as a string, written
 //!                     as the made-up household's own are. `state` is the
-//!                     household itself, and `file:PATH` as the answer for a
-//!                     picture is that picture
+//!                     household itself, `file:PATH` as the answer for a
+//!                     picture is that picture, and an empty answer is one
+//!                     that does not come
 //!   --charging        the cable in, and the battery filling
 //!   --update VERSION  a version found to offer, with made-up notes, or with
 //!                     --notes FILE those in the file (a `## VERSION`, then
@@ -155,6 +156,9 @@ impl Host {
                 // The made-up household answers reads and ignores the rest.
                 (None, Request::Get { token, path }) => {
                     let staged = self.staged.iter().find(|(start, _)| path.starts_with(start.as_str())).map(|(_, body)| Ok(body.clone()));
+                    if matches!(&staged, Some(Ok(body)) if body.is_empty()) {
+                        continue;
+                    }
                     self.app.event(Event::Reply { token, result: staged.unwrap_or_else(|| sample::reply(&path)).map(cover::reply) });
                     any = true;
                 }

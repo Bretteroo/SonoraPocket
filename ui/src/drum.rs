@@ -5,6 +5,7 @@
 //! on a drum turned to the line, nearer the line larger and brighter, and
 //! further round smaller, fainter and drawn in along the arc.
 
+use crate::color::Color;
 use crate::draw::{DrawList, Rect};
 use crate::image::ImageId;
 use crate::style::Style;
@@ -118,6 +119,9 @@ const TITLE: f32 = 23.0 * SCALE;
 const TITLE_LONG: [f32; 3] = [19.0 * SCALE, 17.5 * SCALE, 16.0 * SCALE];
 const DETAIL: f32 = 13.5 * SCALE;
 const TRAIL: f32 = 15.0 * SCALE;
+/// Words shown in place of rows, and how far apart their lines are.
+const WORDS: f32 = 15.0;
+const WORDS_LINE: f32 = 20.0;
 const MARK_SIZE: f32 = 14.0;
 
 /// A glide closes this share of what is left each frame of a screen
@@ -215,6 +219,37 @@ pub struct Row<'a> {
     /// The second line goes on with the first (a long lyric), so it is
     /// drawn as the first is, not as the line under a name.
     pub carry: bool,
+    /// The row is there until what is waited for comes: how long that has
+    /// been, in seconds. A ring turns at its head.
+    pub waited: Option<f32>,
+}
+
+/// What is waited for is said only once the wait is long enough to notice,
+/// so that nothing flashes up before a page that is there at once: how long
+/// that is, how long the ring and its words then take to come, and how long
+/// the ring takes to go around (CR300's c3-busy).
+pub const WAIT_FROM: f32 = 0.28;
+const WAIT_IN: f32 = 0.18;
+const WAIT_TURN: f32 = 0.8;
+
+/// How much of the ring and its words there is, `waited` seconds on.
+pub fn wait_shown(waited: f32) -> f32 {
+    crate::ease::ease(((waited - WAIT_FROM) / WAIT_IN).clamp(0.0, 1.0))
+}
+
+/// The ring that turns while something is waited for: `lit` for a quarter
+/// of the way around.
+pub fn draw_ring(list: &mut DrawList, cx: f32, cy: f32, scale: f32, waited: f32, track: Color, lit: Color) {
+    let (r, width) = (11.0 * scale, 2.0 * scale);
+    list.stroke(Rect::new(cx - r, cy - r, 2.0 * r, 2.0 * r), r, width, track);
+    // The lit part, as dots close enough together to read as a stroke.
+    let middle = r - width / 2.0;
+    let head = (waited / WAIT_TURN).fract() - 0.125;
+    let dots = (0.25 * std::f32::consts::TAU * middle / (width * 0.4)).ceil();
+    for i in 0..=dots as usize {
+        let (sin, cos) = ((head + 0.25 * i as f32 / dots) * std::f32::consts::TAU).sin_cos();
+        list.disc(cx + sin * middle, cy - cos * middle, width / 2.0, lit);
+    }
 }
 
 pub struct Drum {
@@ -313,19 +348,7 @@ impl Drum {
     /// the arc the rows start on and the mark at the line.
     pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, area: Rect, rows: &[Row]) {
         let line_y = area.y + area.h / 2.0;
-        // The rail stands in from the screen's edge, and the rows with it.
-        let area = Rect::new(area.x + RAIL_X, area.y, area.w - RAIL_X, area.h);
-
-        // The row on the line, picked out as the style has it.
-        let top = line_y - ROW_H / 2.0;
-        if let Some(fill) = style.band_fill {
-            list.fill(Rect::new(area.x, top, area.w, ROW_H), 0.0, fill);
-        }
-        if let Some(line) = style.band_line {
-            list.fill(Rect::new(area.x, top, area.w, 1.0), 0.0, line);
-            list.fill(Rect::new(area.x, top + ROW_H - 1.0, area.w, 1.0), 0.0, line);
-        }
-        draw_rail(list, style, area.x, line_y, !rows.is_empty());
+        let area = draw_line(list, style, area, ROW_H, rows.iter().any(|row| row.waited.is_none()));
         if rows.is_empty() {
             return;
         }
@@ -360,7 +383,7 @@ impl Drum {
             }
             let y = DRUM * turn.sin();
             let k = turn.cos();
-            let x = ARC - (ARC * ARC - y * y).sqrt();
+            let x = along_arc(y);
             let scale = 0.36 + 0.64 * k;
             let cy = line_y + y;
             let half = height(&rows[i]) * scale / 2.0;
@@ -372,6 +395,57 @@ impl Drum {
             let place = Place { x: area.x + x, w: area.w, cy, scale, alpha, near: i == near };
             draw_row(list, fonts, style, &rows[i], place, self.beat);
         }
+    }
+}
+
+/// How much further right than on the line something starts that is `y`
+/// above or below it.
+fn along_arc(y: f32) -> f32 {
+    ARC - (ARC * ARC - y * y).sqrt()
+}
+
+/// The rail, and the row on the line picked out as the style has it, `tall`
+/// high. The rail stands in from the screen's edge, and the rows with it:
+/// what it leaves of `area` is theirs.
+fn draw_line(list: &mut DrawList, style: &Style, area: Rect, tall: f32, mark: bool) -> Rect {
+    let line_y = area.y + area.h / 2.0;
+    let area = Rect::new(area.x + RAIL_X, area.y, area.w - RAIL_X, area.h);
+    let top = line_y - tall / 2.0;
+    if let Some(fill) = style.band_fill {
+        list.fill(Rect::new(area.x, top, area.w, tall), 0.0, fill);
+    }
+    if let Some(line) = style.band_line {
+        list.fill(Rect::new(area.x, top, area.w, 1.0), 0.0, line);
+        list.fill(Rect::new(area.x, top + tall - 1.0, area.w, 1.0), 0.0, line);
+    }
+    draw_rail(list, style, area.x, line_y, mark);
+    area
+}
+
+/// Words in place of rows, from where a row begins to where one ends. The
+/// row they are in is one row tall for one line of them, and a line taller
+/// for each line more (CR300's), so that they stay inside it. Their lines
+/// start along the arc, as rows do.
+pub fn draw_words(list: &mut DrawList, fonts: &mut Fonts, style: &Style, area: Rect, words: &str, color: Color) {
+    let text = TextStyle { size: WORDS, weight: 400, color };
+    let width = area.w - RAIL_X - LEFT_PAD - RIGHT_PAD;
+    let most = 1 + ((area.h - ROW_H) / WORDS_LINE).max(0.0) as usize;
+    let more = |lines: &[String]| lines.len().saturating_sub(1) as f32 * WORDS_LINE;
+    let mut lines = Vec::new();
+    // The more lines there are, the further in the first and the last start,
+    // and the less room they have.
+    while !words.is_empty() && width > 0.0 {
+        let before = lines.len();
+        lines = fonts.wrap(words, text, width - along_arc(more(&lines) / 2.0), most);
+        if lines.len() <= before {
+            break;
+        }
+    }
+    let more = more(&lines);
+    let at = draw_line(list, style, area, ROW_H + more, false);
+    for (n, line) in lines.iter().enumerate() {
+        let y = n as f32 * WORDS_LINE - more / 2.0;
+        fonts.draw(list, line, at.x + LEFT_PAD + along_arc(y), at.y + at.h / 2.0 + y + text.size * BASELINE_SHIFT, text);
     }
 }
 
@@ -410,6 +484,17 @@ fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, row: &Row, at
             let size = 10.5 * SCALE * s;
             let text = TextStyle { size, weight: 600, color: style.ink.alpha(style.dim * 0.8 * fade) };
             fonts.draw(list, &row.title.to_uppercase(), x(LEFT_PAD), at.cy + 3.0 * s + size * BASELINE_SHIFT, text);
+        }
+        return;
+    }
+    if let Some(waited) = row.waited {
+        let shown = fade * wait_shown(waited);
+        if shown > 0.0 {
+            draw_ring(list, x(LEFT_PAD + 11.0 * SCALE), at.cy, SCALE * s, waited, style.ink.alpha(0.18 * shown), style.accent.fade(shown));
+            let left = LEFT_PAD + 22.0 * SCALE + GAP;
+            let text = TextStyle { size: WORDS * s, weight: 400, color: style.ink.alpha(style.dim * shown) };
+            let words = fonts.fit(row.title, text, (at.w - RIGHT_PAD - left) * s);
+            fonts.draw(list, &words, x(left), at.cy + text.size * BASELINE_SHIFT, text);
         }
         return;
     }

@@ -1,4 +1,4 @@
-// SPD.as_ref(), rows[7].as_ref())-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! What CR300 does that the app does the same way.
 

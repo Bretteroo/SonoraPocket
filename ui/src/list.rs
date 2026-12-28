@@ -3,6 +3,7 @@
 //! List screens: what each kind of list is, what its rows do, and how one
 //! is drawn.
 
+use crate::color::Color;
 use crate::draw::{DrawList, Rect};
 use crate::drum::{Drum, Mark, Row, BASELINE_SHIFT};
 use crate::image::{ImageId, Images};
@@ -684,11 +685,19 @@ pub struct Entry {
     /// What the setting does, shown at the left while its row is on the
     /// line (CR300's data-c3-say).
     pub say: String,
+    /// The row is there until what is waited for comes, with a ring that
+    /// turns at its head (CR300's Busy).
+    pub waits: bool,
 }
 
 impl Entry {
     pub fn new(title: impl Into<String>, action: Action) -> Entry {
-        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, stencil: None, glyph: None, bare: false, item: false, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, say: String::new() }
+        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, stencil: None, glyph: None, bare: false, item: false, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, say: String::new(), waits: false }
+    }
+
+    /// What is waited for, until it comes.
+    pub fn waits(words: impl Into<String>) -> Entry {
+        Entry { waits: true, ..Entry::new(words, Action::None) }
     }
 
     /// The place of a row not read yet.
@@ -857,14 +866,14 @@ impl Words {
 /// fit. `under` keeps them clear of a picture that tall at the column's
 /// top. Returns where the next line would go.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_side_words(list: &mut DrawList, fonts: &mut Fonts, style: &Style, words: &str, column: f32, under: f32, h: f32, alpha: f32) -> f32 {
+pub fn draw_side_words(list: &mut DrawList, fonts: &mut Fonts, color: Color, words: &str, column: f32, under: f32, h: f32) -> f32 {
     const PLACE: f32 = 122.0 * 0.8;
     const LEADING: f32 = 1.36;
     let highest = STATUS_H + HEADING_H + 4.0 + under;
     let paras: Vec<&str> = words.split('\n').map(str::trim).filter(|p| !p.is_empty()).collect();
     let mut size = 14.5 * crate::view::SIDE_TEXT;
     let (lines, tall, text) = loop {
-        let text = TextStyle { size, weight: 400, color: style.ink.alpha(style.dim * alpha) };
+        let text = TextStyle { size, weight: 400, color };
         // Each line, and whether it starts a paragraph after the first.
         let mut lines: Vec<(String, bool)> = Vec::new();
         for para in &paras {
@@ -908,8 +917,14 @@ pub struct ListScreen {
     pub next: Option<usize>,
     pub fetching: bool,
     pub total: usize,
-    /// Shown in place of rows when the list could not be read.
+    /// Shown in place of rows when the list could not be read, or beside
+    /// the ones it has all the same.
     pub message: String,
+    /// The message says what went wrong.
+    pub failed: bool,
+    /// How long what is waited for has been, in seconds; less than nothing
+    /// before the first of them.
+    pub waited: f32,
     /// The item an item menu is about.
     pub subject: Option<Box<Item>>,
     /// Thumbnails are drawn (and their places kept) on this list.
@@ -945,6 +960,8 @@ impl ListScreen {
             fetching: false,
             total: 0,
             message: String::new(),
+            failed: false,
+            waited: -1.0,
             subject: None,
             thumbs,
             scroll: 0,
@@ -953,6 +970,11 @@ impl ListScreen {
             prose_drop: std::cell::Cell::new(0.0),
             letters: Vec::new(),
         }
+    }
+
+    /// Whether the page has a row that says something is waited for.
+    pub fn waiting(&self) -> bool {
+        (self.loading && self.entries.is_empty()) || self.entries.iter().any(|e| e.waits)
     }
 
     /// Where each letter starts: the backend's places, or the rows'.
@@ -1089,7 +1111,8 @@ impl ListScreen {
         // A page of words alone has the screen's width; one with choices
         // keeps the right for their arc, and its words are the column's.
         if !prose.is_empty() && !(self.entries.is_empty() && !self.loading) {
-            draw_side_words(list, fonts, style, prose, left, self.prose_drop.get(), h, 1.0);
+            let color = if self.failed && !self.message.is_empty() { style.error() } else { style.ink.alpha(style.dim) };
+            draw_side_words(list, fonts, color, prose, left, self.prose_drop.get(), h);
         } else if !prose.is_empty() {
             let column = w;
             let drop = self.prose_drop.get();
@@ -1132,8 +1155,10 @@ impl ListScreen {
             area = Rect::new(column, top, w - column, h - top);
         }
 
-        let rows: Vec<Row> = self
-            .entries
+        // A page that is waited for has one row, which says so.
+        let wait = Entry::waits(loading_text);
+        let entries = if self.loading && self.entries.is_empty() && self.message.is_empty() { std::slice::from_ref(&wait) } else { &self.entries };
+        let rows: Vec<Row> = entries
             .iter()
             .map(|e| Row {
                 title: &e.title,
@@ -1168,27 +1193,13 @@ impl ListScreen {
                 chip: e.chip,
                 head: e.head,
                 carry: self.kind == Kind::Lyrics,
+                waited: e.waits.then_some(self.waited),
             })
             .collect();
-        self.drum.draw(list, fonts, style, area, &rows);
-
-        let note = if !self.message.is_empty() {
-            &self.message
-        } else if self.loading && self.entries.is_empty() {
-            loading_text
-        } else {
-            ""
-        };
-        if !note.is_empty() {
-            let text = TextStyle { size: 15.0, weight: 400, color: style.ink.alpha(0.72) };
-            // In the list's own part of the screen, beside whatever is at
-            // its left.
-            let lines = fonts.wrap(note, text, area.w - 120.0, 4);
-            let mut baseline = area.y + area.h / 2.0 - (lines.len() as f32 - 1.0) * 10.0 + 5.0;
-            for line in lines {
-                fonts.draw(list, &line, area.x + 60.0, baseline, text);
-                baseline += 20.0;
-            }
+        if !rows.is_empty() {
+            return self.drum.draw(list, fonts, style, area, &rows);
         }
+        let color = if self.failed { style.error() } else { style.ink.alpha(style.dim) };
+        crate::drum::draw_words(list, fonts, style, area, &self.message, color);
     }
 }
