@@ -712,7 +712,7 @@ pub enum Event {
     SceneQuiet { key: String, name: String, over: bool },
     Reply { token: u64, result: Result<String, String> },
     CommandFailed(String),
-    /// A volume command was answered: the speaker took the level, or it did
+    /// A volume or mute command was answered: the speaker took it, or it did
     /// not, and `Failed` says why next. Of levels set in quick succession
     /// only the last is sure to be sent, and so to be answered.
     Level { path: String, body: String, taken: bool },

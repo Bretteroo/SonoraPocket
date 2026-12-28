@@ -1001,6 +1001,50 @@ fn a_level_a_speaker_does_not_take_gives_way_to_its_own() {
 }
 
 #[test]
+fn a_mute_a_speaker_does_not_take_is_not_shown() {
+    let muted = |app: &App| -> Vec<bool> { ["RINCON_SAMPLE02", "RINCON_SAMPLE03", "RINCON_SAMPLE05"].iter().flat_map(|u| app.zone(u).map(|z| [z.muted, z.group_muted])).flatten().collect() };
+    let answer = |app: &mut App, (path, body): &(String, String), taken: bool| app.event(Event::Level { path: path.clone(), body: body.clone(), taken });
+    // OK, while the volume of a room alone shows.
+    let press = |app: &mut App, times: usize| {
+        keys(app, &[Input::VolumeUp]);
+        posts(app);
+        keys(app, &vec![Input::Select; times]);
+        posts(app)
+    };
+    let mut app = app();
+    let sent = press(&mut app, 1);
+    assert_eq!(sent, [(format!("{STUDY}/mute"), "{\"muted\":true,\"group\":false}".to_owned())]);
+    assert_eq!(muted(&app), [false, false, false, false, true, false]);
+    answer(&mut app, &sent[0], false);
+    assert_eq!(muted(&app), [false; 6]);
+    // Muted, and heard again before the first is answered: that one's answer
+    // changes nothing on the screen, whichever it is.
+    for first in [false, true] {
+        let sent = press(&mut app, 2);
+        answer(&mut app, &sent[0], first);
+        assert_eq!(muted(&app), [false; 6]);
+        answer(&mut app, &sent[1], false);
+        assert_eq!(muted(&app), [false, false, false, false, first, false], "as the speaker is");
+    }
+    // Every room, of which one group does not answer.
+    let mut app = self::app();
+    keys(&mut app, &[Input::PlayPauseHeld]);
+    assert_eq!(muted(&app), [true; 6]);
+    for asked in posts(&mut app) {
+        answer(&mut app, &asked, !asked.0.contains("SAMPLE02"));
+    }
+    assert_eq!(muted(&app), [false, false, false, false, true, true]);
+    // What a speaker has said since is not taken back.
+    let mut app = hold_row("Loft");
+    keys(&mut app, &[Input::Select, Input::PlayPause]);
+    let sent = posts(&mut app);
+    assert_eq!(muted(&app), [false, false, true, false, false, false]);
+    report(&mut app, "Loft", |z| z.muted = true);
+    answer(&mut app, sent.last().unwrap(), false);
+    assert_eq!(muted(&app), [false, false, true, false, false, false]);
+}
+
+#[test]
 fn a_level_is_shown_for_as_long_as_a_speaker_takes_to_answer() {
     let mut app = hold_row("Loft");
     turn(&mut app, Input::WheelClockwise);

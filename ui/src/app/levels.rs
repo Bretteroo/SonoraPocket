@@ -9,7 +9,8 @@
 //! until the speaker has taken it, which one with a poor connection can be
 //! long about, and for a while after that. The rule, and the way a group's
 //! rooms move along with it, are Sonora's (its `lib/store.jsx`). But a level
-//! that a speaker did not take goes again at once.
+//! that a speaker did not take goes again at once, and so does a mute, which is
+//! shown as soon as it is set too.
 
 use super::*;
 
@@ -29,6 +30,15 @@ const TURN: f32 = 1.5;
 pub(super) struct Levels {
     held: Vec<Held>,
     turn: Option<GroupTurn>,
+    mutes: Vec<Muted>,
+}
+
+/// A mute set here, until it is answered: its command (path and body), and
+/// what each of its rooms was before, by itself and as a group, where the
+/// speakers have said nothing of that room since.
+struct Muted {
+    asked: (String, String),
+    was: Vec<(String, bool, bool)>,
 }
 
 /// A level set here: a room's own, or its group's (`group`), which goes by
@@ -100,13 +110,14 @@ impl App {
         self.post(asked.0, asked.1);
     }
 
-    /// A volume command was answered. A level set since then waits for an
-    /// answer of its own.
+    /// A volume or mute command was answered. A level set since then waits for
+    /// an answer of its own.
     pub(super) fn level_answered(&mut self, path: &str, body: &str, taken: bool) {
         for held in self.levels.held.iter_mut().filter(|h| h.asked.as_ref().is_some_and(|(p, b)| p == path && b == body)) {
             held.asked = None;
             held.age = if taken { 0.0 } else { WAIT };
         }
+        self.mute_answered(path, body, taken);
     }
 
     fn hold_one(&mut self, uuid: &str, group: bool, level: i32, asked: &(String, String)) {
@@ -138,9 +149,52 @@ impl App {
         self.levels.turn = Some(turn);
     }
 
+    /// Mute a room, or a group by its leader, or let it be heard again, and
+    /// show it.
+    pub(super) fn set_mute(&mut self, uuid: &str, group: bool, muted: bool) {
+        // This player's own room mutes itself.
+        if uuid == LOCAL_UUID {
+            self.local_command("mute", &format!("{{\"muted\":{muted}}}"));
+            return self.refresh(|_| false);
+        }
+        let members = self.zone(uuid).filter(|_| group).map(|z| z.group_members.clone()).unwrap_or_default();
+        let mut was = Vec::new();
+        for zone in self.state.zones.iter_mut().filter(|z| z.uuid == uuid || members.contains(&z.uuid)) {
+            was.push((zone.uuid.clone(), zone.muted, zone.group_muted));
+            zone.muted = muted;
+            zone.group_muted = if group { muted } else { zone.group_muted };
+        }
+        let asked = (format!("/api/zones/{}/mute", encode(uuid)), format!("{{\"muted\":{muted},\"group\":{group}}}"));
+        self.levels.mutes.push(Muted { asked: asked.clone(), was });
+        self.post(asked.0, asked.1);
+        self.refresh(|_| false);
+    }
+
+    /// A mute was answered. Where the speakers did not take it, the rooms are
+    /// shown as they were before it, but for one set again since then.
+    fn mute_answered(&mut self, path: &str, body: &str, taken: bool) {
+        let Some(at) = self.levels.mutes.iter().position(|m| m.asked.0 == path && m.asked.1 == body) else { return };
+        let was = self.levels.mutes.remove(at).was;
+        if taken {
+            return;
+        }
+        for room in was {
+            let mut since = self.levels.mutes[at..].iter_mut().flat_map(|m| &mut m.was);
+            if let Some(later) = since.find(|(uuid, ..)| *uuid == room.0) {
+                *later = room;
+            } else if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == room.0) {
+                (zone.muted, zone.group_muted) = (room.1, room.2);
+            }
+        }
+        self.refresh(|_| false);
+    }
+
     /// The speakers' word on one room has come in, or on all of them: keep
     /// it for later, and go on showing what was set here.
     pub(super) fn keep_levels(&mut self, of: Option<&str>) {
+        for muted in &mut self.levels.mutes {
+            muted.was.retain(|(room, ..)| of.is_some_and(|uuid| room != uuid));
+        }
         for held in self.levels.held.iter_mut().filter(|h| of.is_none_or(|uuid| h.uuid == uuid)) {
             if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == held.uuid) {
                 held.told = std::mem::replace(level_of(zone, held.group), held.level);

@@ -5965,15 +5965,7 @@ impl App {
             Input::PlayPause => {
                 let Some(zone) = self.zone(&uuid) else { return true };
                 let muted = if group { zone.group_muted } else { zone.muted };
-                if let Some(z) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) {
-                    if group {
-                        z.group_muted = !muted;
-                    } else {
-                        z.muted = !muted;
-                    }
-                }
                 self.act(Action::Mute { uuid, group, muted: !muted }, Kind::Mixer);
-                self.refresh(|_| false);
             }
             _ => return false,
         }
@@ -6006,19 +5998,8 @@ impl App {
         }
         let muted = !leads.iter().all(|c| self.zone(c).is_some_and(|z| z.group_muted));
         for lead in &leads {
-            let members = self.zone(lead).map(|z| z.group_members.clone()).unwrap_or_default();
-            for zone in self.state.zones.iter_mut().filter(|z| z.uuid == *lead || members.contains(&z.uuid)) {
-                zone.muted = muted;
-                zone.group_muted = muted;
-            }
-            // This device is not a room of the backend's; it mutes itself.
-            if lead == LOCAL_UUID {
-                self.local_command("mute", &format!("{{\"muted\":{muted}}}"));
-                continue;
-            }
-            self.post(format!("/api/zones/{}/mute", encode(lead)), format!("{{\"muted\":{muted},\"group\":true}}"));
+            self.set_mute(lead, true, muted);
         }
-        self.refresh(|_| false);
     }
 
     /// One row of the volume page louder or softer, shown at once.
@@ -9085,9 +9066,6 @@ impl App {
             if let Some(zone) = self.controlled() {
                 let uuid = zone.uuid.clone();
                 let muted = zone.muted;
-                if let Some(z) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) {
-                    z.muted = !muted;
-                }
                 self.volume_shown = VOLUME_SHOWN;
                 self.dirty = true;
                 return self.act(Action::Mute { uuid, group: false, muted: !muted }, Kind::NowMenu);
@@ -10079,13 +10057,7 @@ impl App {
                 self.mixer_held = if self.mixer_held.as_ref() == Some(&target) { None } else { Some(target) };
                 self.refresh(|_| false);
             }
-            Action::Mute { uuid, muted, .. } if uuid == LOCAL_UUID => {
-                self.local_command("mute", &format!("{{\"muted\":{muted}}}"));
-                self.refresh(|_| false);
-            }
-            Action::Mute { uuid, group, muted } => {
-                self.post(format!("/api/zones/{}/mute", encode(&uuid)), format!("{{\"muted\":{muted},\"group\":{group}}}"));
-            }
+            Action::Mute { uuid, group, muted } => self.set_mute(&uuid, group, muted),
             Action::Mixer => {
                 let Some(zone) = self.controlled() else { return };
                 if zone.group_members.len() > 1 {
