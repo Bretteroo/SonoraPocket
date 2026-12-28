@@ -1720,12 +1720,21 @@ fn a_film_has_the_picture_of_each_moment() {
     app.refresh(|_| false);
     app.draw_motion_whole();
     app.tick(0.0);
+    // How far apart two pictures are where they are furthest apart.
+    let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    let mut before: Option<Vec<u8>> = None;
     for _ in 0..4 {
         app.tick(1.0 / 60.0);
         let engine = app.motion.as_ref().unwrap();
         let (w, h) = engine.size(crate::screen().0, crate::screen().1);
         let (newest, _, _) = app.motion_frame().unwrap();
-        assert!(app.images().get(newest).unwrap().rgba == engine.render(w, h, false).rgba);
+        let shown = &app.images().get(newest).unwrap().rgba;
+        let now = engine.render(w, h, false).rgba;
+        // (The sky is a level off in places once it is worked out anew, as it
+        // is when a test beside this one changes its style.)
+        assert!(apart(shown, &now) <= 2);
+        assert!(before.is_none_or(|before| apart(&before, &now) > 40), "the frame before would pass for it");
+        before = Some(now);
     }
 }
 

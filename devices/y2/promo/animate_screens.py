@@ -16,7 +16,13 @@ picture is placed by the rectangle where the two renders differ.
 
 Four seconds are kept, at fifteen frames a second. The film runs half a
 second longer, and that half second is faded into the first frames, so
-the loop has no jump. OUT gets NAME.webp for each.
+the loop has no jump. In so short a fade a style that moves far is seen to
+slide, so one that the wheel leaves alone is filmed twice: FILMS/NAME-before
+has the same page at the same moments, and the style as it was five seconds
+earlier. Five seconds are kept then, after the first, in which the page may
+still be opening. In the last two the style fades into that of the other
+film, while the words are left sharp until the last half second. OUT gets
+NAME.webp for each.
 
 Needs Pillow and NumPy.
 """
@@ -29,6 +35,11 @@ from PIL import Image
 
 FPS_IN, FPS_OUT = 30, 15
 LOOP, FADE = 4.0, 0.5
+# With a second film: where the loop begins, how far apart the styles in the
+# two are, which is how long the loop is, and how long the style takes to fade.
+OPEN, APART, STYLE_FADE = 1.0, 5.0, 2.0
+# How well a picture is kept: a dark and soft one shows squares with less.
+QUALITY, FINER = 80, {'midnight-silk': 90}
 
 
 def linear(im):
@@ -62,12 +73,36 @@ def screen_rect(lit):
     return x0, y0, x1, y1
 
 
-def frames(folder):
+def frames(folder, seconds):
     names = sorted(f for f in os.listdir(folder) if f.endswith('.png'))
-    need = round((LOOP + FADE) * FPS_IN)
+    need = round(seconds * FPS_IN)
     if len(names) < need:
         sys.exit(f'{folder} has {len(names)} frames; {need} are needed')
-    return [os.path.join(folder, n) for n in names[:need]]
+    return [os.path.join(folder, n) for n in names]
+
+
+def mix(a, b, t):
+    return a * (1 - t) + b * t
+
+
+def once(paths, picture, step):
+    """The loop of one film: what comes after it fades into its beginning."""
+    keep, fade = round(LOOP * FPS_IN), round(FADE * FPS_IN)
+    for i in range(0, keep, step):
+        c = picture(paths[i])
+        yield mix(picture(paths[keep + i]), c, i / fade) if i < fade else c
+
+
+def twice(paths, before, picture, step):
+    """The loop of two films: the style fades slowly, and then the words."""
+    start, keep, fade, style_fade = (round(s * FPS_IN) for s in (OPEN, APART, FADE, STYLE_FADE))
+    for i in range(start, start + keep, step):
+        c, left = picture(paths[i]), start + keep - i
+        if left < style_fade:
+            c = mix(picture(before[i]), c, left / style_fade)
+        if left < fade:
+            c = mix(picture(paths[i - keep]), c, left / fade)
+        yield c
 
 
 def main():
@@ -114,19 +149,15 @@ def main():
             im = Image.fromarray(np.dstack([rgb, alpha]), 'RGBA')
             return im.crop(box).resize((width, height), Image.LANCZOS)
 
-        paths = frames(os.path.join(films, name))
-        step = FPS_IN // FPS_OUT
-        keep, fade = round(LOOP * FPS_IN), round(FADE * FPS_IN)
-        out_frames = []
-        for i in range(0, keep, step):
-            c = picture(paths[i])
-            if i < fade:
-                t = i / fade
-                c = picture(paths[keep + i]) * (1 - t) + c * t
-            out_frames.append(compose(c))
+        film, before, step = os.path.join(films, name), os.path.join(films, f'{name}-before'), FPS_IN // FPS_OUT
+        if os.path.isdir(before):
+            loop = twice(frames(film, OPEN + APART), frames(before, OPEN + APART), picture, step)
+        else:
+            loop = once(frames(film, LOOP + FADE), picture, step)
+        out_frames = [compose(c) for c in loop]
         path = os.path.join(out, f'{name}.webp')
         out_frames[0].save(path, save_all=True, append_images=out_frames[1:], duration=round(1000 / FPS_OUT),
-                           loop=0, quality=80, method=6, minimize_size=True, allow_mixed=True)
+                           loop=0, quality=FINER.get(name, QUALITY), method=6, minimize_size=True, allow_mixed=True)
         print(name, f'screen {x0:.1f},{y0:.1f}-{x1:.1f},{y1:.1f}', f'{len(out_frames)} frames', f'{os.path.getsize(path) // 1024} KB')
 
 
