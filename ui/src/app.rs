@@ -893,6 +893,8 @@ pub struct App {
     service_account: HashMap<i64, String>,
     /// The request for the services in use, made as Music opens.
     services_token: Option<u64>,
+    /// The backend has said that they changed.
+    services_told: bool,
     /// Seconds since the services were last asked for Now Playing's logo,
     /// and how long to wait before asking again while it is missing.
     services_age: f32,
@@ -1331,6 +1333,7 @@ impl App {
             sleep_left: None,
             service_account: HashMap::new(),
             services_token: None,
+            services_told: false,
             services_age: 0.0,
             services_wait: SERVICES_FIRST_WAIT,
             radio_location: (String::new(), String::new()),
@@ -4860,7 +4863,11 @@ impl App {
             let value = result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).unwrap_or_default();
             self.services = value.get("households").cloned().filter(|v| v.is_array()).unwrap_or(serde_json::json!([]));
             self.want_art();
-            return self.refresh(|k| *k == Kind::Music);
+            let told = std::mem::take(&mut self.services_told);
+            if told {
+                self.close_gone_services();
+            }
+            return self.refresh(|k| *k == Kind::Music || (told && matches!(k, Kind::Service { .. })));
         }
         if let Some(household) = self.library_tokens.remove(&token) {
             match result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).filter(|v| v.is_object()) {
@@ -5090,12 +5097,6 @@ impl App {
                             message.clear();
                             entries.extend(self.needs_link(screen, sid));
                         }
-                        // One that has ended says so, and then where to go to
-                        // remove it. A row here takes that sentence's place.
-                        if let Some(row) = sid.filter(|_| has_ended(&value)).and_then(|sid| self.remove_ended(sid)) {
-                            (message, failed) = (first_sentence(&message).to_owned(), false);
-                            entries.push(row);
-                        }
                     }
                     // A service's home that comes as shelves (Sonos Radio's):
                     // a shelf with an id is one plain row that opens it, with
@@ -5272,9 +5273,19 @@ impl App {
         let first_page = !append && splice.is_none();
         if let (Kind::Service { sid, item }, true) = (&kind, first_page) {
             let mut lead = Vec::new();
-            // Its own list begins with Search, which searches it.
-            if item == "root" && message.is_empty() && !self.link_needed.contains_key(&screen) {
+            // One that has closed down says so, with the way to take it off
+            // the system beside it.
+            let ended = if failed && !message.is_empty() { self.remove_ended(*sid) } else { None };
+            if let Some(row) = ended {
+                failed = false;
+                lead.push(row);
+            } else if item == "root" && !self.link_needed.contains_key(&screen) {
+                // Its own list begins with Search, which searches it, also
+                // where there is nothing else on the page.
                 lead.push(Entry::opens(self.t(Key::Search).to_owned(), Kind::SearchBy(Some(*sid))).bare());
+                if entries.is_empty() && message.is_empty() && *sid != 254 {
+                    message = self.t(Key::Empty).to_owned();
+                }
             }
             // Radio's own rows come next: the stations and shows kept, and
             // the radio nearby.
@@ -5285,7 +5296,6 @@ impl App {
                 lead.push(Entry::opens(self.t(Key::MyStations).to_owned(), Kind::Browse("R:0/0".into())));
                 lead.push(Entry::opens(self.t(Key::MyShows).to_owned(), Kind::Browse("R:0/1".into())));
                 lead.push(Entry::opens(local, Kind::Service { sid: 254, item: local_item }));
-                message.clear();
             }
             // Local radio begins with the way to move it.
             if *sid == 254 && (item == "local" || (!self.radio_location.0.is_empty() && *item == self.radio_location.0)) {
@@ -5609,8 +5619,10 @@ impl App {
                         self.read_sleep(every, room);
                     }
                     // A service linked or removed, here or elsewhere: the
-                    // lists of services, and Music, are read again.
+                    // lists of services, and Music, are read again, and then
+                    // the pages of services that are open.
                     "services" => {
+                        self.services_told = true;
                         self.refresh(|k| matches!(k, Kind::Services | Kind::MyServices(_) | Kind::AvailableServices(_)));
                         if self.have_state && self.services_token.is_none() && (!self.services.is_null() || open(self, &|k| *k == Kind::Music)) {
                             let token = self.next_id;
@@ -8142,10 +8154,15 @@ impl App {
     }
 
     /// What a page says went wrong, in the reader's words where Sonora has
-    /// them (its `worded`, lib/api.js).
+    /// them (its `worded`, lib/api.js). A service that has closed down says
+    /// that, and leaves out where else to go to remove it.
     fn page_error(&self, page: &serde_json::Value) -> String {
         let is = |k: &str| page.pointer(&format!("/error/{k}")).and_then(|v| v.as_bool()).unwrap_or(false);
         let text = |at: &str| page.pointer(at).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let ended = text("/error/ended");
+        if !ended.is_empty() {
+            return ended;
+        }
         let key = match (is("system_login_refused"), is("refuses_caller")) {
             (true, _) => Key::SystemLoginRefused,
             (_, true) => Key::RefusesSonora,
@@ -8154,14 +8171,38 @@ impl App {
         strings::fill(self.t(key), &[("service", &text("/service/name"))])
     }
 
-    /// The row that removes a service that has ended from the system being
+    /// The row that takes a service that has closed down off the system being
     /// browsed, if that has it. It opens the question My Services asks.
     fn remove_ended(&self, sid: i64) -> Option<Entry> {
         let room = self.browse_room();
         let household = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room))?.id.clone();
         let account = self.account_here(&household, sid);
-        self.service(&household, sid, &account, true).filter(|s| s.get("on_system").and_then(|v| v.as_bool()) == Some(true))?;
-        Some(Entry::opens(self.t(Key::RemoveFromSonos), Kind::ServiceRemove(household, sid, account)))
+        let service = self.service(&household, sid, &account, true)?;
+        let is = |k: &str| service.get(k).and_then(|v| v.as_bool()) == Some(true);
+        (is("ended") && is("on_system")).then(|| Entry::opens(self.t(Key::RemoveFromSonos), Kind::ServiceRemove(household, sid, account)))
+    }
+
+    /// Close the pages of services no longer on their system, as when one
+    /// was taken off it from another controller (CR300's Library goes back
+    /// to its start). What was opened over them stays.
+    fn close_gone_services(&mut self) {
+        let room = self.browse_room();
+        let here = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)).map(|h| h.id.clone()).unwrap_or_default();
+        let services = &self.services;
+        let has = |household: &str, sid: i64| {
+            let system = services.as_array().into_iter().flatten().find(|h| h.get("household").and_then(|v| v.as_str()) == Some(household));
+            // A system that lists none has not said yet.
+            let in_use = system.and_then(|h| h.get("in_use")).and_then(|v| v.as_array()).filter(|l| !l.is_empty());
+            in_use.is_none_or(|l| l.iter().any(|s| s.get("id").and_then(|v| v.as_i64()) == Some(sid)))
+        };
+        self.stack.retain(|screen| match screen {
+            Screen::List(l) => match &l.kind {
+                Kind::Service { sid, .. } | Kind::SearchBy(Some(sid)) | Kind::SearchResults { sid: Some(sid), .. } => has(&here, *sid),
+                Kind::ServiceMenu(household, sid, _) | Kind::ServiceRemove(household, sid, _) => has(household, *sid),
+                _ => true,
+            },
+            _ => true,
+        });
     }
 
     /// What was searched: the category picked, or all of the source.
@@ -11308,24 +11349,6 @@ fn sleep_clock(left: i64) -> String {
 
 fn slide_row(title: &str, slide: Slide, value: String) -> Entry {
     Entry { mark: Mark::Opens, ..Entry::new(title, Action::Slide(slide)) }.value(value)
-}
-
-/// Whether the service a page was asked of has ended. Sonos answers for those
-/// itself, from an address of its own, and says no more than that.
-fn has_ended(page: &serde_json::Value) -> bool {
-    page.pointer("/service/provider").and_then(|p| p.as_str()) == Some("reaper.ws.sonos.com")
-}
-
-/// The first sentence of `words`, or all of them where there is one.
-pub(crate) fn first_sentence(words: &str) -> &str {
-    let mut next = words.char_indices().peekable();
-    while let Some((_, c)) = next.next() {
-        let (end, space) = next.peek().map_or((words.len(), true), |(at, c)| (*at, c.is_whitespace()));
-        if c == '\u{3002}' || (matches!(c, '.' | '!' | '?') && space) {
-            return &words[..end];
-        }
-    }
-    words
 }
 
 /// Which of the four kinds a style is: dark, light, dark in motion, light

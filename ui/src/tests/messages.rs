@@ -99,19 +99,56 @@ fn a_page_that_failed_says_why_in_the_color_for_it() {
         }
         let style = crate::style::ALL[app.settings.style];
         assert_eq!(style.light, !id.is_empty());
+        let tide = r#"{"service": {"id": 9, "name": "Tidewater Music", "ended": false}, "error": {"message": "The tide is out.", "ended": "", "from_service": true}}"#;
+        let mut says_why = |app: &mut App| {
+            assert_eq!((list(app).message.as_str(), list(app).failed), ("The tide is out.", true));
+            (0..30).for_each(|_| { app.tick(0.1); });
+            let red = drawn(app, &mut fonts).iter().filter(|cmd| matches!(cmd, Cmd::Glyph { color, .. } if *color == style.error())).count();
+            assert_eq!(red, "Thetideisout.".len());
+        };
+        // A service whose own list can't be read may still be searched, and
+        // a fault that may pass offers nothing to remove.
         let token = open_service(&mut app);
-        answer(&mut app, token, r#"{"service": {"id": 9, "name": "Tidewater Music", "provider": "music.example.com"}, "error": {"message": "The tide is out.", "from_service": true}}"#);
-        assert!(titles(&app).is_empty(), "a fault that may pass offers nothing to remove");
-        assert_eq!((list(&app).message.as_str(), list(&app).failed), ("The tide is out.", true));
-        (0..30).for_each(|_| { app.tick(0.1); });
-        let red = drawn(&app, &mut fonts).iter().filter(|cmd| matches!(cmd, Cmd::Glyph { color, .. } if *color == style.error())).count();
-        assert_eq!(red, "Thetideisout.".len());
-        // Nothing there is no failure.
+        answer(&mut app, token, tide);
+        assert_eq!(titles(&app), ["Search"]);
+        assert_eq!(app.prose(list(&app)), "The tide is out.");
+        says_why(&mut app);
+        // So may one with nothing in it, which is no failure.
         app.refresh(|k| matches!(k, Kind::Service { .. }));
         let token = asked_token(&app.take_requests());
         answer(&mut app, token, r#"{"items": [], "total": 0}"#);
-        assert!(!list(&app).failed);
+        assert_eq!(titles(&app), ["Search"]);
+        assert_eq!((app.prose(list(&app)).as_str(), list(&app).failed), (app.t(Key::Empty), false));
+        // Further in, the words are all there is.
+        app.act(Action::Open(Kind::Service { sid: 9, item: "albums".into() }, "Albums".into()), Kind::Music);
+        let token = asked_token(&app.take_requests());
+        answer(&mut app, token, tide);
+        assert!(titles(&app).is_empty());
+        says_why(&mut app);
     }
+}
+
+#[test]
+fn radio_keeps_its_own_rows_and_says_why_the_rest_is_missing() {
+    let mut app = app();
+    open_music(&mut app);
+    focus(&mut app, "Harbor Radio");
+    keys(&mut app, &[Input::Select]);
+    let token = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/services/254/browse") => Some(token), _ => None }).unwrap();
+    answer(&mut app, token, r#"{"items": [], "error": {"message": "The tide is out."}}"#);
+    let own = ["Search", "My Radio Stations", "My Radio Shows", "Local Radio"];
+    assert_eq!(titles(&app), own);
+    assert_eq!((app.prose(list(&app)).as_str(), list(&app).failed), ("The tide is out.", true));
+    app.refresh(|k| matches!(k, Kind::Service { .. }));
+    let token = asked_token(&app.take_requests());
+    answer(&mut app, token, r#"{"items": [], "total": 0}"#);
+    assert_eq!((titles(&app).as_slice(), app.prose(list(&app)).as_str()), (own.as_slice(), ""));
+    // The way to another place comes before the stations of this one.
+    focus(&mut app, "Local Radio");
+    keys(&mut app, &[Input::Select]);
+    let token = asked_token(&app.take_requests());
+    answer(&mut app, token, r#"{"items": [{"id": "s1", "title": "Harbor FM", "uri": "x-sonosapi-stream:s1?sid=254", "item_type": "stream"}], "total": 1}"#);
+    assert_eq!(titles(&app), ["Change Location", "Harbor FM"]);
 }
 
 #[test]
@@ -126,12 +163,38 @@ fn a_refusal_is_said_in_the_readers_words() {
     }
 }
 
+/// What the page of a service that has closed down is answered with.
+const ENDED: &str = r#"{"service": {"id": 9, "name": "Tidewater Music", "ended": true}, "error": {"message": "This service has ended. Go and remove it somewhere else.", "ended": "This service has ended.", "needs_auth": false, "from_service": true}}"#;
+
+/// The made-up household's Tidewater Music has closed down: the speakers
+/// have it still, and it can't be added.
+fn close_down(app: &mut App) {
+    let tidewater = |s: &serde_json::Value| s["id"] == 9;
+    app.services[0]["available"].as_array_mut().unwrap().retain(|s| !tidewater(s));
+    app.services[0]["in_use"].as_array_mut().unwrap().iter_mut().find(|s| tidewater(s)).unwrap()["ended"] = true.into();
+}
+
+/// Say that the services have changed, and answer with these.
+fn services_change(app: &mut App, to: impl FnOnce(&mut serde_json::Value)) {
+    let mut services = app.services.clone();
+    to(&mut services[0]);
+    app.event(Event::Notice { kind: "services".into(), zone: String::new() });
+    let token = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path == "/api/services" => Some(token), _ => None }).expect("the services are read again");
+    answer(app, token, &serde_json::json!({ "households": services }).to_string());
+}
+
+fn without_tidewater(system: &mut serde_json::Value) {
+    for list in ["in_use", "available"] {
+        system[list].as_array_mut().unwrap().retain(|s| s["id"] != 9);
+    }
+}
+
 #[test]
 fn a_service_that_has_ended_is_removed_from_its_own_page() {
     let mut app = app();
     let token = open_service(&mut app);
-    let ended = r#"{"service": {"id": 9, "name": "Tidewater Music", "provider": "reaper.ws.sonos.com"}, "error": {"message": "This service has ended. Go and remove it somewhere else.", "from_service": true}}"#;
-    answer(&mut app, token, ended);
+    close_down(&mut app);
+    answer(&mut app, token, ENDED);
     // What happened, and a row in place of where to go about it.
     assert_eq!(titles(&app), ["Remove from Sonos"]);
     assert_eq!(app.prose(list(&app)), "This service has ended.");
@@ -157,39 +220,71 @@ fn a_service_that_has_ended_is_removed_from_its_own_page() {
         _ => None,
     });
     answer(&mut app, removed.expect("the service is removed"), "{}");
-    serve(&mut app);
-    assert_eq!(titles(&app), ["Done"]);
+    services_change(&mut app, without_tidewater);
+    assert_eq!((titles(&app).as_slice(), list(&app).title.as_str()), (["Done"].as_slice(), "Tidewater Music"));
     // And on to Music, past the page of what is gone.
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::Music);
+    serve(&mut app);
+}
+
+#[test]
+fn a_service_removed_elsewhere_takes_its_pages_with_it() {
+    // From its page, from the question about it, and with Now Playing over
+    // them, which stays.
+    for over in [0, 1, 2] {
+        let mut app = app();
+        let token = open_service(&mut app);
+        close_down(&mut app);
+        answer(&mut app, token, ENDED);
+        match over {
+            1 => keys(&mut app, &[Input::Select]),
+            2 => app.stack.push(Screen::Now),
+            _ => {}
+        }
+        // Another service gone changes nothing here, but the page is read
+        // again.
+        services_change(&mut app, |system| system["available"].as_array_mut().unwrap().retain(|s| s["id"] != 41));
+        let asked: Vec<u64> = app.take_requests().into_iter().filter_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/services/9/browse") => Some(token), _ => None }).collect();
+        assert_eq!(asked.len(), 1);
+        answer(&mut app, asked[0], ENDED);
+        assert!(app.stack.iter().any(|s| matches!(s, Screen::List(l) if matches!(l.kind, Kind::Service { sid: 9, .. }) && l.entries.len() == 1)));
+        services_change(&mut app, without_tidewater);
+        assert!(!app.stack.iter().any(|s| matches!(s, Screen::List(l) if matches!(l.kind, Kind::Service { .. } | Kind::ServiceRemove(..)))));
+        if over == 2 {
+            assert!(matches!(app.top(), Screen::Now));
+            keys(&mut app, &[Input::Back]);
+        }
+        assert_eq!(list(&app).kind, Kind::Music, "{over}");
+    }
+}
+
+#[test]
+fn a_page_that_needs_a_sign_in_is_read_again_once_it_is_signed_in() {
+    let mut app = app();
+    let token = open_service(&mut app);
+    answer(&mut app, token, r#"{"items": [], "total": 0, "error": {"message": "It needs a login", "needs_auth": true}}"#);
+    assert_eq!(titles(&app), ["Set up Tidewater Music"]);
+    // Signed in at a computer, say.
+    services_change(&mut app, |_| {});
+    let token = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/services/9/browse") => Some(token), _ => None }).unwrap();
+    answer(&mut app, token, r#"{"items": [{"id": "albums", "title": "Albums", "is_container": true}], "total": 1}"#);
+    assert_eq!((titles(&app).as_slice(), app.prose(list(&app)).as_str()), (["Search", "Albums"].as_slice(), ""));
 }
 
 #[test]
 fn a_service_that_has_ended_and_is_not_on_the_system_only_says_so() {
     let mut app = app();
     let token = open_service(&mut app);
-    // The speakers let go of it meanwhile, so there is nothing to remove.
-    for list in ["in_use", "available"] {
-        for service in app.services[0][list].as_array_mut().unwrap() {
-            service["on_system"] = false.into();
-        }
+    // Only Sonora's own login is left of it, so there is nothing on the
+    // system to remove.
+    close_down(&mut app);
+    for service in app.services[0]["in_use"].as_array_mut().unwrap() {
+        service["on_system"] = false.into();
     }
-    answer(&mut app, token, r#"{"service": {"id": 9, "name": "Tidewater Music", "provider": "reaper.ws.sonos.com"}, "error": {"message": "It has ended. Remove it.", "from_service": true}}"#);
-    assert!(titles(&app).is_empty());
-    assert_eq!((list(&app).message.as_str(), list(&app).failed), ("It has ended. Remove it.", true));
-}
-
-#[test]
-fn a_service_that_has_ended_shows_its_first_sentence() {
-    for (words, first) in [
-        ("It has ended. Please remove it.", "It has ended."),
-        ("It has ended", "It has ended"),
-        ("Version 2.5 has ended! Remove it.", "Version 2.5 has ended!"),
-        ("\u{7d42}\u{4e86}\u{3057}\u{307e}\u{3057}\u{305f}\u{3002}\u{524a}\u{9664}\u{3002}", "\u{7d42}\u{4e86}\u{3057}\u{307e}\u{3057}\u{305f}\u{3002}"),
-        ("", ""),
-    ] {
-        assert_eq!(crate::app::first_sentence(words), first);
-    }
+    answer(&mut app, token, ENDED);
+    assert_eq!(titles(&app), ["Search"]);
+    assert_eq!((app.prose(list(&app)).as_str(), list(&app).failed), ("This service has ended.", true));
 }
 
 /// How much is drawn at the right of the list, under its heading.
