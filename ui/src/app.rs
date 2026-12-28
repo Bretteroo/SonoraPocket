@@ -5325,8 +5325,9 @@ impl App {
         list.loading = false;
         list.fetching = false;
         list.next = next;
-        list.total = total;
+        let before = std::mem::replace(&mut list.total, total);
         if let Some(start) = splice {
+            list.entries.iter_mut().skip(start).take(PAGE).for_each(|e| e.old = false);
             for (i, entry) in entries.into_iter().enumerate() {
                 match list.entries.get_mut(start + i) {
                     Some(slot) => *slot = entry,
@@ -5343,17 +5344,25 @@ impl App {
             list.entries.extend(entries);
             list.message.clear();
         } else {
+            // Read again from its start, as after a sleep, a list keeps the
+            // rows past its first page: the wheel may be among them.
+            let shift = heads + more;
+            if next.is_some() && list.shift == shift {
+                let kept = std::mem::take(&mut list.entries).into_iter().take(shift + before.min(total)).skip(entries.len());
+                entries.extend(kept.map(|e| Entry { old: !e.hole, ..e }));
+                list.next = (entries.len() < shift + total).then_some(entries.len() - shift);
+            }
             (list.message, list.failed) = (message, failed);
-            (list.heads, list.shift) = (heads, heads + more);
+            (list.heads, list.shift) = (heads, shift);
             list.set_entries(entries);
         }
         if first_page {
             self.ask_letters(at);
         }
-        // Gone to a letter not read yet: read on from where the wheel is,
-        // as long as there is something there.
+        // Gone to a letter not read yet, or among rows to be read again: read
+        // on from where the wheel is, as long as there is something there.
         if let Some(Screen::List(list)) = self.stack.get(at) {
-            if read > 0 && list.focused().is_some_and(|e| e.hole) {
+            if read > 0 && list.focused().is_some_and(|e| e.hole || e.old) {
                 if let Some(start) = list.want_page(PAGE, PAGE_AHEAD) {
                     let Screen::List(mut list) = std::mem::replace(&mut self.stack[at], Screen::Now) else { unreachable!() };
                     self.fetch(&mut list, start);
@@ -9434,18 +9443,19 @@ impl App {
                 if let Some(engine) = &mut self.motion {
                     engine.pass(list.drum.focus() as i32 - was as i32);
                 }
-                let want = list.want_page(PAGE, PAGE_AHEAD);
-                if let Some(start) = want {
-                    let Some(Screen::List(mut list)) = self.stack.pop() else { return };
-                    self.fetch(&mut list, start);
-                    self.stack.push(Screen::List(list));
-                }
+                self.read_on();
             }
             Input::Select | Input::Menu => {
                 let Screen::List(list) = self.top() else { return };
                 let Some(entry) = list.focused() else { return };
                 if entry.dim {
                     return;
+                }
+                // Another song may have an old row's number by now: what goes
+                // by that waits until the row has been read again.
+                let by_number = matches!(entry.action, Action::Jump(_)) || self.lib_edit.as_ref() == Some(&list.kind);
+                if entry.old && by_number {
+                    return self.read_on();
                 }
                 let (action, kind) = (entry.action.clone(), list.kind.clone());
                 // OK held does what a press does: holding it opens a
@@ -9454,6 +9464,15 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Read the page of the list in front that the wheel wants next.
+    fn read_on(&mut self) {
+        let Screen::List(list) = self.top() else { return };
+        let Some(start) = list.want_page(PAGE, PAGE_AHEAD) else { return };
+        let Some(Screen::List(mut list)) = self.stack.pop() else { return };
+        self.fetch(&mut list, start);
+        self.stack.push(Screen::List(list));
     }
 
     pub(crate) fn act(&mut self, action: Action, from: Kind) {

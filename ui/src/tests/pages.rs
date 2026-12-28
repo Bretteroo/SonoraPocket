@@ -139,6 +139,111 @@ fn a_later_page_that_fails_leaves_the_rows_shown_and_is_asked_for_again() {
     in_order(&app, 200);
 }
 
+#[test]
+fn a_long_list_read_again_keeps_its_place() {
+    // All 250 songs read, and the wheel on the 180th.
+    let read_all = || {
+        let mut app = app();
+        let (token, _) = long_playlist(&mut app);
+        answer(&mut app, token, Ok(songs(100)));
+        let Some(Screen::List(l)) = app.stack.last_mut() else { panic!() };
+        l.jump(175);
+        for _ in 0..5 {
+            app.input(Input::WheelClockwise);
+            app.tick(0.6);
+            if let Some((token, start)) = asked(&mut app) {
+                answer(&mut app, token, Ok(songs(start)));
+            }
+        }
+        in_order(&app, 250);
+        assert_eq!(list(&app).focused().unwrap().title, "Song 179");
+        app
+    };
+    // As after a sleep: the stream of events begins again, and what is shown
+    // is read again.
+    let again = |app: &mut App| {
+        app.event(Event::Online(false));
+        app.event(Event::Online(true));
+        asked(app).expect("the page is read again")
+    };
+    let mut app = read_all();
+    let (token, start) = again(&mut app);
+    assert_eq!(start, 0);
+    let named = |start: usize, name: &str| songs(start).replace("Song", name);
+    answer(&mut app, token, Ok(named(0, "Tune")));
+    // Its first page is as it is now. The rest is shown as it was, and read
+    // again beginning with the page the wheel is on.
+    assert_eq!(list(&app).focused().unwrap().title, "Song 179");
+    assert_eq!((titles(&app)[100], titles(&app)[101], titles(&app).len()), ("Tune 99", "Song 100", 253));
+    let (token, start) = asked(&mut app).expect("the wheel's page");
+    assert_eq!(start, 100);
+    answer(&mut app, token, Ok(named(100, "Tune")));
+    assert_eq!(list(&app).focused().unwrap().title, "Tune 179");
+    assert_eq!((titles(&app)[200], titles(&app)[201]), ("Tune 199", "Song 200"));
+    // The last one as the wheel comes near it, and once only.
+    app.input(Input::WheelClockwise);
+    let (token, start) = asked(&mut app).expect("the last page");
+    assert_eq!(start, 200);
+    answer(&mut app, token, Ok(named(200, "Tune")));
+    for _ in 0..80 {
+        app.input(Input::WheelClockwise);
+        app.tick(0.1);
+        assert_eq!(asked(&mut app), None);
+    }
+    let rows = titles(&app);
+    assert!(rows[1..251].iter().enumerate().all(|(n, row)| *row == format!("Tune {n}")));
+    assert_eq!(rows[251..], ["", "Edit"]);
+
+    // It has become shorter meanwhile, or nothing at all.
+    let mut app = read_all();
+    let (token, _) = again(&mut app);
+    answer(&mut app, token, Ok(songs(0).replace("\"total\": 250", "\"total\": 150")));
+    assert_eq!(list(&app).focused().unwrap().title, "Song 149");
+    let mut app = read_all();
+    let (token, _) = again(&mut app);
+    answer(&mut app, token, Ok(r#"{"start": 0, "returned": 0, "total": 0, "items": []}"#.to_owned()));
+    assert!(!titles(&app).iter().any(|row| row.starts_with("Song")), "{:?}", titles(&app));
+}
+
+#[test]
+fn a_song_of_a_changed_queue_is_not_pressed_before_it_is_read_again() {
+    // A queue of 250 songs under edit, the wheel far down in it.
+    let mut app = app();
+    let first = open_queue(&mut app);
+    answer(&mut app, asked_token(&first), Ok(songs(0)));
+    app.act(Action::QueueEdit, Kind::Queue);
+    for row in [95, 180] {
+        let Some(Screen::List(l)) = app.stack.last_mut() else { panic!() };
+        l.jump(row);
+        app.input(Input::WheelClockwise);
+        let (token, start) = asked(&mut app).expect("the next page");
+        answer(&mut app, token, Ok(songs(start)));
+    }
+    assert_eq!((list(&app).focused().unwrap().title.as_str(), titles(&app).len()), ("Song 181", 252));
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::QueueRow(182));
+    keys(&mut app, &[Input::Back]);
+
+    // It has changed. A press on a row from before does nothing, whether its
+    // page is on the way or did not come, for which it asks again.
+    app.event(Event::Notice { kind: "queue".into(), zone: "RINCON_SAMPLE05".into() });
+    let (token, _) = asked(&mut app).expect("read again");
+    let changed = |start: usize| songs(start).replace("Song", "Tune");
+    answer(&mut app, token, Ok(changed(0)));
+    let (token, start) = asked(&mut app).expect("the wheel's page");
+    assert_eq!(start, 100);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!((list(&app).kind.clone(), asked(&mut app)), (Kind::Queue, None));
+    answer(&mut app, token, Err(String::new()));
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::Queue);
+    let (token, start) = asked(&mut app).expect("asked for again");
+    assert_eq!(start, 100);
+    answer(&mut app, token, Ok(changed(100)));
+    keys(&mut app, &[Input::Select]);
+    assert_eq!((list(&app).kind.clone(), list(&app).title.as_str()), (Kind::QueueRow(182), "Tune 181"));
+}
+
 /// Press the row of this title, choose this from what it asks, and return
 /// what is sent for it.
 fn edited(app: &mut App, row: usize, choice: &str) -> (String, serde_json::Value) {

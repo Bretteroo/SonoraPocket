@@ -682,6 +682,9 @@ pub struct Entry {
     pub head: bool,
     /// The place of a row not read yet, in a list gone to part way down.
     pub hole: bool,
+    /// Read before the list was last read again from its start. It is shown
+    /// until its page has been read again too.
+    pub old: bool,
     /// What the setting does, shown at the left while its row is on the
     /// line (CR300's data-c3-say).
     pub say: String,
@@ -692,7 +695,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn new(title: impl Into<String>, action: Action) -> Entry {
-        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, stencil: None, glyph: None, bare: false, item: false, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, say: String::new(), waits: false }
+        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, stencil: None, glyph: None, bare: false, item: false, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, old: false, say: String::new(), waits: false }
     }
 
     /// What is waited for, until it comes.
@@ -1021,7 +1024,7 @@ impl ListScreen {
     }
 
     /// The page the wheel wants read next, `page` rows long: the rows not
-    /// read nearest the focus within `ahead` rows, or past the end.
+    /// read, or old, nearest the focus within `ahead` rows, or past the end.
     pub fn want_page(&self, page: usize, ahead: usize) -> Option<usize> {
         if self.fetching {
             return None;
@@ -1030,8 +1033,12 @@ impl ListScreen {
         let len = self.entries.len();
         let lo = f.saturating_sub(ahead);
         let hi = (f + ahead).min(len);
-        let near = (lo..hi).filter(|i| self.entries[*i].hole).min_by_key(|i| i.abs_diff(f));
+        let near = (lo..hi).filter(|i| self.entries[*i].hole || self.entries[*i].old).min_by_key(|i| i.abs_diff(f));
         if let Some(i) = near {
+            // An old row's own page.
+            if self.entries[i].old {
+                return Some(i.saturating_sub(self.shift) / page * page);
+            }
             // The run of rows not read that it is in.
             let (mut a, mut b) = (i, i + 1);
             while a > 0 && self.entries[a - 1].hole {
