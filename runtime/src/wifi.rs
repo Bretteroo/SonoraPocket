@@ -29,6 +29,10 @@ fn own_sockets() -> &'static str {
 }
 
 const LOOK_EVERY: Duration = Duration::from_secs(3);
+/// For a while after the app asked for a look, a player not yet on a network
+/// is looked at this often, dark or not: its screen waits for it.
+const LOOK_SOON: Duration = Duration::from_millis(300);
+const SOON: Duration = Duration::from_secs(15);
 /// For this long after starting or waking, a player not yet on a network
 /// is looked at every second.
 const JOINING: Duration = Duration::from_secs(60);
@@ -61,6 +65,9 @@ pub enum Command {
     Rest(bool),
     /// The player woke from sleep: give Wi-Fi time to come back.
     Woke,
+    /// The app has to know how Wi-Fi stands now. What is seen from here on
+    /// carries this number.
+    Look(u32),
 }
 
 static NEXT_SOCKET: AtomicU32 = AtomicU32::new(0);
@@ -144,6 +151,8 @@ struct Worker {
     /// leave it before the next try.
     retried: Option<Instant>,
     retry_after: Duration,
+    /// The app's last question, and when it came.
+    question: Option<(u32, Instant)>,
 }
 
 /// Whether wpa_supplicant has stopped trying (`STATUS`): on no network and
@@ -166,12 +175,18 @@ impl Worker {
         let control = Control::open();
         let ask = |command: &str| control.as_ref().and_then(|c| c.ask(command));
         let mut state = self.state.clone();
+        state.look = self.question.map_or(0, |(number, _)| number);
         state.firmware = network().firmware();
         // A radio that has just been given its firmware is still starting.
         if self.state.firmware.is_some() && state.firmware.is_none() {
             self.offline_since = Instant::now();
         }
-        let saved = ask("LIST_NETWORKS").map(|t| parse_saved(&t)).unwrap_or_default();
+        let listed = ask("LIST_NETWORKS").map(|t| parse_saved(&t));
+        // With nothing saved there is nothing to wait for; no answer, as from
+        // a wpa_supplicant that is just starting, does not say so.
+        let nothing_saved = listed.as_ref().is_some_and(Vec::is_empty);
+        state.fresh = nothing_saved;
+        let saved = listed.unwrap_or_default();
         let status = ask("STATUS").unwrap_or_default();
         state.connected = parse_status(&status).filter(|_| online());
         state.link = None;
@@ -180,8 +195,20 @@ impl Worker {
             self.retried = None;
             self.retry_after = RETRY_FIRST;
             state.failed = None;
+            // Said before anything else is asked: a radio that has only just
+            // joined can take seconds over how well it hears its network,
+            // and the speakers wait for this.
+            if self.state.connected.is_none() {
+                state.needed = false;
+                state.link = Some(parse_link(&status, ""));
+                if let Some(network) = state.networks.iter().find(|n| Some(&n.name) == state.connected.as_ref()) {
+                    state.signal = network.bars;
+                }
+                self.publish(state.clone());
+            }
+            // As strong as it was last heard, until the radio does say.
             let signal = ask("SIGNAL_POLL").unwrap_or_default();
-            state.signal = parse_signal(&signal).unwrap_or(0);
+            state.signal = parse_signal(&signal).unwrap_or(state.signal);
             state.link = Some(parse_link(&status, &signal));
         }
         if !saved.is_empty() && given_up(&status) && switched_on() {
@@ -193,9 +220,6 @@ impl Worker {
                 self.retry_after = (self.retry_after * 2).min(RETRY_MOST);
             }
         }
-        // With nothing saved there is nothing to wait for.
-        let nothing_saved = control.is_some() && saved.is_empty();
-        state.fresh = nothing_saved;
         state.needed = state.connected.is_none() && (nothing_saved || !switched_on() || self.offline_since.elapsed() >= NEEDED_AFTER);
         if self.watching && self.last_scan.is_none_or(|at| at.elapsed() >= SCAN_EVERY) {
             // A radio busy with a scan of its own answers FAIL-BUSY: ask
@@ -349,10 +373,13 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
     let (commands, inbox) = channel();
     let (out, states) = channel();
     thread::spawn(move || {
-        let mut worker = Worker { state: Wifi::default(), out, wake: Box::new(wake), watching: false, resting: false, offline_since: Instant::now(), last_scan: None, asked: None, opened: None, retried: None, retry_after: RETRY_FIRST };
+        let mut worker = Worker { state: Wifi::default(), out, wake: Box::new(wake), watching: false, resting: false, offline_since: Instant::now(), last_scan: None, asked: None, opened: None, retried: None, retry_after: RETRY_FIRST, question: None };
         loop {
             worker.look();
-            let command = if worker.resting {
+            let soon = worker.state.connected.is_none() && worker.question.is_some_and(|(_, at)| at.elapsed() < SOON);
+            let command = if soon {
+                inbox.recv_timeout(LOOK_SOON)
+            } else if worker.resting {
                 inbox.recv_timeout(LOOK_RESTING)
             } else {
                 // Every second while the page is open, or while the player
@@ -380,6 +407,7 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
                     worker.retried = None;
                     worker.retry_after = RETRY_FIRST;
                 }
+                Ok(Command::Look(number)) => worker.question = Some((number, Instant::now())),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }

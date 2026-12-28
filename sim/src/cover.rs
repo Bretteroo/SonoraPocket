@@ -21,6 +21,15 @@ pub fn state(mut state: State) -> State {
     state
 }
 
+/// The same for one room as the backend writes it.
+pub fn zone(mut zone: serde_json::Value) -> String {
+    let t = &mut zone["transport"];
+    if let Some(album) = t["album"].as_str().filter(|a| !a.is_empty() && t["album_art_uri"].as_str().is_none_or(str::is_empty)).map(str::to_owned) {
+        t["album_art_uri"] = format!("{MARK}{album}").into();
+    }
+    zone.to_string()
+}
+
 /// Gives each item of a made-up reply that names an album, or is one, its
 /// cover.
 pub fn reply(body: String) -> String {

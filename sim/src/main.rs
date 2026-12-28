@@ -41,6 +41,11 @@
 //!                     p n r (play/pause, next, previous) + - (volume)
 //!                     P (play/pause, held) O (power, held)
 //!                     =Title (turn to the first row of that title)
+//!                     `wake` is the player waking from sleep, off its
+//!                     network, `joined` is it on the network again, `off` is
+//!                     it losing the network in use, `alone` is it finding
+//!                     none for so long that it offers another, and w3 lets
+//!                     three seconds go by
 //!   --push JSON       with --snapshot and no backend: a message from the
 //!                     backend's stream, given once the household is in,
 //!                     before the keys ({"type":"sceneQuiet",...})
@@ -58,6 +63,8 @@
 //!                     pressed first and not filmed, and `w60` there lets
 //!                     a minute go by. After it, a key is
 //!                     pressed at once, `w1.5` films that many seconds,
+//!                     `wake`, `joined`, `off` and `alone` are as with
+//!                     --snapshot,
 //!                     `boot` starts the screen coming on, `firmware`
 //!                     puts in what --firmware says is missing, `found`
 //!                     joins a network and finds the household, `empty`
@@ -116,6 +123,8 @@ struct Host {
     settings_file: Option<PathBuf>,
     /// The made-up Wi-Fi, when the simulator starts without a connection.
     wifi: Option<Wifi>,
+    /// The last look at Wi-Fi the app asked for.
+    look: u32,
     bluetooth: Option<sonora_ui::bluetooth::Bluetooth>,
     /// The made-up tuner's search never ends.
     fm_slow: bool,
@@ -127,7 +136,6 @@ struct Host {
 }
 
 impl Host {
-    /// Move events in and requests out. Returns true if anything arrived.
     /// The made-up household, or the one staged in its place.
     fn household(&self) -> Result<sonora_ui::model::State, serde_json::Error> {
         match self.staged.iter().find(|(path, _)| path == "state") {
@@ -136,6 +144,41 @@ impl Host {
         }
     }
 
+    /// The player's sleep and its network, by the steps a script has for
+    /// them. False for any other step.
+    fn network_step(&mut self, step: &str) -> bool {
+        match step {
+            "wake" => self.app.woke(),
+            "joined" => {
+                self.pump();
+                self.app.set_wifi(Wifi { look: self.look, ..joined() });
+            }
+            "off" | "alone" => {
+                self.pump();
+                self.app.set_wifi(Wifi { connected: None, link: None, signal: 0, needed: step == "alone", look: self.look, ..joined() });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The answer staged for a path, if any.
+    fn staged(&self, path: &str) -> Option<&str> {
+        self.staged.iter().find(|(start, _)| path.starts_with(start.as_str())).map(|(_, body)| body.as_str())
+    }
+
+    /// The made-up answer to a command that has one. A room read anew is as
+    /// the household has it.
+    fn answer(&self, path: &str) -> Option<String> {
+        if let Some(body) = self.staged(path) {
+            return Some(body.to_owned()).filter(|b| !b.is_empty());
+        }
+        let Some(uuid) = path.strip_prefix("/api/zones/").and_then(|p| p.strip_suffix("/refresh")) else { return sample::post_reply(path) };
+        let state: serde_json::Value = serde_json::from_str(self.staged("state").unwrap_or(sample::STATE)).ok()?;
+        state["zones"].as_array()?.iter().find(|z| z["uuid"] == uuid).cloned().map(cover::zone)
+    }
+
+    /// Move events in and requests out. Returns true if anything arrived.
     fn pump(&mut self) -> bool {
         let mut any = false;
         if let Some(client) = &self.client {
@@ -160,7 +203,7 @@ impl Host {
                 // without a word of it, and ignores the rest.
                 (None, Request::Post { path, body }) => self.app.event(Event::Level { path, body, taken: true }),
                 (None, Request::Get { token, path }) => {
-                    let staged = self.staged.iter().find(|(start, _)| path.starts_with(start.as_str())).map(|(_, body)| Ok(body.clone()));
+                    let staged = self.staged(&path).map(|body| Ok(body.to_owned()));
                     if matches!(&staged, Some(Ok(body)) if body.is_empty()) {
                         continue;
                     }
@@ -168,7 +211,7 @@ impl Host {
                     any = true;
                 }
                 (None, Request::Art { id, path, size }) => {
-                    let staged = self.staged.iter().find(|(start, _)| path.starts_with(start.as_str())).and_then(|(_, body)| body.strip_prefix("file:"));
+                    let staged = self.staged(&path).and_then(|body| body.strip_prefix("file:"));
                     let image = match staged {
                         Some(file) => std::fs::read(file).ok().and_then(|bytes| sonora_client::decode_art(&bytes, size, false)),
                         None => cover::picture(&path, size),
@@ -176,15 +219,20 @@ impl Host {
                     self.app.event(Event::Art { id, image });
                     any = true;
                 }
-                (None, Request::PostFor { token, path, .. } | Request::PutFor { token, path, .. }) if sample::post_reply(&path).is_some() => {
-                    self.app.event(Event::Reply { token, result: Ok(sample::post_reply(&path).unwrap_or_default()) });
-                    any = true;
+                (None, Request::PostFor { token, path, .. } | Request::PutFor { token, path, .. }) => {
+                    if let Some(answer) = self.answer(&path) {
+                        self.app.event(Event::Reply { token, result: Ok(answer) });
+                        any = true;
+                    }
                 }
                 (None, Request::Lyrics { token, .. }) => self.app.event(Event::Reply { token, result: Ok(sample::lyrics()) }),
                 (None, _) => {}
             }
         }
         for request in self.app.take_wifi_requests() {
+            if let wifi::Request::Look(number) = request {
+                self.look = number;
+            }
             let Some(wifi) = &mut self.wifi else { continue };
             match request {
                 wifi::Request::Scan => {
@@ -212,6 +260,7 @@ impl Host {
                         self.app.event(Event::Snapshot(Box::new(cover::state(sample::state()))));
                     }
                 }
+                wifi::Request::Look(number) => wifi.look = number,
             }
             self.app.set_wifi(wifi.clone());
             any = true;
@@ -282,6 +331,13 @@ impl Host {
     }
 }
 
+/// On the made-up network, as the radio reports it.
+fn joined() -> Wifi {
+    let link = wifi::Link { ip: "192.0.2.9".into(), mac: "02:00:00:00:00:aa".into(), bssid: "02:00:00:00:00:01".into(), frequency: 2437, rssi: -61, speed: 72, security: "WPA2-PSK".into() };
+    let networks = vec![Network { name: "Harbor House".into(), bars: 3, security: Security::Password, saved: true }];
+    Wifi { connected: Some("Harbor House".into()), signal: 3, link: Some(link), networks, ..Default::default() }
+}
+
 fn key_for(letter: &str) -> Option<Input> {
     Some(match letter {
         "d" => Input::WheelClockwise,
@@ -319,7 +375,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(id) => sonora_ui::device::by_id(id).ok_or_else(|| format!("no player {id}; known: {}", sonora_ui::device::ALL.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")))?,
         None => sonora_ui::device::ALL[0],
     };
-    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None, bluetooth: None, fm_slow: flag("--fm-slow"), staged: Vec::new(), moment: MOMENT };
+    let mut host = Host { app: App::new(settings, device), client: None, read_only: flag("--read-only") || (flag("--snapshot") && !flag("--send")), settings_file, wifi: None, look: 0, bluetooth: None, fm_slow: flag("--fm-slow"), staged: Vec::new(), moment: MOMENT };
     if let Some(moment) = value("--clock") {
         host.moment = moment.parse()?;
         host.app.set_clock(host.moment);
@@ -356,9 +412,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         host.app.set_wifi(wifi.clone());
         host.wifi = Some(wifi);
     } else {
-        let link = sonora_ui::wifi::Link { ip: "192.0.2.9".into(), mac: "02:00:00:00:00:aa".into(), bssid: "02:00:00:00:00:01".into(), frequency: 2437, rssi: -61, speed: 72, security: "WPA2-PSK".into() };
-        let networks = vec![sonora_ui::wifi::Network { name: "Harbor House".into(), bars: 3, security: sonora_ui::wifi::Security::Password, saved: true }];
-        host.app.set_wifi(Wifi { connected: Some("Harbor House".into()), signal: 3, link: Some(link), networks, ..Default::default() });
+        host.app.set_wifi(joined());
     }
     // Paired headphones, connected unless told otherwise.
     let connected = value("--bluetooth").map(String::as_str) != Some("none");
@@ -456,6 +510,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err(format!("no row titled {title:?} (rows: {:?})", host.app.row_titles()).into());
                 }
                 wait(&mut host, settle);
+                continue;
+            }
+            let passing = letter.trim().strip_prefix('w').and_then(|s| s.parse::<f32>().ok());
+            if passing.is_some() || host.network_step(letter.trim()) {
+                for _ in 0..(passing.unwrap_or(0.0) * 30.0).round() as u32 {
+                    host.pump();
+                    host.app.tick(1.0 / 30.0);
+                }
                 continue;
             }
             let input = key_for(letter.trim()).ok_or_else(|| format!("unknown key {letter:?}"))?;
@@ -587,6 +649,8 @@ fn film(mut host: Host, folder: &str, keys: &str) -> Result<(), Box<dyn std::err
             host.app.set_wifi(Wifi { connected: Some("Harbor House".into()), signal: 3, ..Default::default() });
             host.wifi = None;
             send(&mut host, &state)?;
+        } else if host.network_step(step) {
+            // Nothing more to do for it here.
         } else if step == "boot" {
             host.app.boot_at(0.0);
         } else if let Some(title) = step.strip_prefix('=') {

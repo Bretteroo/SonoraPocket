@@ -441,7 +441,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Wi-Fi, where there is a supplicant to ask.
-    let wifi = device.network().filter(|n| !flag("--demo") && std::path::Path::new(n.supplicant()).parent().is_some_and(|d| d.exists())).map(|n| wifi::start(n, device.scratch(), wake));
+    let network = device.network().filter(|n| !flag("--demo") && std::path::Path::new(n.supplicant()).parent().is_some_and(|d| d.exists()));
+    let wifi = network.clone().map(|n| wifi::start(n, device.scratch(), wake));
+    let mut address_look = Instant::now();
     if wifi.is_some() {
         app.expect_wifi();
     }
@@ -693,6 +695,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                             if let Some((commands, _)) = &wifi {
                                 let _ = commands.send(wifi::Command::Woke);
                             }
+                            app.woke();
                             looks.woke(SystemTime::now());
                             if let Some(reports) = &mut reports {
                                 reports.woke(SystemTime::now());
@@ -715,6 +718,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(client) = &client {
                 client.reconnect();
             }
+            if let Some((commands, _)) = &wifi {
+                let _ = commands.send(wifi::Command::Woke);
+            }
+            app.woke();
         }
 
         // Wi-Fi.
@@ -730,7 +737,16 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                     sonora_ui::wifi::Request::Scan => wifi::Command::Scan,
                     sonora_ui::wifi::Request::Join { name, password, hidden } => wifi::Command::Join { name, password, hidden },
                     sonora_ui::wifi::Request::Forget { name } => wifi::Command::Forget(name),
+                    sonora_ui::wifi::Request::Look(number) => wifi::Command::Look(number),
                 });
+            }
+            // The system may know of an address before the radio finds the
+            // time to say so.
+            if let (Some(every), Some(network)) = (app.address_every(), &network) {
+                if screen.lit && address_look.elapsed().as_secs_f32() >= every {
+                    address_look = Instant::now();
+                    app.set_address(network.has_address());
+                }
             }
             let resting = !screen.lit;
             if resting != wifi_resting {
@@ -1106,6 +1122,9 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         }
         if playing_here {
             wait = wait.min(Duration::from_millis(250));
+        }
+        if let Some(every) = app.address_every().filter(|_| screen.lit && network.is_some()) {
+            wait = wait.min(Duration::from_secs_f32(every));
         }
         // The cable is looked at every second, the screen lit or not, so
         // a charger plugged in is felt at once.

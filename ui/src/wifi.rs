@@ -41,6 +41,9 @@ pub struct Wifi {
     pub fresh: bool,
     /// The radio has no firmware yet, and the owner has to copy it.
     pub firmware: Option<Firmware>,
+    /// The last look the app asked for (`Request::Look`) that had been taken
+    /// when this was seen.
+    pub look: u32,
 }
 
 /// Where the owner's copying of the radio's firmware stands.
@@ -107,6 +110,9 @@ pub enum Request {
     Join { name: String, password: Option<String>, hidden: bool },
     /// Forget a saved network and its password.
     Forget { name: String },
+    /// See now whether the player is on its network, and look often until it
+    /// is. The state seen then carries this number.
+    Look(u32),
 }
 
 /// A network name as wpa_supplicant prints it, with its escapes undone.

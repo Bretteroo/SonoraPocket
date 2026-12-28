@@ -120,6 +120,13 @@ impl App {
         self.mute_answered(path, body, taken);
     }
 
+    /// The player has slept since: what the speakers say is shown again.
+    pub(super) fn let_go_levels(&mut self) {
+        for held in &mut self.levels.held {
+            (held.asked, held.age) = (None, WAIT);
+        }
+    }
+
     fn hold_one(&mut self, uuid: &str, group: bool, level: i32, asked: &(String, String)) {
         let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) else { return };
         let told = std::mem::replace(level_of(zone, group), level);

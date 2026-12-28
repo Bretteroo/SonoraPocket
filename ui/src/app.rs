@@ -15,7 +15,7 @@ use crate::image::{Image, ImageId, Images};
 use crate::input::Input;
 use crate::alarm::{self, Form};
 use crate::info::{Info, Line};
-use crate::list::{Action, AlarmChange, Entry, HostAction, How, InfoAct, Kind, LibDo, LibList, ListScreen, RoomField, SceneChange, Slide};
+use crate::list::{tells_room, Action, AlarmChange, Entry, HostAction, How, InfoAct, Kind, LibDo, LibList, ListScreen, RoomField, SceneChange, Slide, Tells};
 use crate::picker::{PickFor, PickerScreen};
 use crate::slider::{Shown, SliderScreen};
 use crate::model::{self, encode, json_string, Event, Item, Request, State, Transport, Zone};
@@ -456,6 +456,7 @@ mod levels;
 mod local_room;
 mod offer;
 mod outputs;
+mod reach;
 mod rest;
 pub use local_room::{LocalMemory, LocalOut, LocalRow, LOCAL_UUID};
 mod scene_edit;
@@ -969,6 +970,7 @@ pub struct App {
     pub(crate) dimmed: bool,
     /// The wait before the player itself sleeps.
     rest: rest::Rest,
+    reach: reach::Reach,
     /// Seconds the room in hand has not been playing.
     silent_for: f32,
     /// How far the rows have dimmed under the letters, 0 to 1.
@@ -1358,6 +1360,7 @@ impl App {
             looking_time: 0.0,
             dimmed: false,
             rest: Default::default(),
+            reach: Default::default(),
             silent_for: SONG_GAP,
             menu_idle: 0.0,
             say_on: (0, 0),
@@ -1614,7 +1617,7 @@ impl App {
     }
 
     pub fn take_requests(&mut self) -> Vec<Request> {
-        let requests = std::mem::take(&mut self.requests);
+        let requests = self.reach_lets_go();
         self.usage_asked(&requests);
         requests
     }
@@ -3102,6 +3105,7 @@ impl App {
             self.wifi_known = true;
             self.dirty = true;
         }
+        let wifi = self.wifi_since_waking(wifi);
         if wifi == self.wifi {
             return;
         }
@@ -3136,6 +3140,7 @@ impl App {
         }
         self.refresh(|_| false);
         self.say_wifi_loading();
+        self.reach_wifi();
     }
 
     /// "Loading..." on the networks' page while it waits for the first.
@@ -3308,7 +3313,11 @@ impl App {
     /// True while the networks or the password screen is on top, which is
     /// when the host should keep looking for networks.
     pub fn wants_networks(&self) -> bool {
-        matches!(self.top(), Screen::List(l) if l.kind == Kind::Wifi) || matches!(self.top(), Screen::Entry(_))
+        match self.top() {
+            Screen::List(l) => l.kind == Kind::Wifi,
+            Screen::Entry(e) => matches!(e.purpose, Purpose::WifiPassword | Purpose::WifiName | Purpose::HiddenPassword),
+            _ => false,
+        }
     }
 
 
@@ -4658,6 +4667,9 @@ impl App {
 
     fn reply(&mut self, token: u64, result: Result<String, String>) {
         let failure = self.failures.remove(&token);
+        if self.reach_reply(token, &result, failure.as_ref()) {
+            return;
+        }
         if self.alarm_reads.as_ref().is_some_and(|(_, parts)| parts.iter().any(|(t, _)| *t == token)) {
             return self.alarm_part(token, result);
         }
@@ -5821,6 +5833,12 @@ impl App {
     /// asked of, a speaker gone quiet as such, and Next and Previous only
     /// at a station's skip limit.
     fn command_failed(&mut self, failure: model::Failure) {
+        if !self.reach_doubts(&failure) {
+            self.say_failure(failure);
+        }
+    }
+
+    fn say_failure(&mut self, failure: model::Failure) {
         let uuid = if failure.zone.is_empty() {
             ["/api/zones/", "/api/queue/"].iter().find_map(|head| failure.path.strip_prefix(head)).map(|rest| rest.split(['/', '?']).next().unwrap_or("").to_owned()).unwrap_or_default()
         } else {
@@ -5908,7 +5926,7 @@ impl App {
             return;
         };
         let (uuid, grouped) = (zone.uuid.clone(), zone.group_members.len() > 1);
-        if zone.fixed_output && !grouped {
+        if zone.fixed_output && !grouped || self.reach_holds(Tells::Room) {
             return;
         }
         let Some((now, _)) = self.volume() else { return };
@@ -6002,7 +6020,7 @@ impl App {
     /// Mute key held for three seconds, Play/Pause held on the player.
     fn mute_all(&mut self) {
         let leads: Vec<String> = self.state.groups.iter().map(|g| g.coordinator.clone()).filter(|c| self.zone(c).is_some()).collect();
-        if leads.is_empty() {
+        if leads.is_empty() || leads.iter().any(|lead| self.reach_holds(tells_room(lead))) {
             return;
         }
         let muted = !leads.iter().all(|c| self.zone(c).is_some_and(|z| z.group_muted));
@@ -6016,7 +6034,7 @@ impl App {
         let Some(zone) = self.zone(uuid) else { return };
         let now = if group { zone.group_volume } else { zone.volume };
         let level = (now + by).clamp(0, 100);
-        if level == now {
+        if level == now || self.reach_holds(tells_room(uuid)) {
             return;
         }
         self.keep_slider(Slide::Volume(uuid.to_owned(), group), level as i64);
@@ -6047,7 +6065,9 @@ impl App {
                 return;
             }
         };
-        self.zone_post(&format!("transport/{action}"), String::new());
+        if !self.reach_holds(Tells::Room) {
+            self.zone_post(&format!("transport/{action}"), String::new());
+        }
     }
 
     fn play(&mut self, item: &Item, how: How) {
@@ -6605,6 +6625,7 @@ impl App {
     /// Something on the screen moves to say that a look is under way.
     fn looking_shown(&self) -> bool {
         match self.top() {
+            _ if self.reach_shown() => true,
             // The dots of "Searching..." and "Connecting..."
             _ if self.connecting_shown() => self.wifi.firmware.is_none() && !self.connecting_words().0.is_empty(),
             Screen::List(l) if l.kind == Kind::Wifi => true,
@@ -6873,6 +6894,11 @@ impl App {
     /// tried as they move, so they are heard and seen; the rest are sent
     /// once kept.
     fn slider_input(&mut self, input: Input) {
+        let Screen::Slider(slider) = self.top() else { return };
+        let tells = slider.slide.tells();
+        if matches!(input, Input::WheelClockwise | Input::WheelCounterclockwise) && self.reach_holds(tells) {
+            return;
+        }
         let Some(Screen::Slider(slider)) = self.stack.last_mut() else { return };
         match input {
             Input::WheelClockwise | Input::WheelCounterclockwise => {
@@ -6895,7 +6921,7 @@ impl App {
             // it was turned to kept.
             Input::Select | Input::Menu | Input::Back | Input::Home => {
                 let Some(Screen::Slider(slider)) = self.stack.pop() else { return };
-                if slider.unsent || matches!(slider.slide, Slide::SoundVolume | Slide::Brightness) {
+                if (slider.unsent && !self.out_of_reach(tells)) || matches!(slider.slide, Slide::SoundVolume | Slide::Brightness) {
                     self.keep_slider(slider.slide, slider.value);
                 }
                 if input == Input::Home {
@@ -6906,6 +6932,12 @@ impl App {
             Input::VolumeDown => self.change_volume(-KEY_VOLUME_STEP),
             _ => {}
         }
+    }
+
+    /// The slider in front was turned, and those it is for are still to hear
+    /// of it, and can.
+    fn slider_waits(&self) -> bool {
+        matches!(self.top(), Screen::Slider(s) if s.unsent && !self.out_of_reach(s.slide.tells()))
     }
 
     /// The picker for a time or a date, starting at what is set now.
@@ -6944,6 +6976,10 @@ impl App {
             Input::WheelCounterclockwise | Input::Previous => picker.step(-1),
             Input::Select | Input::PlayPause => {
                 if !picker.press() && input == Input::Select {
+                    return;
+                }
+                let tells = picker.goes.tells();
+                if self.reach_holds(tells) {
                     return;
                 }
                 let Some(Screen::Picker(picker)) = self.stack.pop() else { return };
@@ -8675,6 +8711,7 @@ impl App {
         self.settings.room_name = self.zone(&self.room).map(|z| z.name.clone()).unwrap_or_default();
         self.settings_dirty = true;
         self.sync_position();
+        self.reach_hand();
     }
 
     // ---- input ----
@@ -8879,9 +8916,11 @@ impl App {
 
     pub fn input(&mut self, input: Input) {
         // A button press ticks the motor; the wheel's steps and the game's
-        // keys do not, nor any key of a locked controller, and the power key
-        // has its own work.
-        let button = !self.locked && !matches!(input, Input::WheelClockwise | Input::WheelCounterclockwise | Input::Power | Input::PowerHeld | Input::Pad(..));
+        // keys do not, nor any key that a locked controller or one out of
+        // reach of its speakers does nothing with, and the power key has its
+        // own work.
+        let heard = !self.locked && (!self.reach_shown() || self.reach_takes(input));
+        let button = heard && !matches!(input, Input::WheelClockwise | Input::WheelCounterclockwise | Input::Power | Input::PowerHeld | Input::Pad(..));
         if button && !matches!(self.top(), Screen::Game) {
             self.tick_motor();
         }
@@ -8891,7 +8930,9 @@ impl App {
         // A detent ticks only where it turns something: not at the end of a
         // list or a slider, nor on a page with nothing to turn.
         let turned = matches!(input, Input::WheelClockwise | Input::WheelCounterclockwise).then(|| (self.wheel_mark(), self.wheel_run.2 < 0.045));
+        let asked = self.requests.len();
         self.input_here(input);
+        self.reach_waits(asked);
         if let Some((_, soft)) = turned.filter(|(was, _)| *was != self.wheel_mark()) {
             self.sound(Sound::Detent { soft });
         }
@@ -8995,6 +9036,7 @@ impl App {
         // Held, the power key asks whether to lock, turn off, or restart,
         // over whatever is in front.
         if input == Input::PowerHeld {
+            self.reach_under_menu();
             if !matches!(self.top(), Screen::List(l) if l.kind == Kind::PowerMenu) {
                 if self.scene_form.is_some() {
                     self.scene_close();
@@ -9019,6 +9061,9 @@ impl App {
         // The offer of a new version has only just come into sight: this
         // was meant for what it covers.
         if self.offer_unseen() && matches!(input, Input::Select | Input::Menu | Input::Back | Input::Home) {
+            return;
+        }
+        if self.reach_shown() && self.reach_input(input) {
             return;
         }
         let input = match input {
@@ -9130,6 +9175,10 @@ impl App {
                     self.pop()
                 }
                 Outcome::Done => {
+                    let tells = entry.purpose.tells();
+                    if self.reach_holds(tells) {
+                        return;
+                    }
                     let Some(Screen::Entry(entry)) = self.stack.pop() else { return };
                     if entry.purpose == Purpose::DoomName {
                         return self.doom_named(Some(entry.text.trim()));
@@ -9379,6 +9428,9 @@ impl App {
                 Input::WheelClockwise | Input::WheelCounterclockwise if snooze && stop => self.clock_chip = 1 - self.clock_chip.min(1),
                 Input::Select | Input::Menu => {
                     let ringing = self.ringing().map(|z| z.uuid.clone());
+                    if (snooze || stop) && self.reach_holds(Tells::Speakers) {
+                        return;
+                    }
                     match (ringing, snooze, stop) {
                         (Some(uuid), true, _) if self.clock_chip == 0 || !stop => {
                             self.post(format!("/api/zones/{}/alarm/snooze", encode(&uuid)), "{\"duration\":\"0:09:00\"}".to_owned());
@@ -9476,6 +9528,9 @@ impl App {
     }
 
     pub(crate) fn act(&mut self, action: Action, from: Kind) {
+        if self.reach_holds_action(&action) {
+            return;
+        }
         match action {
             Action::None => {}
             Action::Cancel => self.pop(),
@@ -10384,10 +10439,11 @@ impl App {
         }
         let real_dt = real_dt.max(0.0);
         let dt = real_dt.min(0.25);
+        let reach_moves = self.tick_reach(real_dt);
         self.fm_watch();
         let playing = self.controlled().is_some_and(|z| now_lines::playing(&z.transport));
         self.silent_for = if playing { 0.0 } else { self.silent_for + real_dt };
-        let mut dirty = std::mem::take(&mut self.dirty);
+        let mut dirty = std::mem::take(&mut self.dirty) | reach_moves;
         dirty |= self.tick_picked(real_dt);
         // Left alone, Now Playing's menu goes and the cover takes the
         // screen, as CR300's does.
@@ -10688,14 +10744,12 @@ impl App {
             dirty = true;
         }
         // A slider's value goes once the wheel has rested on it.
-        if self.wheel_run.2 >= SLIDER_SETTLE {
+        if self.wheel_run.2 >= SLIDER_SETTLE && self.slider_waits() {
             if let Some(Screen::Slider(slider)) = self.stack.last_mut() {
-                if slider.unsent {
-                    slider.unsent = false;
-                    let (slide, value) = (slider.slide.clone(), slider.value);
-                    self.keep_slider(slide, value);
-                    dirty = true;
-                }
+                slider.unsent = false;
+                let (slide, value) = (slider.slide.clone(), slider.value);
+                self.keep_slider(slide, value);
+                dirty = true;
             }
         }
         self.tick_link(real_dt);
@@ -10865,7 +10919,7 @@ impl App {
         // the glide's pace.
         let toast_moving = self.toast_left > TOAST_SHOWN - TOAST_IN || self.toast_leaving.is_some();
         let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || toast_moving || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || (self.spin_dim > 0.0 && self.spin_dim < 1.0);
-        moving || turning || self.fading.is_some() || self.motion_page.left.is_some()
+        moving || turning || self.reach_fading() || self.fading.is_some() || self.motion_page.left.is_some()
     }
 
     /// How soon the app has something to do or to draw, in seconds.
@@ -10889,7 +10943,7 @@ impl App {
             return Some(if self.dirty { 0.0 } else { 0.01 });
         }
         let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || self.spin_dim > 0.0 || (self.say_on.0 != 0 && self.say_age < SAY_IN);
-        if self.dirty || moving || turning || self.fading.is_some() || self.motion_page.left.is_some() || self.boot.is_some() || self.setup.as_ref().is_some_and(|s| s.moving()) {
+        if self.dirty || moving || turning || self.reach_fading() || self.fading.is_some() || self.motion_page.left.is_some() || self.boot.is_some() || self.setup.as_ref().is_some_and(|s| s.moving()) {
             return Some(0.0);
         }
         if self.ring_shown() {
@@ -10900,10 +10954,8 @@ impl App {
                 return Some((home_ring::SELECT_REST - self.wheel_run.2).max(0.01));
             }
         }
-        if let Screen::Slider(slider) = self.top() {
-            if slider.unsent {
-                return Some((SLIDER_SETTLE - self.wheel_run.2).max(0.01));
-            }
+        if self.slider_waits() {
+            return Some((SLIDER_SETTLE - self.wheel_run.2).max(0.01));
         }
         if let Screen::List(list) = self.top() {
             if list.kind == Kind::FmTune && self.fm_dialing && self.wheel_run.2 < fm_radio::DIAL_REST {
@@ -10935,6 +10987,9 @@ impl App {
             sooner(self.volume_shown);
         }
         if let Some(t) = self.offer_wake() {
+            sooner(t);
+        }
+        if let Some(t) = self.reach_wake() {
             sooner(t);
         }
         if self.menu_can_go() {
@@ -11148,6 +11203,9 @@ impl App {
                 wanted.push((art_path(&item.art, PREVIEW_ART), PREVIEW_ART));
             }
         }
+        // Off the network a picture waits: one that failed is not asked for
+        // again.
+        let reaches = self.reaches();
         for (path, size) in wanted {
             let id = Self::art_id(&path);
             if path == crate::fm::COVER_PATH {
@@ -11160,6 +11218,7 @@ impl App {
             }
             match self.art.get_mut(&id) {
                 Some(slot) => slot.1 = self.frame,
+                None if !reaches => {}
                 None => {
                     self.art.insert(id, (Art::Asked, self.frame));
                     self.requests.push(Request::Art { id, path, size });

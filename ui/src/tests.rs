@@ -17,6 +17,7 @@ use crate::strings::Key;
 mod messages;
 mod pages;
 mod parity;
+mod reach;
 mod side_words;
 
 fn app() -> App {

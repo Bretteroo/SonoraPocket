@@ -274,6 +274,54 @@ impl Kind {
         matches!(self, Kind::WifiStatus | Kind::AboutPlayer(_))
     }
 
+    /// True for pages about the player itself, which are of use with no
+    /// speaker in reach.
+    pub fn of_player(&self) -> bool {
+        matches!(
+            self,
+            Kind::Settings
+                | Kind::Controller
+                | Kind::ControllerAdvanced
+                | Kind::Styles
+                | Kind::StyleGroup(_)
+                | Kind::SoundsPage
+                | Kind::HapticsChoices
+                | Kind::Languages
+                | Kind::TimeZones
+                | Kind::PowerSettings
+                | Kind::DisplaySleepPair
+                | Kind::DisplaySleepChoices(_)
+                | Kind::KeepNowPair
+                | Kind::KeepNowChoices(_)
+                | Kind::DeviceSleepChoices
+                | Kind::PowerAsk(_)
+                | Kind::PowerMenu
+                | Kind::Wifi
+                | Kind::WifiStatus
+                | Kind::NetworkMenu(_)
+                | Kind::ForgetNetworkAsk(_)
+                | Kind::Bluetooth
+                | Kind::Output
+                | Kind::BtDevice(_)
+                | Kind::BtForgetAsk(_)
+                | Kind::BtPairAsk
+                | Kind::FmRadio
+                | Kind::FmTune
+                | Kind::LocalRefused(_)
+                | Kind::Doom
+                | Kind::DoomLeave
+                | Kind::Updates
+                | Kind::UpdateOffer
+                | Kind::UpdateChanges
+                | Kind::Usage
+                | Kind::UsageAsk
+                | Kind::UsageSent
+                | Kind::About
+                | Kind::AboutSonora
+                | Kind::Licenses
+        )
+    }
+
     /// True for lists whose rows come from the backend.
     pub fn fetched(&self) -> bool {
         matches!(
@@ -281,6 +329,23 @@ impl Kind {
             Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Services | Kind::Service { .. } | Kind::Alarms | Kind::SearchResults { .. } | Kind::PlaylistPick | Kind::ServicePlaylists(_) | Kind::PickCity(_) | Kind::Scenes | Kind::MyServices(_) | Kind::AvailableServices(_)
         ) || matches!(self, Kind::SearchBy(Some(_)))
     }
+}
+
+/// Who has to hear of a press for it to do anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tells {
+    /// No speaker: a page opens, or something of the player's own changes.
+    Nobody,
+    /// The room in hand, which may be the player itself.
+    Room,
+    /// A speaker, or what the speakers and their services keep.
+    Speakers,
+}
+
+/// What is asked of this room alone: nothing of a speaker, where it is the
+/// player itself.
+pub(crate) fn tells_room(uuid: &str) -> Tells {
+    if uuid == crate::app::LOCAL_UUID { Tells::Nobody } else { Tells::Speakers }
 }
 
 /// A room setting chosen from a list of values.
@@ -340,6 +405,18 @@ pub enum Slide {
     Volume(String, bool),
     /// A room's volume, bass or treble in the scene being edited.
     SceneLevel(usize, String, &'static str),
+}
+
+impl Slide {
+    pub fn tells(&self) -> Tells {
+        match self {
+            // The last two are of an alarm or a scene not saved yet.
+            Slide::SoundVolume | Slide::Brightness | Slide::AlarmVolume | Slide::SceneLevel(..) => Tells::Nobody,
+            Slide::Seek => Tells::Room,
+            Slide::Volume(uuid, _) => tells_room(uuid),
+            Slide::Tone(..) | Slide::Setting(..) | Slide::Eq(..) => Tells::Speakers,
+        }
+    }
 }
 
 /// A row of Info & Options.
@@ -603,6 +680,142 @@ pub enum Action {
     Alarm(String, bool),
     LineIn(String),
     Host(HostAction),
+}
+
+impl Action {
+    /// Every action is named here: one that is not known to leave the
+    /// speakers alone must not go out while they can't be reached.
+    pub fn tells(&self) -> Tells {
+        match self {
+            Action::SeekTo(_)
+            | Action::Play(..)
+            | Action::PlayFrom { .. }
+            | Action::Jump(_)
+            | Action::RemoveTrack(_)
+            | Action::ClearQueue
+            | Action::MoveTrack(..)
+            | Action::StopRoom
+            | Action::Shuffle
+            | Action::Repeat
+            | Action::Crossfade
+            | Action::Rate(_)
+            | Action::TvToggle(_)
+            | Action::Sleep(_)
+            | Action::LineIn(_) => Tells::Room,
+
+            Action::SaveQueueOver(..)
+            | Action::SceneTry
+            | Action::SceneEndTry
+            | Action::SceneSave
+            | Action::SceneApply(_)
+            | Action::SceneEnd(_)
+            | Action::SceneRemove(_)
+            | Action::PartyMode
+            | Action::ToggleMember(_)
+            | Action::RoomPatch { .. }
+            | Action::PairRooms(..)
+            | Action::SeparateRooms(_)
+            | Action::PlayerColor(..)
+            | Action::StartSpeakerUpdate(..)
+            | Action::StartLink
+            | Action::RemoveService { .. }
+            | Action::TimePatch { .. }
+            | Action::LibraryPatch { .. }
+            | Action::RemoveShare(..)
+            | Action::InfoDo(_)
+            | Action::AddToPlaylist(..)
+            | Action::AddToServicePlaylist(..)
+            | Action::AlarmSave
+            | Action::AlarmDelete
+            | Action::Alarm(..)
+            | Action::StopAlarm(_)
+            | Action::SetCity(..)
+            | Action::AccountSignOut => Tells::Speakers,
+
+            Action::SceneQuietEnd(end) => if *end { Tells::Speakers } else { Tells::Nobody },
+            Action::LibDo(_, _, what) => match what {
+                LibDo::Remove | LibDo::Up | LibDo::Down => Tells::Speakers,
+                // A keyboard, or a question, comes first.
+                LibDo::Rename | LibDo::Delete => Tells::Nobody,
+            },
+            Action::Mute { uuid, .. } => tells_room(uuid),
+            Action::InSystem(_, action) => action.tells(),
+
+            Action::None
+            | Action::LyricsAgree
+            | Action::SetSounds(_)
+            | Action::ToggleContributing
+            | Action::FolderSort(_)
+            | Action::SaveQueue
+            | Action::SaveQueueNew
+            | Action::SceneOpen(_)
+            | Action::SceneForm(_)
+            | Action::DoomOpen
+            | Action::DoomFetch
+            | Action::DoomLeave(_)
+            | Action::Slide(_)
+            | Action::DisplaySleepSet(..)
+            | Action::HapticsSet(_)
+            | Action::KeepNowSet(..)
+            | Action::DeviceSleepSet(_)
+            | Action::Cancel
+            | Action::Room(_)
+            | Action::Open(..)
+            | Action::Item(..)
+            | Action::Whole
+            | Action::RoomType(..)
+            | Action::SearchAllServices
+            | Action::TypeShare(_)
+            | Action::OpenClock
+            | Action::OpenInfo(_)
+            | Action::NewPlaylist
+            | Action::EditAlarm(_)
+            | Action::AlarmSet(_)
+            | Action::AlarmFrequency
+            | Action::AlarmFrequencyDone
+            | Action::AlarmDiscard
+            | Action::AlarmUseMusic
+            | Action::SearchIn { .. }
+            | Action::ToNow
+            | Action::OpenService { .. }
+            | Action::Mixer
+            | Action::QueueEdit
+            | Action::LibEdit
+            | Action::Lock
+            | Action::ChangeLocation
+            | Action::Pick(_)
+            | Action::SleepFor(_)
+            | Action::Style(_)
+            | Action::Locale(_)
+            | Action::Network(_)
+            | Action::JoinNetwork(_)
+            | Action::OtherNetwork
+            | Action::NetworkPassword(_)
+            | Action::ForgetNetwork(_)
+            | Action::BtPower
+            | Action::BtScan
+            | Action::BtPair(_)
+            | Action::BtConnect(_)
+            | Action::BtDisconnect(_)
+            | Action::BtForget(_)
+            | Action::BtConfirm(_)
+            | Action::OutputJack
+            | Action::OutputBluetooth(_)
+            | Action::FmScan
+            | Action::FmPlay(_)
+            | Action::HoldVolume(..)
+            | Action::TimeZone(_)
+            | Action::UpdateNow
+            | Action::Usage(_)
+            | Action::SplitRings
+            | Action::AccountSignIn
+            | Action::InvertWheel
+            | Action::FrameRate
+            | Action::BatteryPercent
+            | Action::Debug
+            | Action::Host(_) => Tells::Nobody,
+        }
+    }
 }
 
 /// Things only the machine the app runs on can do.

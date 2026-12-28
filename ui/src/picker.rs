@@ -5,6 +5,7 @@
 //! and from the last to Done.
 
 use crate::draw::{DrawList, Rect};
+use crate::list::Tells;
 use crate::style::Style;
 use crate::drum::BASELINE_SHIFT;
 use crate::text::{Fonts, TextStyle};
@@ -27,6 +28,17 @@ pub enum PickFor {
     /// A system's clock: its time, or its date (household id).
     SysTime(String),
     SysDate(String),
+}
+
+impl PickFor {
+    /// Who has to hear of what is chosen.
+    pub fn tells(&self) -> Tells {
+        match self {
+            // Of an alarm not saved yet.
+            PickFor::Alarm => Tells::Nobody,
+            PickFor::Index(_) | PickFor::SysTime(_) | PickFor::SysDate(_) => Tells::Speakers,
+        }
+    }
 }
 
 pub struct PickerScreen {

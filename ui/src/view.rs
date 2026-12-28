@@ -193,9 +193,10 @@ impl App {
         self.turn_page(list, (ground, backdrop));
         self.light_arcs(list, ground);
         self.glaze(list, ground);
+        self.draw_reach(list, fonts, style);
         self.draw_status(list, fonts, style);
 
-        if !self.connecting_shown() {
+        if !self.connecting_shown() && !self.reach_shown() {
             self.draw_ticker(list, fonts, style);
         }
         if self.volume_rise > 0.0 {
@@ -287,6 +288,39 @@ impl App {
         }
     }
 
+    /// While the speakers can't be reached: what is being waited for, over
+    /// the page, drawn as the lock's words are.
+    fn draw_reach(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
+        let (seen, said) = self.reach_said();
+        let Some((head, hints)) = said.split_first().filter(|_| seen > 0.0) else { return };
+        let from = list.cmds.len();
+        let (w, h) = (screen_w(), screen_h());
+        list.fill(Rect::new(0.0, 0.0, w, h), 0.0, style.ground_bottom.alpha(0.94));
+        let (cx, cy) = (w / 2.0, h / 2.0 - 40.0);
+        if *head == Key::ReconnectingSpeakers {
+            speaker(list, cx, cy, style.accent);
+        } else {
+            wireless(list, cx, cy, style.accent);
+        }
+        // Smaller where a language needs longer to say it.
+        let mut text = TextStyle { size: 26.0, weight: 300, color: style.ink };
+        while fonts.width(self.t(*head), text) > w - 40.0 && text.size > 16.0 {
+            text.size -= 1.0;
+        }
+        let line = fonts.fit(self.t(*head), text, w - 40.0).into_owned();
+        crate::splash::draw_going(list, fonts, &line, cx, cy + 52.0, text, self.looking_time);
+        let hint = TextStyle { size: 15.0, weight: 400, color: style.ink.alpha(style.dim) };
+        let mut y = cy + 82.0;
+        for key in hints {
+            for line in fonts.wrap(self.t(*key), hint, w - 80.0, 2) {
+                fonts.draw_centered(list, &line, cx, y, hint);
+                y += 20.0;
+            }
+            y += 4.0;
+        }
+        list.shift_fade(from, list.cmds.len(), 0.0, crate::ease::ease(seen));
+    }
+
     /// Locked: the ground over everything, a padlock, and how to unlock.
     fn draw_locked(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
         let (w, h) = (screen_w(), screen_h());
@@ -308,10 +342,16 @@ impl App {
         }
     }
 
+    /// The backend can't be reached, and nothing larger says what is being
+    /// waited for.
+    fn backend_lost(&self) -> bool {
+        !self.online && self.have_state && !self.reach_shown()
+    }
+
     /// What the status line names: the room in hand, or with none in hand
     /// (a system with no rooms, or every room gone) a word to choose one.
     pub(crate) fn status_room(&self) -> String {
-        if !self.online && self.have_state {
+        if self.backend_lost() {
             return self.t(Key::NotConnected).to_owned();
         }
         match self.controlled() {
@@ -395,7 +435,7 @@ impl App {
             padlock(list, right + 6.0, mark_y, ink);
             right -= 6.0;
         }
-        if !self.online && self.have_state {
+        if self.backend_lost() {
             right -= 16.0;
             warning(list, fonts, right + 7.0, mark_y, Color::rgb(0xffb347));
             right -= 6.0;
@@ -1497,6 +1537,28 @@ pub(crate) fn rings_picture(list: &mut DrawList, fonts: &mut Fonts, style: &Styl
 pub(crate) fn crescent(list: &mut DrawList, cx: f32, cy: f32, r: f32, color: Color, ground: Color) {
     list.disc(cx, cy, r, color);
     list.disc(cx + r * 0.55, cy - r * 0.4, r * 0.85, ground);
+}
+
+/// The sign of a wireless network, about 36 pixels high: a dot, and three
+/// arcs over it.
+fn wireless(list: &mut DrawList, cx: f32, cy: f32, color: Color) {
+    let foot = cy + 10.5;
+    list.disc(cx, foot, 3.4, color);
+    for r in [11.0f32, 20.0, 29.0] {
+        // Round dots, close enough to read as a stroke.
+        let steps = (r * 2.0).ceil() as i32;
+        for n in 0..=steps {
+            let a = (n as f32 / steps as f32 - 0.5) * 84f32.to_radians();
+            list.disc(cx + r * a.sin(), foot - r * a.cos(), 1.8, color);
+        }
+    }
+}
+
+/// A speaker, as high as that: its case, and the two it has in it.
+fn speaker(list: &mut DrawList, cx: f32, cy: f32, color: Color) {
+    list.stroke(Rect::new(cx - 14.0, cy - 21.0, 28.0, 35.0), 6.5, 2.8, color);
+    list.disc(cx, cy - 11.0, 2.6, color);
+    list.disc(cx, cy + 2.5, 6.0, color);
 }
 
 /// A bell: its dome, its rim, and its clapper.

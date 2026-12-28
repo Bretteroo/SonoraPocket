@@ -8,7 +8,7 @@
 //! accented forms over it.
 
 use crate::draw::{DrawList, Rect};
-use crate::list::{HEADING_H, STATUS_H};
+use crate::list::{Tells, HEADING_H, STATUS_H};
 use crate::style::Style;
 use crate::text::{Fonts, TextStyle};
 
@@ -91,6 +91,22 @@ pub enum Purpose {
     LibName,
     /// The name of a new playlist the Info item goes into.
     PlaylistName,
+}
+
+impl Purpose {
+    /// Who has to hear of what is typed, once it is done.
+    pub fn tells(self) -> Tells {
+        match self {
+            Purpose::QueueName => Tells::Room,
+            Purpose::RoomName | Purpose::LineInName | Purpose::SharePass | Purpose::RadioZip | Purpose::AccountPass | Purpose::LibName | Purpose::PlaylistName => Tells::Speakers,
+            Purpose::WifiPassword | Purpose::WifiName | Purpose::HiddenPassword | Purpose::DoomName | Purpose::Search | Purpose::SharePath | Purpose::ShareUser | Purpose::SceneName | Purpose::AccountEmail => Tells::Nobody,
+        }
+    }
+
+    /// It is the player's own: a network's, or a saved game's.
+    pub fn of_player(self) -> bool {
+        matches!(self, Purpose::WifiPassword | Purpose::WifiName | Purpose::HiddenPassword | Purpose::DoomName)
+    }
 }
 
 pub struct EntryScreen {

@@ -313,6 +313,14 @@ pub trait Network: Send + Sync {
     fn online(&self) -> bool {
         true
     }
+    /// True if the system says the player has an address on the network it is
+    /// on now, for a system that knows. The speakers can be reached from then
+    /// on, while a radio that has only just joined can keep wpa_supplicant
+    /// from answering for some seconds. This is asked often while the app
+    /// waits, so it has to be quick, and must not ask wpa_supplicant.
+    fn has_address(&self) -> bool {
+        false
+    }
     /// The owner has Wi-Fi switched on.
     fn switched_on(&self) -> bool {
         true

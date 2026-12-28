@@ -203,7 +203,15 @@ impl Network for Y2Network {
     fn online(&self) -> bool {
         let Ok(text) = std::fs::read_to_string(NETWORK_RECORD) else { return true };
         let record: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        record.get("state").and_then(Value::as_str) == Some("Online") || has_address()
+        record.get("state").and_then(Value::as_str) == Some("Online") || self.has_address()
+    }
+
+    /// The speakers are on the network the address is on, so they can be
+    /// looked for from here, where the network record waits for a DNS check
+    /// and the system's next pass to say Online, some seconds later.
+    fn has_address(&self) -> bool {
+        let (Ok(text), Ok(epoch)) = (std::fs::read_to_string(DHCP_RECORD), std::fs::read_to_string(WIFI_EPOCH)) else { return false };
+        leased(&serde_json::from_str(&text).unwrap_or(Value::Null), epoch.trim())
     }
 
     fn switched_on(&self) -> bool {
@@ -219,15 +227,7 @@ impl Network for Y2Network {
     }
 }
 
-/// The player has an address on the network it is on now. The speakers
-/// are on that network, so they can be looked for from here, where the
-/// network record waits for a DNS check and the system's next pass to say
-/// Online, some seconds later.
-fn has_address() -> bool {
-    let (Ok(text), Ok(epoch)) = (std::fs::read_to_string(DHCP_RECORD), std::fs::read_to_string(WIFI_EPOCH)) else { return false };
-    leased(&serde_json::from_str(&text).unwrap_or(Value::Null), epoch.trim())
-}
-
+/// The address is one for the association there is now.
 fn leased(dhcp: &Value, epoch: &str) -> bool {
     let text = |key: &str| dhcp.get(key).and_then(Value::as_str).unwrap_or("");
     !epoch.is_empty() && text("epoch") == epoch && text("state") == "Authenticated" && !text("address").is_empty()

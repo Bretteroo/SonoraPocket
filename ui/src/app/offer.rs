@@ -101,12 +101,13 @@ impl App {
 
     /// Nothing would be cut short by an offer: no game, keyboard or slider
     /// is in front, no question is being answered, no alarm sounds, the keys
-    /// are not locked, and Now Playing is not being kept on the screen,
-    /// dimmed, which goes dark with any other page on it.
+    /// are not locked, the speakers are not being waited for, and Now Playing
+    /// is not being kept on the screen, dimmed, which goes dark with any other
+    /// page on it.
     pub(super) fn offer_fits(&self) -> bool {
         let busy = matches!(self.top(), Screen::Game | Screen::Entry(_) | Screen::Slider(_) | Screen::Picker(_)) || self.usage_asking();
         let kept = self.shade(self.offer.untouched) == Shade::Dim;
-        !busy && !kept && !self.locked && self.ringing().is_none()
+        !busy && !kept && !self.locked && self.reaches() && self.ringing().is_none()
     }
 
     /// Bring the offer up once it is due, and count how long it has been in
