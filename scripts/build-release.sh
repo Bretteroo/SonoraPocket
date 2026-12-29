@@ -31,6 +31,8 @@ PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$
 # packages to bytecode, so that the player loads them without compiling
 # (on a slow player, compiling them all at start-up takes several times as
 # long as loading them). Unchecked: the files never change once installed.
+# Each would say where its source was on this computer; that is left out, and
+# Python puts the player's own path there when it loads one.
 host_python() {
     [ -n "${HOST_PY_FILE:-}" ] || return 1
     if [ ! -x "$cache/host-python/$HOST_PY_FILE/python/bin/python3" ]; then
@@ -47,7 +49,7 @@ host_python() {
 }
 compile_bytecode() {
     py=$(host_python) || return 0
-    "$py" -I -m compileall -q -j 0 --invalidation-mode unchecked-hash "$@" >/dev/null
+    "$py" -I -m compileall -q -j 0 -s "$work" --invalidation-mode unchecked-hash "$@" >/dev/null
 }
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$top/Cargo.toml" | head -1)

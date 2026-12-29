@@ -34,7 +34,7 @@ zlib_url=https://github.com/madler/zlib/releases/download/v$zlib/zlib-$zlib.tar.
 # What Pillow's build needs on this computer.
 tools="setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
 pybind11==3.1.0 --hash=sha256:b8488090f8acffbcb6b5d6a85571a6827a0a2981ffb75e5a0b27b87c4a6b7dd0"
-flags="-O2 -fPIC $cpu_flags"
+flags="-O2 -fPIC $cpu_flags -ffile-prefix-map=$work/build=build"
 
 mkdir -p "$work/dl"
 fetch() { # fetch URL SHA256: the file, checked, in $work/dl

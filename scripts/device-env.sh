@@ -19,7 +19,9 @@ export SONORA_SYSROOT_LIB="$SYSROOT_LIB"
 upper=$(printf %s "$RUST_TARGET" | tr 'a-z-' 'A-Z_')
 lower=$(printf %s "$RUST_TARGET" | tr '-' '_')
 export "CARGO_TARGET_${upper}_LINKER=$TOOLCHAIN_BIN/${CROSS_PREFIX}gcc"
-export "CARGO_TARGET_${upper}_RUSTFLAGS=${RUST_FLAGS:-}"
+# A program says where in its source it failed. For the crates it is made
+# with, that would be a place in the home folder of whoever built it.
+export "CARGO_TARGET_${upper}_RUSTFLAGS=${RUST_FLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo"
 export "CC_${lower}=$TOOLCHAIN_BIN/${CROSS_PREFIX}gcc"
 export "CFLAGS_${lower}=${C_FLAGS:-}"
 export "AR_${lower}=$TOOLCHAIN_BIN/${CROSS_PREFIX}ar"
