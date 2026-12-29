@@ -26,18 +26,6 @@ fn house_glyph(mark: &str) -> Option<&'static str> {
 }
 
 impl App {
-    /// The rooms have another order: the list of them is made again, with
-    /// the wheel on the room in hand.
-    pub(crate) fn rooms_reordered(&mut self) {
-        self.refresh(|_| false);
-        let rooms: Vec<usize> = (0..self.stack.len()).filter(|&i| matches!(&self.stack[i], Screen::List(l) if l.kind == Kind::Rooms)).collect();
-        for at in rooms {
-            let Screen::List(mut list) = std::mem::replace(&mut self.stack[at], Screen::Now) else { unreachable!() };
-            self.focus_room(&mut list);
-            self.stack[at] = Screen::List(list);
-        }
-    }
-
     /// Home is the ring, and it is on the screen.
     pub(crate) fn ring_shown(&self) -> bool {
         matches!(self.top(), Screen::List(l) if l.kind == Kind::Rooms)
@@ -180,13 +168,17 @@ impl App {
         dirty |= !self.dimmed && self.home.halo_due(&view).is_some_and(|due| due <= 0.0);
         let style = self.icon_colors();
         self.home.prepare(&view, &style, &mut self.images);
-        // The room the wheel rests on is the room in hand: the volume keys
-        // and the status line go to it. A turn through the list does not
-        // hand each one over on the way, and nothing is handed over while
-        // the speakers are still being looked for.
-        if self.wheel_run.2 >= SELECT_REST && !self.connecting_shown() && self.zone(&view.shown).is_some() && view.shown != self.room {
-            self.set_room(view.shown);
-            dirty = true;
+        // The room the wheel is turned to and rests on is the room in hand:
+        // the volume keys and the status line go to it. A turn through the
+        // list does not hand each one over on the way, nothing is handed over
+        // while the speakers are still being looked for, and a list that
+        // changes by itself never does it.
+        if self.home_turned && self.wheel_run.2 >= SELECT_REST && !self.connecting_shown() && self.zone(&view.shown).is_some() {
+            self.home_turned = false;
+            if view.shown != self.room {
+                self.set_room(view.shown);
+                dirty = true;
+            }
         }
         dirty
     }

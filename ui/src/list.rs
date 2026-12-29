@@ -636,8 +636,8 @@ pub enum Action {
     SleepFor(String),
     Style(usize),
     Locale(usize),
-    /// Join the Wi-Fi network at this place in the host's list.
-    Network(usize),
+    /// Join the Wi-Fi network of this name.
+    Network(String),
     /// Join the saved network of this name.
     JoinNetwork(String),
     /// Type the name of a network that is not in the list.
@@ -1167,6 +1167,19 @@ pub fn draw_side_words(list: &mut DrawList, fonts: &mut Fonts, color: Color, wor
     y
 }
 
+/// Where the wheel goes as a page's rows are made again: on the row it was
+/// on, wherever that is now. Where that row is gone, or only said that
+/// something was waited for, it goes as far below the nearest row above that
+/// is still there.
+fn place_again(was: &[Entry], at: usize, now: &[Entry]) -> Option<usize> {
+    (0..=at).find_map(|below| {
+        let row = was.get(at - below).filter(|e| !e.head && !e.waits)?;
+        let same = |e: &Entry| !e.head && e.action == row.action && (row.action != Action::None || e.title == row.title);
+        let places = now.iter().enumerate().filter(|(_, e)| same(e)).map(|(i, _)| i);
+        Some(places.min_by_key(|i| i.abs_diff(at - below))? + below)
+    })
+}
+
 /// Before a line of a page of words that is a heading, drawn bold.
 pub const HEADING_MARK: char = '\u{2}';
 
@@ -1337,6 +1350,24 @@ impl ListScreen {
         self.entries = entries;
         self.drum.clamp(self.entries.len());
         self.off_heads(1);
+    }
+
+    /// Replace the rows by the same page's, made again as what they show has
+    /// changed. The wheel stays on its row, wherever that is now, so that a
+    /// press is never for a row that has just come under it.
+    pub fn renew(&mut self, entries: Vec<Entry>) {
+        let at = self.drum.focus();
+        if let Some(now) = place_again(&self.entries, at, &entries) {
+            self.drum.shift(now as i32 - at as i32);
+        }
+        self.set_entries(entries);
+    }
+
+    /// Put the wheel on the row that does this, if there is one.
+    pub fn put_on(&mut self, action: &Action) {
+        if let Some(at) = self.entries.iter().position(|e| e.action == *action).filter(|at| *at != self.drum.focus()) {
+            self.jump(at);
+        }
     }
 
     /// Turn the wheel's way by `steps` rows, passing over headings.

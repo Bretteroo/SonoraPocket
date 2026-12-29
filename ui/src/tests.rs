@@ -18,6 +18,7 @@ mod messages;
 mod pages;
 mod parity;
 mod pictures;
+mod places;
 mod reach;
 mod search;
 mod sending;
@@ -1698,6 +1699,23 @@ mod wifi {
     }
 
     #[test]
+    fn the_wheel_stays_on_a_network_as_others_are_heard() {
+        let mut app = app();
+        app.set_wifi(Wifi { needed: true, networks: networks(), ..Default::default() });
+        open_networks(&mut app);
+        app.take_wifi_requests();
+        focus(&mut app, "Cafe Open");
+        // Strongest first: two others are now ahead of it.
+        let mut heard = networks();
+        heard.swap(1, 2);
+        heard.insert(0, Network { name: "Next Door".into(), bars: 4, security: Security::Open, saved: false });
+        app.set_wifi(Wifi { needed: true, networks: heard, ..Default::default() });
+        assert_eq!(titles(&app)[..4], ["Next Door", "Harbor House", "Old Place", "Cafe Open"]);
+        keys(&mut app, &[Input::Select]);
+        assert_eq!(app.take_wifi_requests(), [Request::Join { name: "Cafe Open".into(), password: Some(String::new()), hidden: false }]);
+    }
+
+    #[test]
     fn an_open_network_joins_at_once_a_saved_one_from_its_page_and_a_failure_is_shown() {
         let mut app = app();
         app.set_wifi(Wifi { needed: true, networks: networks(), ..Default::default() });
@@ -3114,7 +3132,7 @@ fn the_library_root_lists_contributing_artists_only_when_asked() {
 #[test]
 fn a_sounding_alarm_brings_up_the_clock_in_its_room_once() {
     let mut app = app();
-    let held = app.settings().room.clone();
+    let held = app.controlled().unwrap().uuid.clone();
     let mut zone: Zone = app.zones().iter().find(|z| z.is_coordinator && z.uuid != held).unwrap().clone();
     let room = zone.uuid.clone();
     app.take_host_actions();
@@ -3125,8 +3143,10 @@ fn a_sounding_alarm_brings_up_the_clock_in_its_room_once() {
     assert_eq!(app.settings().room, room, "the clock is of the room the alarm sounds in");
     assert!(app.take_host_actions().contains(&HostAction::Wake), "the screen is lit");
 
-    // Left, it does not come back while the same alarm goes on sounding.
+    // Left, it does not come back while the same alarm goes on sounding, and
+    // the room the wheel is on at Home is in hand again.
     keys(&mut app, &[Input::Back]);
+    assert_eq!(app.settings().room, held);
     app.event(Event::Zone(Box::new(zone.clone())));
     assert!(!matches!(app.top(), Screen::Clock));
     assert!(app.take_host_actions().is_empty());
@@ -3285,7 +3305,7 @@ fn two_rings_put_the_s1_rooms_inside_and_list_them_first() {
     assert_eq!(&titles(&app)[..3], ["S1", "Porch", "Garage"], "a word over each system's first room");
     // Off again, the rooms go back to the house's order.
     app.settings.split_rings = false;
-    app.rooms_reordered();
+    app.refresh(|_| false);
     assert_eq!(titles(&app)[0], "Gym + Loft");
     assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("Study"));
 }

@@ -302,6 +302,13 @@ impl Drum {
         self.position = focus as f32;
     }
 
+    /// The rows about the focus are now `by` places further down: nothing
+    /// is seen to turn.
+    pub fn shift(&mut self, by: i32) {
+        self.focus = self.focus.saturating_add_signed(by as isize);
+        self.position = (self.position + by as f32).max(0.0);
+    }
+
     /// Keep the focus inside a list of `len` rows.
     pub fn clamp(&mut self, len: usize) {
         if self.focus >= len {

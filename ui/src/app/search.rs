@@ -218,9 +218,7 @@ impl App {
         let mut rows = Vec::new();
         for section in self.all_found.iter().filter(|s| !s.rows.is_empty()) {
             let named = |key: Key| strings::fill(self.t(key), &[("service", &section.name)]);
-            let mut head = Entry::new(section.name.clone(), Action::None).bare();
-            head.dim = true;
-            rows.push(head);
+            rows.push(Entry::head(section.name.clone()));
             let alone = Kind::SearchResults { sid: Some(section.sid), category: String::new(), term: term.to_owned() };
             let more = Entry::opens(named(Key::MoreFrom), alone.clone()).with(Action::Open(alone, named(Key::SearchService))).bare();
             rows.extend(section.rows.iter().cloned().chain([more]).map(|mut row| {

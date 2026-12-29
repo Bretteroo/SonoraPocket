@@ -317,13 +317,19 @@ fn a_search_of_all_services_asks_each_once_through_its_own_system() {
     answer(&mut app, asked[4].0, &tidewater);
     assert_eq!(titles(&app), ["Tidewater Music", "Album 1", "Artist 1", "Album 2", "Album 3", "Album 4", "More from Tidewater Music", "Loading\u{2026}"]);
     assert_eq!(list(&app).entries[1].detail, "Said of it");
+    // The wheel passes over the service's name, and stays on the row it is on
+    // as others' finds come in above it.
+    assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("Album 1"));
+    keys(&mut app, &[Input::WheelClockwise]);
     let radio = json!({ "categories": [{ "id": "stations", "items": found("Station", 1) }] }).to_string();
     answer(&mut app, asked[2].0, &radio);
     answer(&mut app, asked[1].0, &tidewater);
     answer(&mut app, asked[0].0, r#"{"categories": []}"#);
     answer(&mut app, asked[3].0, r#"{"error": {"message": "It failed."}}"#);
-    let heads: Vec<&str> = list(&app).entries.iter().filter(|e| e.dim && e.action == Action::None).map(|e| e.title.as_str()).collect();
+    let heads: Vec<&str> = list(&app).entries.iter().filter(|e| e.head).map(|e| e.title.as_str()).collect();
     assert_eq!(heads, ["Tidewater Music", "Sonos Radio", "Tidewater Music"], "in the order they were asked");
+    let artists: Vec<usize> = list(&app).entries.iter().enumerate().filter(|(_, e)| e.title == "Artist 1").map(|(at, _)| at).collect();
+    assert_eq!((artists.len(), list(&app).drum.focus()), (2, artists[1]));
 
     // Each opens through the system it was found on, as the account asked.
     let albums: Vec<usize> = list(&app).entries.iter().enumerate().filter(|(_, e)| e.title == "Album 1").map(|(at, _)| at).collect();

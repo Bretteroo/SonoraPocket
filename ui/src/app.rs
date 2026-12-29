@@ -826,9 +826,9 @@ pub struct App {
     /// The room in hand is this player's own, taken only because no
     /// speakers were known yet: the first speakers found replace it.
     room_stand_in: bool,
-    /// The rooms list has had its first rows of speakers, and the first
-    /// of them was put under the wheel.
-    home_focused: bool,
+    /// The wheel has been turned at Home since a room was last taken in hand.
+    /// Until it is, it goes with the room in hand.
+    home_turned: bool,
     doom_poll: f32,
     doom: Option<doom_page::DoomRun>,
     doom_out: Vec<crate::doom::Message>,
@@ -1310,7 +1310,7 @@ impl App {
             local: None,
             last_speaker: String::new(),
             room_stand_in: false,
-            home_focused: false,
+            home_turned: false,
             doom_poll: 0.0,
             doom: None,
             doom_out: Vec::new(),
@@ -2625,7 +2625,6 @@ impl App {
 
     /// Take a new picture of the household.
     fn apply_snapshot(&mut self, state: Box<State>) {
-        let first = !self.have_state;
         // The backend knows nothing of this player's own room: what it
         // plays is carried over, so a new picture of the speakers leaves
         // its track and its place as they were.
@@ -2649,16 +2648,6 @@ impl App {
             self.ask_speaker_updates(true);
         }
         self.refresh(|_| false);
-        // The rooms list opens on the room in hand once there are
-        // speakers to choose from.
-        let speakers = self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID);
-        if (first || !self.home_focused) && speakers {
-            if let Screen::List(mut rooms) = std::mem::replace(&mut self.stack[0], Screen::Now) {
-                self.focus_room(&mut rooms);
-                self.stack[0] = Screen::List(rooms);
-                self.home_focused = true;
-            }
-        }
     }
 
     /// Take a room's new state.
@@ -3546,9 +3535,6 @@ impl App {
             self.fetch(&mut list, 0);
         } else {
             list.entries = self.static_entries(&list);
-            if list.kind == Kind::Rooms {
-                self.focus_room(&mut list);
-            }
             // With nothing to show, Now Playing's menu opens on Music (the
             // row CR300's list focuses then).
             if list.kind == Kind::NowMenu && self.ringing().is_none() && !self.now_shown() {
@@ -3558,13 +3544,6 @@ impl App {
             }
         }
         list
-    }
-
-    fn focus_room(&self, list: &mut ListScreen) {
-        let Some(lead) = self.controlled().map(|z| z.uuid.clone()) else { return };
-        if let Some(i) = list.entries.iter().position(|e| e.action == Action::Room(lead.clone())) {
-            list.jump(i);
-        }
     }
 
     fn on_off(&self, on: bool) -> &'static str {
@@ -4340,10 +4319,9 @@ impl App {
                 .wifi
                 .networks
                 .iter()
-                .enumerate()
-                .map(|(at, network)| {
+                .map(|network| {
                     let here = self.wifi.connected.as_deref() == Some(network.name.as_str());
-                    let mut entry = Entry::new(network.name.clone(), Action::Network(at)).value("\u{2022}".repeat(network.bars.clamp(1, 4) as usize));
+                    let mut entry = Entry::new(network.name.clone(), Action::Network(network.name.clone())).value("\u{2022}".repeat(network.bars.clamp(1, 4) as usize));
                     if self.wifi.joining.as_deref() == Some(network.name.as_str()) {
                         entry = entry.detail(t(Key::Connecting));
                     } else if self.wifi.failed.as_deref() == Some(network.name.as_str()) {
@@ -5550,8 +5528,14 @@ impl App {
                 }
             } else {
                 let entries = self.static_entries(list);
+                // At Home the wheel goes with the room in hand, into a group
+                // and out of one, until it is turned.
+                let hand = (list.kind == Kind::Rooms && !self.home_turned).then(|| self.controlled()).flatten().map(|z| Action::Room(z.uuid.clone()));
                 let Screen::List(list) = &mut self.stack[at] else { unreachable!() };
-                list.set_entries(entries);
+                list.renew(entries);
+                if let Some(hand) = hand {
+                    list.put_on(&hand);
+                }
             }
         }
         self.mark_queue();
@@ -8596,6 +8580,7 @@ impl App {
         let Some(Screen::List(list)) = self.stack.last_mut() else { return false };
         let Some(at) = list.entries.iter().position(|e| e.title == title) else { return false };
         list.glide(at);
+        self.home_turned |= list.kind == Kind::Rooms;
         self.dirty = true;
         true
     }
@@ -8606,6 +8591,7 @@ impl App {
         let uuid = self.state.zones.iter().find(|z| z.name == name && z.is_coordinator)?.uuid.clone();
         self.set_room(uuid.clone());
         self.stack.truncate(1);
+        self.refresh(|_| false);
         self.stack.push(Screen::Now);
         self.dirty = true;
         Some(uuid)
@@ -8646,6 +8632,8 @@ impl App {
             if key != self.rang && self.shows_clock(&id) {
                 if self.room != room {
                     self.set_room(room);
+                    // Home, once back, hands over the room its wheel is on.
+                    self.home_turned = true;
                 }
                 if !matches!(self.top(), Screen::Clock) {
                     self.stack.push(Screen::Clock);
@@ -8666,6 +8654,7 @@ impl App {
         }
         self.room = uuid;
         self.room_stand_in = false;
+        self.home_turned = false;
         self.settings.room = self.room.clone();
         self.settings.room_name = self.zone(&self.room).map(|z| z.name.clone()).unwrap_or_default();
         self.settings_dirty = true;
@@ -9456,6 +9445,7 @@ impl App {
                 let Some(Screen::List(list)) = self.stack.last_mut() else { return };
                 let was = list.drum.focus();
                 list.turn(way);
+                self.home_turned |= list.kind == Kind::Rooms;
                 if let Some(engine) = &mut self.motion {
                     engine.pass(list.drum.focus() as i32 - was as i32);
                 }
@@ -10251,8 +10241,8 @@ impl App {
                     self.pop();
                 }
             }
-            Action::Network(at) => {
-                let Some(network) = self.wifi.networks.get(at).cloned() else { return };
+            Action::Network(name) => {
+                let Some(network) = self.wifi.networks.iter().find(|n| n.name == name).cloned() else { return };
                 // A saved network, and the one the player is on, open what
                 // can be done with it.
                 let here = self.wifi.connected.as_deref() == Some(network.name.as_str());
@@ -10285,7 +10275,7 @@ impl App {
             Action::SplitRings => {
                 self.settings.split_rings = !self.settings.split_rings;
                 self.changed_settings();
-                self.rooms_reordered();
+                self.refresh(|_| false);
             }
             Action::SetSounds(setting) => {
                 let next = Wanted::from_setting(&setting);
