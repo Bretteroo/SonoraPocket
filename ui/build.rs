@@ -230,6 +230,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", source.join("PIN").display());
     styles::glyphs(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::row_glyphs(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
+    styles::stand_ins(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::room_icons(&source, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::flags(&manifest, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     zones(&source.join("app/frontend/src/lib/timezones.js"), &PathBuf::from(env::var("OUT_DIR").unwrap()));

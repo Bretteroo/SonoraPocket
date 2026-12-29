@@ -18,6 +18,7 @@ use crate::info::{Info, Line};
 use crate::list::{tells_room, Action, AlarmChange, Entry, HostAction, How, InfoAct, Kind, LibDo, LibList, ListScreen, RoomField, SceneChange, Slide, Tells};
 use crate::picker::{PickFor, PickerScreen};
 use crate::slider::{Shown, SliderScreen};
+use crate::stand_in::{self, StandIn};
 use crate::model::{self, encode, json_string, Event, Item, Request, State, Transport, Zone};
 use crate::strings::{self, Key, LOCALES};
 use crate::sound::{Sound, Wanted};
@@ -60,13 +61,9 @@ const GLYPH_NEAR: ImageId = 1 << 60;
 /// part of it.
 const RATING_ART: u32 = 160;
 
-/// The end of a path whose picture is a stencil: it is to come with what is
-/// clear in it left clear.
-pub const STENCIL: &str = "&stencil=1";
-
 /// Where a rating button's picture comes from.
 fn stencil_path(icon: &str) -> String {
-    art_path(icon, RATING_ART) + STENCIL
+    art_path(icon, RATING_ART)
 }
 
 /// The shape in a service's rating picture, a byte a pixel, and where in it
@@ -456,9 +453,11 @@ mod levels;
 mod local_room;
 mod offer;
 mod outputs;
+mod pictures;
 mod reach;
 mod rest;
 pub use local_room::{LocalMemory, LocalOut, LocalRow, LOCAL_UUID};
+use pictures::COVER_FADE;
 mod scene_edit;
 mod sending;
 mod usage;
@@ -784,6 +783,9 @@ pub struct App {
     worn: Style,
     /// What `worn` was made from: the style and the cover.
     worn_from: (usize, Option<ImageId>),
+    /// The highlight before the one in `worn`, which goes over into it as the
+    /// covers they are taken from do, and how long that has left.
+    highlight: Option<(crate::color::Color, f32)>,
     /// The style the wheel rests on in a kind's list, worn before it is kept.
     tried: Option<usize>,
     /// The last thing asked to play, and how long ago.
@@ -1076,6 +1078,8 @@ pub struct App {
     /// The style chosen, while it is not on yet.
     coming: Option<Coming>,
     art: HashMap<ImageId, (Art, u64)>,
+    failing: pictures::Failing,
+    covers: pictures::Covers,
     frame: u64,
     /// Seconds into the track, counted locally between reports.
     pub(crate) position: f32,
@@ -1217,6 +1221,7 @@ pub struct App {
     /// The rooms' pictures, in the colors they were last made in.
     room_icons: crate::room_icon::Tinted,
     row_glyphs: crate::row_glyph::Tinted,
+    stand_ins: stand_in::Tinted,
     /// The color each rating icon was last cut in, and the least size.
     rating_colors: HashMap<ImageId, (u32, u8, usize)>,
     offer: offer::Offer,
@@ -1284,6 +1289,7 @@ impl App {
             images: Images::default(),
             worn: style::ALL[style::BASIC_BLACK],
             worn_from: (usize::MAX, None),
+            highlight: None,
             tried: None,
             play_guard: None,
             search_target: None,
@@ -1427,6 +1433,8 @@ impl App {
             panes: 0,
             coming: None,
             art: HashMap::new(),
+            failing: Default::default(),
+            covers: Default::default(),
             frame: 0,
             position: 0.0,
             volume_shown: 0.0,
@@ -1499,6 +1507,7 @@ impl App {
             home: crate::ring::Home::default(),
             room_icons: crate::room_icon::Tinted::default(),
             row_glyphs: crate::row_glyph::Tinted::default(),
+            stand_ins: Default::default(),
             rating_colors: HashMap::new(),
             offer: Default::default(),
             usage: Default::default(),
@@ -1665,7 +1674,7 @@ impl App {
     /// album, and the room.
     fn motion_subject(&self) -> (Option<ImageId>, String, String) {
         let (album, room) = self.controlled().map(|z| (now_lines::motion_subject(&z.transport).to_owned(), z.uuid.clone())).unwrap_or_default();
-        (self.cover().filter(|c| c.1).map(|c| c.0), album, room)
+        (self.cover().now.here(), album, room)
     }
 
     /// The style in motion: told what the screen shows and what plays, a
@@ -2352,7 +2361,7 @@ impl App {
             Kind::Service { .. } | Kind::Favorites | Kind::Playlists | Kind::SavedRadio => true,
             _ => false,
         };
-        let collection = list.subject.as_deref().is_some_and(|i| matches!(if i.kind.is_empty() { i.item_type.as_str() } else { i.kind.as_str() }, "album" | "playlist"));
+        let collection = list.subject.as_deref().is_some_and(|page| matches!(collection(page), "album" | "playlist"));
         // In one laid out in shelves the rows are not where the letters are
         // said to be.
         kind_ok && !collection && list.shift == list.heads && list.total.max(list.listed().count()) > crate::letters::LONG_LIST
@@ -2937,7 +2946,21 @@ impl App {
     /// The colors to draw in: those of the style that is on, with what is left
     /// in them of the one being faded out of.
     pub(crate) fn colors(&self) -> Style {
-        self.fading().map_or(self.worn, |(_, left)| self.worn.toward(&self.gone, left))
+        let mut worn = self.worn;
+        if let Some((before, left)) = self.highlight {
+            worn.accent = worn.accent.lerp(before, (left / COVER_FADE).clamp(0.0, 1.0));
+        }
+        self.fading().map_or(worn, |(_, left)| worn.toward(&self.gone, left))
+    }
+
+    /// The colors of the pictures that are made in them (icons, the ring's
+    /// gauge), which go over from the ones to the others half way.
+    fn icon_colors(&self) -> Style {
+        if self.fading().is_some_and(|(_, left)| left > 0.5) {
+            return self.gone;
+        }
+        let before = self.highlight.filter(|(_, left)| *left > COVER_FADE / 2.0);
+        Style { accent: before.map_or(self.worn.accent, |(accent, _)| accent), ..self.worn }
     }
 
     /// The name of the pane of glass of the style that is on.
@@ -2957,15 +2980,16 @@ impl App {
             self.put_on(index, fitted);
         }
         let chosen = &style::ALL[self.worn_from.0];
-        let cover = match self.cover() {
-            Some((id, true)) if chosen.accent_from_cover => Some(id),
-            _ => None,
-        };
+        let cover = self.cover().now.here().filter(|_| chosen.accent_from_cover);
         if self.worn_from.1 != cover {
+            let before = self.colors().accent;
             self.worn = *chosen;
             if let Some(accent) = cover.and_then(|id| self.images.get(id)).and_then(|image| style::cover_accent(image, chosen)) {
                 self.worn.accent = accent;
             }
+            // (A style just put on comes in as a whole, with its highlight.)
+            let goes_over = !first && self.fading.is_none() && !self.dimmed && before != self.worn.accent;
+            self.highlight = goes_over.then_some((before, COVER_FADE));
             self.worn_from.1 = cover;
             self.dirty = true;
         }
@@ -3035,7 +3059,8 @@ impl App {
             if let Some(last) = last.and_then(|id| self.images.take(id)) {
                 self.images.insert(motion::GONE_ID, last);
             }
-            (self.fading, self.gone) = (Some((was, STYLE_FADE)), self.worn);
+            (self.fading, self.gone) = (Some((was, STYLE_FADE)), Style { accent: self.colors().accent, ..self.worn });
+            self.highlight = None;
         }
         self.panes += 1;
         for (id, image) in [(style::calm_id(index), fitted.calm), (style::wall_id(index), fitted.wall), (style::home_id(index), fitted.home), (self.pane(), fitted.pane)] {
@@ -4609,11 +4634,13 @@ impl App {
         let container = (!item.playable_leaf() && (item.is_container || item.can_enumerate == Some(true)) && !item.dead()) || (favorite && !item.browse_id.is_empty() && !unavailable);
         let mut entry = Entry::new(title, Action::None).detail(detail);
         entry.art = item.art.clone();
+        entry.stand = Some(if number.is_some() { StandIn::Track } else { StandIn::of(&item) });
         // A row that cannot be played has CR300's mark in place of its
         // picture: restricted, or a favorite whose service is gone.
         if number.is_none() && (restricted || unavailable) {
             entry.art.clear();
-            entry = entry.lead(if restricted { "Prohibit" } else { "Warning" });
+            let mark = if restricted { "Prohibit" } else { "Warning" };
+            entry.stand = crate::row_glyph::find(mark, crate::row_glyph::MENU).map(StandIn::Barred);
         }
         match number {
             // A queue row: its number is its place in the queue.
@@ -4624,7 +4651,6 @@ impl App {
                 entry.action = Action::Item(Box::new(item), sid);
             }
         }
-        entry.item = true;
         entry
     }
 
@@ -5116,9 +5142,9 @@ impl App {
                         }
                     }
                     // A service's home that comes as shelves (Sonos Radio's):
-                    // a shelf with an id is one plain row that opens it, with
-                    // its rows kept for it, and one without lists its rows
-                    // here; the rows on no shelf follow (CR300's shelves).
+                    // a shelf with an id is one row that opens it, with its
+                    // rows kept for it, and one without lists its rows here;
+                    // the rows on no shelf follow (CR300's shelves).
                     let mut shelved = Vec::new();
                     if let (Some(sid), Some(items)) = (sid, value.get("items").and_then(|v| v.as_array())) {
                         if items.iter().any(|i| i.get("children").and_then(|c| c.as_array()).is_some_and(|c| !c.is_empty())) {
@@ -5132,9 +5158,12 @@ impl App {
                                         }
                                     }
                                 } else {
-                                    let title = shelf.get("title").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                                    let itself: serde_json::Map<_, _> = shelf.as_object().into_iter().flatten().filter(|(name, _)| *name != "children").map(|(name, v)| (name.clone(), v.clone())).collect();
+                                    let item: Item = serde_json::from_value(itself.into()).unwrap_or_default();
                                     self.shelves.insert((sid, id.to_owned()), children);
-                                    shelved.push(Entry::opens(title, Kind::Service { sid, item: id.to_owned() }));
+                                    let mut row = Entry::opens(item.title.clone(), Kind::Service { sid, item: id.to_owned() }).stand(StandIn::of(&item));
+                                    row.art = item.art;
+                                    shelved.push(row);
                                 }
                             }
                         }
@@ -5153,8 +5182,7 @@ impl App {
                         for row in editable {
                             let mut entry = Entry::new(text(row, "title"), Action::AddToServicePlaylist(text(row, "id"), text(row, "title"))).detail(text(row, "owner"));
                             entry.art = text(row, "art");
-                            entry.item = true;
-                            entries.push(entry);
+                            entries.push(entry.stand(StandIn::Container));
                         }
                     }
                     let mut page: model::Page = serde_json::from_value(value).unwrap_or_default();
@@ -5183,6 +5211,8 @@ impl App {
                         total = total.max(entries.len() + page.items.len());
                         more = (entries.len() + page.items.len()).saturating_sub(count);
                     }
+                    // An album's songs have their numbers at their heads.
+                    let album = matches!(&self.stack[at], Screen::List(l) if l.subject.as_deref().is_some_and(|page| collection(page) == "album"));
                     for (i, item) in page.items.into_iter().enumerate() {
                         // A place opens on the places in it until it is
                         // known to hold stations: then it is a city to pick.
@@ -5194,8 +5224,7 @@ impl App {
                             self.requests.push(Request::Get { token, path: format!("/api/services/254/browse?zone={zone}&item={}&index=0&count=1", encode(&item.id)) });
                             let mut entry = Entry::opens(item.title.clone(), Kind::PickCity(item.id.clone()));
                             entry.art = item.art.clone();
-                            entry.item = true;
-                            entries.push(entry);
+                            entries.push(entry.stand(StandIn::of(&item)));
                             continue;
                         }
                         if kind == Kind::PlaylistPick {
@@ -5206,7 +5235,12 @@ impl App {
                         if let Some(n) = number {
                             self.queue_items.insert(n as u32, item.clone());
                         }
-                        entries.push(self.item_entry(item, sid, number));
+                        let song = (album && !item.is_container).then(|| item.title.clone());
+                        let entry = self.item_entry(item, sid, number);
+                        entries.push(match song {
+                            Some(title) => entry.numbered(base + i + 1, title),
+                            None => entry,
+                        });
                     }
                     if matches!(kind, Kind::PlaylistPick | Kind::ServicePlaylists(_)) {
                         total = entries.len();
@@ -5405,15 +5439,15 @@ impl App {
     /// The row an album's or a playlist's page begins with, for the whole of
     /// it (Sonora's PageHead).
     fn whole_row(&self, page: &Item, total: usize) -> Option<Entry> {
-        let head = match if page.kind.is_empty() { page.item_type.as_str() } else { page.kind.as_str() } {
+        let (head, stand) = match collection(page) {
             "album" => {
                 let songs = strings::fill(self.t(if total == 1 { Key::SongsOne } else { Key::SongsOther }), &[("count", &total.to_string())]);
-                format!("{} ({songs})", self.t(Key::CompleteAlbum))
+                (format!("{} ({songs})", self.t(Key::CompleteAlbum)), StandIn::Disc)
             }
-            "playlist" => self.t(Key::AllSongs).to_owned(),
+            "playlist" => (self.t(Key::AllSongs).to_owned(), StandIn::Playlist),
             _ => return None,
         };
-        let mut row = Entry::new(head, Action::Whole);
+        let mut row = Entry::new(head, Action::Whole).stand(stand);
         row.art = page.art.clone();
         Some(row)
     }
@@ -5605,7 +5639,7 @@ impl App {
                 let was = self.online;
                 self.online = online;
                 if online && !was && self.have_state {
-                    self.art.retain(|_, (art, _)| *art != Art::Failed);
+                    self.ask_for_pictures_again();
                     self.refresh(|_| true);
                     self.scenes_due = true;
                 }
@@ -5718,10 +5752,14 @@ impl App {
             Event::Art { id, image } => {
                 let state = match image {
                     Some(image) => {
-                        self.images.insert(id, image);
+                        self.images.insert_picture(id, image);
+                        self.failing.forget(id);
                         Art::Here
                     }
-                    None => Art::Failed,
+                    None => {
+                        self.failing.failed(id);
+                        Art::Failed
+                    }
                 };
                 self.art.insert(id, (state, self.frame));
                 self.dirty = true;
@@ -6124,7 +6162,7 @@ impl App {
         };
         let Screen::List(list) = below else { return None };
         let page = list.subject.as_deref()?;
-        let kind = if page.kind.is_empty() { page.item_type.as_str() } else { page.kind.as_str() };
+        let kind = collection(page);
         const STATIONS: [&str; 6] = ["x-sonos-htastream:", "x-rincon-stream:", "x-sonosapi-radio:", "x-sonosapi-stream:", "x-sonosapi-hls:", "x-rincon-mp3radio:"];
         if !matches!(kind, "album" | "playlist") || page.uri.is_empty() || STATIONS.iter().any(|s| page.uri.starts_with(s)) {
             return None;
@@ -6710,24 +6748,6 @@ impl App {
                 (self.t(key).to_owned(), value)
             })
             .collect()
-    }
-
-    /// The picture Info & Options shows: the item's own, or the cover of
-    /// what plays.
-    pub(crate) fn info_art(&self) -> Option<ImageId> {
-        let own = self.info_own_art();
-        match own {
-            Some(art) => Some(Self::art_id(&art_path(&art, PREVIEW_ART))).filter(|id| matches!(self.art.get(id), Some((Art::Here, _)))),
-            None => self.cover().filter(|c| c.1).map(|c| c.0),
-        }
-    }
-
-    /// Info & Options' own picture, unless there is none or it could not
-    /// be had: then what plays shows its cover.
-    fn info_own_art(&self) -> Option<String> {
-        let art = self.info.as_ref().map(|i| i.art.clone()).filter(|a| !a.is_empty())?;
-        let failed = matches!(self.art.get(&Self::art_id(&art_path(&art, PREVIEW_ART))), Some((Art::Failed, _)));
-        (!failed).then_some(art)
     }
 
     fn speaker_update_rows(&self) -> Vec<Entry> {
@@ -7753,6 +7773,7 @@ impl App {
             },
         };
         let mut info = info;
+        info.playing = item.is_none();
         info.account = self.info_account(&info);
         let of = if info.account.is_empty() { String::new() } else { format!("&account={}", encode(&info.account)) };
         let z = encode(&zone);
@@ -10428,6 +10449,10 @@ impl App {
         let playing = self.controlled().is_some_and(|z| now_lines::playing(&z.transport));
         self.silent_for = if playing { 0.0 } else { self.silent_for + real_dt };
         let mut dirty = std::mem::take(&mut self.dirty) | reach_moves;
+        // A picture that would not come is asked for again.
+        if !self.dimmed && self.failing.pass(real_dt) {
+            self.want_art();
+        }
         dirty |= self.tick_picked(real_dt);
         // Left alone, Now Playing's menu goes and the cover takes the
         // screen, as CR300's does.
@@ -10484,14 +10509,14 @@ impl App {
             self.ring_age = (self.ring_age + real_dt).min(0.4);
             dirty = true;
         }
-        // The icons go over to another style's colors half way through the fade
-        // to it.
-        let Style { accent, ink, dim, .. } = if self.fading().is_some_and(|(_, left)| left > 0.5) { self.gone } else { self.worn };
+        let colors = self.icon_colors();
+        let Style { accent, ink, dim, .. } = colors;
         self.room_icons.tint(&mut self.images, accent, ink);
         // A row's glyph is dim at rest and in the accent on the line.
         let dim = ink.alpha(dim);
         let over = if crate::style::contrast(crate::color::Color::BLACK, accent) >= crate::style::contrast(crate::color::Color::WHITE, accent) { crate::color::Color::BLACK } else { crate::color::Color::WHITE };
         self.row_glyphs.tint(&mut self.images, dim, accent, over, ink);
+        self.stand_ins.tint(&mut self.images, colors.surface(style::surface::DEFART_MARK), dim);
         self.cut_rating_icons(ink, dim, accent);
         crate::flag::load(&mut self.images);
         if self.connecting_shown() && self.wifi_known && self.wifi.connected.is_some() {
@@ -10767,6 +10792,7 @@ impl App {
             Some(Screen::Entry(entry)) => dirty |= entry.tick(dt),
             _ => {}
         }
+        dirty |= self.follow_covers(real_dt);
         dirty |= self.tick_ring(dt);
         dirty |= self.tick_offer(real_dt);
         if let Some((_, left)) = &mut self.fading {
@@ -10775,6 +10801,10 @@ impl App {
             if *left <= 0.0 {
                 self.put_away();
             }
+        }
+        if let Some((before, left)) = self.highlight.take() {
+            self.highlight = (left > real_dt).then_some((before, left - real_dt));
+            dirty = true;
         }
         // In a kind's list the screen wears the style the wheel rests on,
         // a moment after it comes to rest: a turn through the list does
@@ -10903,7 +10933,7 @@ impl App {
         // the glide's pace.
         let toast_moving = self.toast_left > TOAST_SHOWN - TOAST_IN || self.toast_leaving.is_some();
         let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || toast_moving || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || (self.spin_dim > 0.0 && self.spin_dim < 1.0);
-        moving || turning || self.reach_fading() || self.fading.is_some() || self.motion_page.left.is_some()
+        moving || turning || self.reach_fading() || self.fading.is_some() || self.covers.fading() || self.highlight.is_some() || self.motion_page.left.is_some()
     }
 
     /// How soon the app has something to do or to draw, in seconds.
@@ -10927,7 +10957,7 @@ impl App {
             return Some(if self.dirty { 0.0 } else { 0.01 });
         }
         let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || self.spin_dim > 0.0 || (self.say_on.0 != 0 && self.say_age < SAY_IN);
-        if self.dirty || moving || turning || self.reach_fading() || self.fading.is_some() || self.motion_page.left.is_some() || self.boot.is_some() || self.setup.as_ref().is_some_and(|s| s.moving()) {
+        if self.dirty || moving || turning || self.reach_fading() || self.fading.is_some() || self.covers.fading() || self.highlight.is_some() || self.motion_page.left.is_some() || self.boot.is_some() || self.setup.as_ref().is_some_and(|s| s.moving()) {
             return Some(0.0);
         }
         if self.ring_shown() {
@@ -10969,6 +10999,9 @@ impl App {
         }
         if self.volume_shown > 0.0 {
             sooner(self.volume_shown);
+        }
+        if let Some(t) = [self.failing.wake(), self.covers.wake()].into_iter().flatten().min_by(f32::total_cmp).filter(|_| !self.dimmed) {
+            sooner(t);
         }
         if let Some(t) = self.offer_wake() {
             sooner(t);
@@ -11064,17 +11097,6 @@ impl App {
         hash(path)
     }
 
-    /// The picture to show for what the controlled room plays, if one is
-    /// known: its id and whether it has arrived.
-    pub(crate) fn cover(&self) -> Option<(ImageId, bool)> {
-        let zone = self.controlled()?;
-        self.cover_paths(zone).into_iter().map(|p| Self::art_id(&p)).find_map(|id| match self.art.get(&id) {
-            Some((Art::Failed, _)) => None,
-            Some((Art::Here, _)) => Some((id, true)),
-            _ => Some((id, false)),
-        })
-    }
-
     fn cover_paths(&self, zone: &Zone) -> Vec<String> {
         let t = &zone.transport;
         // The tuner has a cover of the app's own, also while it is only
@@ -11112,7 +11134,9 @@ impl App {
     /// that have gone unused longest.
     fn want_art(&mut self) {
         let mut wanted: Vec<(String, u32)> = Vec::new();
-        wanted.extend(self.ring_art().map(|p| (p, COVER_SIZE)));
+        // Those of rows, and of what a page is about, fill a square.
+        let mut squares: Vec<(String, u32)> = Vec::new();
+        wanted.extend(self.ring_art().into_iter().map(|p| (p, COVER_SIZE)));
         // The queue page names the service at its foot, with its logo.
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Queue) && !self.queue_from().is_empty() {
             wanted.extend(self.controlled().and_then(|z| self.service_logo(z)).map(|p| (p, LOGO_ART)));
@@ -11121,10 +11145,8 @@ impl App {
             Screen::Now => {
                 if let Some(zone) = self.controlled() {
                     // Try the service's picture first; the speaker's only
-                    // if that one fails.
-                    let paths = self.cover_paths(zone);
-                    let first = paths.into_iter().find(|p| !matches!(self.art.get(&Self::art_id(p)), Some((Art::Failed, _))));
-                    wanted.extend(first.map(|p| (p, COVER_SIZE)));
+                    // if that one fails, or is slow.
+                    wanted.extend(self.covers_in_turn(zone).into_iter().map(|p| (p, COVER_SIZE)));
                     wanted.extend(self.service_logo(zone).map(|p| (p, LOGO_ART)));
                 }
                 wanted.extend(self.rating_pictures());
@@ -11135,15 +11157,13 @@ impl App {
             }
             Screen::List(list) if matches!(list.kind, Kind::AboutPlayer(_)) => {
                 if let Kind::AboutPlayer(uuid) = &list.kind {
-                    let first = self.player_picture_paths(uuid).into_iter().find(|p| !matches!(self.art.get(&Self::art_id(p)), Some((Art::Failed, _))));
-                    wanted.extend(first.map(|p| (p, PLAYER_PICTURE)));
+                    wanted.extend(self.in_turn(self.player_picture_paths(uuid)).into_iter().map(|p| (p, PLAYER_PICTURE)));
                 }
             }
             Screen::List(list) if matches!(list.kind, Kind::RoomSetup(_)) => {
                 if let Kind::RoomSetup(room) = &list.kind {
                     for (id, _) in self.room_sides(room) {
-                        let first = self.player_picture_paths(&id).into_iter().find(|p| !matches!(self.art.get(&Self::art_id(p)), Some((Art::Failed, _))));
-                        wanted.extend(first.map(|p| (p, PLAYER_PICTURE)));
+                        wanted.extend(self.in_turn(self.player_picture_paths(&id)).into_iter().map(|p| (p, PLAYER_PICTURE)));
                     }
                 }
             }
@@ -11155,43 +11175,45 @@ impl App {
                 if list.kind == Kind::NowMenu {
                     wanted.extend(self.rating_pictures());
                 }
-                let own = (list.kind == Kind::Info).then(|| self.info_own_art()).flatten();
-                match own {
-                    Some(art) => wanted.push((art_path(&art, PREVIEW_ART), PREVIEW_ART)),
-                    None => {
-                        if let Some(zone) = self.controlled() {
-                            let first = self.cover_paths(zone).into_iter().find(|p| !matches!(self.art.get(&Self::art_id(p)), Some((Art::Failed, _))));
-                            wanted.extend(first.map(|p| (p, COVER_SIZE)));
-                        }
-                    }
+                if list.kind == Kind::Info && self.info.as_ref().is_some_and(|info| !info.playing) {
+                    squares.extend(self.info_picture().map(|p| (p, PREVIEW_ART)));
+                } else if let Some(zone) = self.controlled() {
+                    wanted.extend(self.covers_in_turn(zone).into_iter().map(|p| (p, COVER_SIZE)));
                 }
             }
-            Screen::List(list) if list.thumbs || list.entries.iter().any(|e| !e.art.is_empty()) => {
+            Screen::List(list) => {
                 // The row on the line, large at the left.
                 if let Some(entry) = list.focused().filter(|e| !e.art.is_empty()) {
-                    wanted.push((art_path(&entry.art, PREVIEW_ART), PREVIEW_ART));
+                    squares.push((art_path(&entry.art, PREVIEW_ART), PREVIEW_ART));
                 }
                 for entry in &list.entries[list.drum.visible(list.entries.len())] {
                     if !entry.art.is_empty() {
-                        wanted.push((art_path(&entry.art, THUMB_ART), 40));
+                        squares.push((art_path(&entry.art, THUMB_ART), 40));
                     }
                 }
             }
-            Screen::List(_) | Screen::Entry(_) | Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => {}
+            Screen::Entry(_) | Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => {}
         }
         // A page about one thing (an album's songs, an item's menu) shows
         // its picture at the left while the row on the line has none.
         if let Screen::List(list) = self.top() {
-            let bare = list.focused().is_none_or(|e| e.art.is_empty() && e.picture.is_none());
-            if let Some(item) = list.subject.as_ref().filter(|i| bare && !i.art.is_empty()) {
-                wanted.push((art_path(&item.art, PREVIEW_ART), PREVIEW_ART));
+            if let Some(item) = list.about().filter(|i| !i.art.is_empty()) {
+                squares.push((art_path(&item.art, PREVIEW_ART), PREVIEW_ART));
             }
         }
         // Off the network a picture waits, and so it does with no backend to
-        // ask, or no speaker found that could have it: one that failed is not
-        // asked for again.
+        // ask, or no speaker found that could have it: it would only fail.
         let reaches = self.reaches() && self.online && !self.connecting();
-        for (path, size) in wanted {
+        self.failing.turn_to(self.page_in_front());
+        // The cover that waits for the next one is not on the page's list.
+        for id in self.covers.ids() {
+            if let Some(slot) = self.art.get_mut(&id) {
+                slot.1 = self.frame;
+            }
+        }
+        // (A service's logo keeps its shape, in a row as well.)
+        let squares = squares.into_iter().map(|(path, size)| (path.starts_with("/api/art?"), path, size));
+        for (square, path, size) in wanted.into_iter().map(|(path, size)| (false, path, size)).chain(squares) {
             let id = Self::art_id(&path);
             if path == crate::fm::COVER_PATH {
                 if !self.images.contains(id) {
@@ -11202,11 +11224,16 @@ impl App {
                 continue;
             }
             match self.art.get_mut(&id) {
-                Some(slot) => slot.1 = self.frame,
+                Some(slot) => {
+                    slot.1 = self.frame;
+                    if slot.0 == Art::Failed && reaches && self.failing.due(id) {
+                        self.requests.push(Request::Art { id, path, size, square });
+                    }
+                }
                 None if !reaches => {}
                 None => {
                     self.art.insert(id, (Art::Asked, self.frame));
-                    self.requests.push(Request::Art { id, path, size });
+                    self.requests.push(Request::Art { id, path, size, square });
                 }
             }
         }
@@ -11216,9 +11243,16 @@ impl App {
             for (_, id) in by_age.into_iter().take(self.art.len() - ART_KEPT) {
                 self.art.remove(&id);
                 self.images.remove(id);
+                self.failing.forget(id);
             }
         }
     }
+}
+
+/// What a page opened from an item is a page of: `album` and `playlist` are
+/// its songs, with a row for the whole of it.
+fn collection(page: &Item) -> &str {
+    if page.kind.is_empty() { &page.item_type } else { &page.kind }
 }
 
 fn folder_sort_key(mode: &str) -> Key {

@@ -112,8 +112,8 @@ impl Client {
                     Ok(request) => request,
                     Err(_) => return,
                 };
-                if let Request::Art { id, path, size } = request {
-                    let image = art(&base, &path, size, &kept);
+                if let Request::Art { id, path, size, square } = request {
+                    let image = art(&base, &path, size, square, &kept);
                     out.send(Event::Art { id, image });
                 }
             });
@@ -273,17 +273,14 @@ fn run_fetch(base: &str, request: Request, out: &Out) {
 /// A provider's picture the backend will not fetch (it fetches only the
 /// ones it knows, the playing songs' among them) is fetched from the
 /// provider, as Sonora's pages fetch it in the browser.
-fn art(base: &str, path: &str, size: u32, kept: &Mutex<Vec<(String, Arc<Image>)>>) -> Option<Image> {
-    let key = format!("{size} {path}");
+fn art(base: &str, path: &str, size: u32, square: bool, kept: &Mutex<Vec<(String, Arc<Image>)>>) -> Option<Image> {
+    let key = format!("{size} {square} {path}");
     if let Some((_, image)) = kept.lock().unwrap().iter().find(|(k, _)| *k == key) {
         return Some(Image { w: image.w, h: image.h, rgba: image.rgba.clone() });
     }
-    // A speaker's own picture stands on the page as it is, and a rating
-    // button's is all in what of it is clear; a cover is drawn opaque.
-    let opaque = !(path.starts_with("/api/players/") || path.starts_with("/api/products/") || path.starts_with("/api/services/logo/") || path.ends_with(sonora_ui::app::STENCIL));
     let image = match provider_url(path) {
-        Some(url) => fetch_art(&format!("{base}{path}"), size, opaque).or_else(|| fetch_art(&url, size, opaque)),
-        None => fetch_art(&format!("{base}{path}"), size, opaque),
+        Some(url) => fetch_art(&format!("{base}{path}"), size, square).or_else(|| fetch_art(&url, size, square)),
+        None => fetch_art(&format!("{base}{path}"), size, square),
     }?;
     let mut kept = kept.lock().unwrap();
     kept.push((key, Arc::new(Image { w: image.w, h: image.h, rgba: image.rgba.clone() })));
@@ -327,7 +324,7 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn fetch_art(url: &str, size: u32, opaque: bool) -> Option<Image> {
+fn fetch_art(url: &str, size: u32, square: bool) -> Option<Image> {
     let started = Instant::now();
     let response = match agent(ART_TIMEOUT).get(url).call() {
         Ok(response) => response,
@@ -339,7 +336,7 @@ fn fetch_art(url: &str, size: u32, opaque: bool) -> Option<Image> {
     let mut bytes = Vec::new();
     response.into_reader().take(ART_LIMIT).read_to_end(&mut bytes).ok()?;
     let fetched = started.elapsed().as_secs_f32();
-    let image = decode_art(&bytes, size, opaque);
+    let image = decode_art(&bytes, size, square);
     if image.is_none() {
         log(&format!("art not decoded: {} bytes", bytes.len()));
     } else {
@@ -355,26 +352,68 @@ fn log(message: &str) {
     }
 }
 
-/// Decode a picture and shrink it to fit a square of `size` pixels; with
-/// `opaque`, any transparency is laid over black.
-pub fn decode_art(bytes: &[u8], size: u32, opaque: bool) -> Option<Image> {
+/// Decode a picture and shrink it to fit a square of `size` pixels. With
+/// `square`, one that is not square loses what is outside its middle.
+pub fn decode_art(bytes: &[u8], size: u32, square: bool) -> Option<Image> {
     // A service's logo may be a drawing rather than a picture.
     if is_svg(bytes) {
         return draw_svg(bytes, size);
     }
-    let decoded = image::load_from_memory(bytes).ok()?;
-    let small = if decoded.width() > size || decoded.height() > size { decoded.thumbnail(size, size) } else { decoded };
-    let mut rgba = small.to_rgba8();
-    for pixel in rgba.pixels_mut().filter(|_| opaque) {
-        let a = pixel[3] as u32;
-        if a != 255 {
-            for c in 0..3 {
-                pixel[c] = (pixel[c] as u32 * a / 255) as u8;
+    let mut decoded = image::load_from_memory(bytes).ok()?;
+    let (w, h) = (decoded.width(), decoded.height());
+    if square && w != h {
+        let side = w.min(h);
+        decoded = decoded.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+    }
+    // While it is shrunk, a color counts by how opaque it is: what is clear
+    // is often stored as black, which would darken the edges.
+    if decoded.color().has_alpha() {
+        let mut rgba = decoded.into_rgba8();
+        for px in rgba.pixels_mut() {
+            let a = u32::from(px[3]);
+            for c in &mut px.0[..3] {
+                *c = ((u32::from(*c) * a + 127) / 255) as u8;
             }
-            pixel[3] = 255;
+        }
+        decoded = rgba.into();
+    }
+    let small = if decoded.width() > size || decoded.height() > size { decoded.thumbnail(size, size) } else { decoded };
+    let rgba = small.into_rgba8();
+    Some(plain(rgba.width(), rgba.height(), rgba.into_raw()))
+}
+
+/// A picture whose colors are multiplied by how opaque they are, with the
+/// plain ones the screen wants. The screen reads between points, so a clear
+/// one beside others takes their color: its own would show at the edge.
+fn plain(w: u32, h: u32, mut rgba: Vec<u8>) -> Image {
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            for c in 0..3 {
+                px[c] = ((px[c] as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
         }
     }
-    Some(Image { w: rgba.width(), h: rgba.height(), rgba: rgba.into_raw() })
+    let (wide, high) = (w as usize, h as usize);
+    for i in 0..wide * high {
+        if rgba[i * 4 + 3] != 0 {
+            continue;
+        }
+        let (x, y) = (i % wide, i / wide);
+        let (mut sum, mut opaque) = ([0u32; 3], 0u32);
+        for ny in y.saturating_sub(1)..(y + 2).min(high) {
+            for nx in x.saturating_sub(1)..(x + 2).min(wide) {
+                let beside = &rgba[(ny * wide + nx) * 4..][..4];
+                let a = u32::from(beside[3]);
+                (0..3).for_each(|c| sum[c] += u32::from(beside[c]) * a);
+                opaque += a;
+            }
+        }
+        if opaque > 0 {
+            (0..3).for_each(|c| rgba[i * 4 + c] = (sum[c] / opaque) as u8);
+        }
+    }
+    Image { w, h, rgba }
 }
 
 fn is_svg(bytes: &[u8]) -> bool {
@@ -393,18 +432,8 @@ fn draw_svg(bytes: &[u8], size: u32) -> Option<Image> {
     let (pw, ph) = (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1));
     let mut pixmap = resvg::tiny_skia::Pixmap::new(pw, ph)?;
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-    // tiny-skia keeps its colors multiplied by their alpha; the screen wants
-    // them plain.
-    let mut rgba = pixmap.take();
-    for px in rgba.chunks_exact_mut(4) {
-        let a = px[3] as u32;
-        if a > 0 && a < 255 {
-            for c in 0..3 {
-                px[c] = ((px[c] as u32 * 255 + a / 2) / a).min(255) as u8;
-            }
-        }
-    }
-    Some(Image { w: pw, h: ph, rgba })
+    // tiny-skia keeps its colors multiplied by their alpha.
+    Some(plain(pw, ph, pixmap.take()))
 }
 
 /// One message from the backend's event stream, as an event for the app.
@@ -584,18 +613,41 @@ mod tests {
     }
 
     #[test]
-    fn art_is_decoded_shrunk_and_made_opaque() {
+    fn art_is_decoded_and_shrunk() {
         let mut png = Vec::new();
         let picture = image::RgbaImage::from_fn(40, 20, |x, _| if x < 20 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 0]) });
         image::DynamicImage::ImageRgba8(picture).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        let art = decode_art(&png, 10, true).unwrap();
+        let art = decode_art(&png, 10, false).unwrap();
         assert_eq!((art.w, art.h), (10, 5));
         assert_eq!(&art.rgba[..4], &[255, 0, 0, 255]);
-        let last = &art.rgba[art.rgba.len() - 4..];
-        assert_eq!(last, &[0, 0, 0, 255]);
-        let kept = decode_art(&png, 10, false).unwrap();
-        assert_eq!(kept.rgba[kept.rgba.len() - 1], 0, "transparency is kept when asked");
-        assert!(decode_art(b"not a picture", 10, true).is_none());
+        assert_eq!(art.rgba[art.rgba.len() - 1], 0, "what is clear stays so");
+        // The middle of it: half red, half clear.
+        let middle = decode_art(&png, 10, true).unwrap();
+        assert_eq!((middle.w, middle.h), (10, 10));
+        assert_eq!((&middle.rgba[..4], middle.rgba[39]), (&[255, 0, 0, 255][..], 0));
+        assert!(decode_art(b"not a picture", 10, false).is_none());
+    }
+
+    #[test]
+    fn the_edge_of_a_clear_picture_keeps_its_color() {
+        // A gray square on what is clear and stored as black, as a service's
+        // own icons are; its edges fall between the points of the small one.
+        let mut png = Vec::new();
+        let picture = image::RgbaImage::from_fn(60, 60, |x, y| if (13..47).contains(&x) && (13..47).contains(&y) { image::Rgba([102, 102, 102, 255]) } else { image::Rgba([0, 0, 0, 0]) });
+        image::DynamicImage::ImageRgba8(picture).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60"><rect fill="#666666" x="13" y="13" width="34" height="34"/></svg>"##;
+        for drawn in [decode_art(&png, 10, false).unwrap(), decode_art(svg, 10, false).unwrap()] {
+            let at = |x: usize, y: usize| <[u8; 4]>::try_from(&drawn.rgba[(y * 10 + x) * 4..][..4]).unwrap();
+            assert_eq!(at(5, 5), [102, 102, 102, 255]);
+            assert!((1..255).contains(&at(2, 5)[3]), "an edge, partly clear: {:?}", at(2, 5));
+            for (x, y) in [(2, 5), (7, 5), (2, 2)] {
+                assert!(at(x, y)[..3].iter().all(|c| c.abs_diff(102) <= 2), "{:?} at {x}, {y}", at(x, y));
+            }
+            // What the screen mixes into the edge.
+            assert_eq!(at(1, 5)[3], 0);
+            assert!(at(1, 5)[..3].iter().all(|c| c.abs_diff(102) <= 2), "{:?}", at(1, 5));
+            assert_eq!(at(0, 0), [0, 0, 0, 0], "far from anything drawn");
+        }
     }
 
     #[test]

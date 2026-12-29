@@ -17,6 +17,7 @@ use crate::strings::Key;
 mod messages;
 mod pages;
 mod parity;
+mod pictures;
 mod reach;
 mod sending;
 mod side_words;
@@ -2543,11 +2544,14 @@ fn a_service_home_of_shelves_opens_each_from_what_came_with_it() {
             {"id": "st:1", "title": "Morning Tide", "item_type": "stream", "uri": "x-sonosapi-hls:st1?sid=9"},
             {"id": "st:2", "title": "Night Harbor", "item_type": "stream", "uri": "x-sonosapi-hls:st2?sid=9"}]},
         {"title": "", "children": [{"id": "st:3", "title": "Lone Buoy", "item_type": "stream", "uri": "x-sonosapi-hls:st3?sid=9"}]},
-        {"id": "loose", "title": "Genres", "item_type": "container", "is_container": true}], "total": 3}"#;
+        {"id": "shelf:b", "title": "By Season", "item_type": "container", "is_container": true, "art": "https://pictures.example/season.png", "children": [
+            {"id": "st:4", "title": "First Frost", "item_type": "stream", "uri": "x-sonosapi-hls:st4?sid=9"}]},
+        {"id": "loose", "title": "Genres", "item_type": "container", "is_container": true}], "total": 4}"#;
     app.event(Event::Reply { token: asked_token(&asked), result: Ok(home.into()) });
-    assert_eq!(titles(&app), ["Search", "Fresh Picks", "Lone Buoy", "Genres"]);
-    let shelf = list(&app).entries.iter().find(|e| e.title == "Fresh Picks").unwrap();
-    assert!(!shelf.item, "a shelf is a plain row, with no picture");
+    assert_eq!(titles(&app), ["Search", "Fresh Picks", "Lone Buoy", "By Season", "Genres"]);
+    let picture = |name: &str| list(&app).entries.iter().find(|e| e.title == name).map(|e| (e.art.clone(), e.stand)).unwrap();
+    assert_eq!(picture("Fresh Picks"), (String::new(), Some(crate::stand_in::StandIn::Folder)), "a shelf is a folder");
+    assert_eq!(picture("By Season"), ("https://pictures.example/season.png".to_owned(), Some(crate::stand_in::StandIn::Folder)), "unless it has a picture of its own");
     focus(&mut app, "Fresh Picks");
     keys(&mut app, &[Input::Select]);
     assert!(app.take_requests().iter().all(|r| !matches!(r, Request::Get { path, .. } if path.contains("/browse?"))), "nothing is asked of the service");
@@ -2565,7 +2569,7 @@ fn a_service_and_the_library_are_searched_by_category_from_the_wheel_keyboard() 
     assert_eq!(titles(&app)[0], "Search", "a source's list begins with Search");
     // The rows the app puts at the head of radio's list keep no place for
     // a picture, as CR300's plain rows have none; the source's own do.
-    let own: Vec<(String, bool)> = list(&app).entries.iter().map(|e| (e.title.clone(), e.item)).collect();
+    let own: Vec<(String, bool)> = list(&app).entries.iter().map(|e| (e.title.clone(), e.stand.is_some())).collect();
     assert_eq!(own[..4].iter().map(|(t, i)| (t.as_str(), *i)).collect::<Vec<_>>(), [("Search", false), ("My Radio Stations", false), ("My Radio Shows", false), ("Local Radio", false)]);
     assert!(own[4..].iter().all(|(_, item)| *item), "the source's own rows are items: {own:?}");
     keys(&mut app, &[Input::Select]);
@@ -4449,7 +4453,7 @@ fn home_reads_the_scenes_at_the_start_and_again_when_they_change() {
     assert_eq!(&marks[marks.len() - 2..], ["scenes", "settings"]);
     focus(&mut app, "Scenes");
     assert_eq!(app.ring_view().shown, "scenes");
-    assert!(matches!(app.ring_view().middle, crate::ring::Middle::Glyph("Sparkle")));
+    assert!(matches!(app.ring_view().middle, crate::ring::Middle::Glyph("Sparkle", _)));
     assert_eq!(app.ring_view().level, None, "the scenes have no volume");
     // Every scene deleted elsewhere: the push reads them again, and the
     // row and the mark go.

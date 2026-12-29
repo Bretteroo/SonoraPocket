@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! What a row and the left of a list show for a picture there is not, and
+//! how long one that would not come is asked for.
+
+use super::*;
+use crate::draw::Cmd;
+use crate::drum::Thumb;
+use crate::image::{Arrival, Cover, Image};
+use crate::list::Entry;
+use crate::stand_in::StandIn;
+
+/// A service's page with these rows, opened from its home.
+fn service(items: &str) -> App {
+    let mut app = app();
+    open_music(&mut app);
+    focus(&mut app, "Tidewater Music");
+    keys(&mut app, &[Input::Select]);
+    answer_page(&mut app, items);
+    app
+}
+
+fn answer_page(app: &mut App, items: &str) {
+    let total = serde_json::from_str::<Vec<serde_json::Value>>(items).unwrap().len();
+    for request in app.take_requests() {
+        match request {
+            Request::Get { token, .. } => app.event(Event::Reply { token, result: Ok(format!(r#"{{"items": {items}, "total": {total}}}"#)) }),
+            Request::Art { id, .. } => app.event(Event::Art { id, image: some() }),
+            _ => {}
+        }
+    }
+    app.tick(0.0);
+}
+
+/// Answer every picture asked for, with `None` for one that will not come,
+/// and say which were.
+fn pictures(app: &mut App, image: impl Fn() -> Option<Image>) -> Vec<String> {
+    app.take_requests()
+        .into_iter()
+        .filter_map(|request| match request {
+            Request::Art { id, path, .. } => {
+                app.event(Event::Art { id, image: image() });
+                Some(path)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn some() -> Option<Image> {
+    all_of([255, 255, 255])
+}
+
+fn all_of([r, g, b]: [u8; 3]) -> Option<Image> {
+    Some(Image { w: 2, h: 2, rgba: [r, g, b, 255].repeat(4) })
+}
+
+/// What plays in the room in hand is from this album now.
+fn song(app: &mut App, art: &str) {
+    report(app, "Study", |zone| {
+        zone.transport.album_art_uri = format!("https://example.com/{art}.png");
+        zone.transport.provider_art_uri = String::new();
+    });
+    app.tick(0.0);
+}
+
+/// Its cover's name among the app's pictures.
+fn cover_of(art: &str) -> u64 {
+    App::art_id(&crate::app::art_path(&format!("https://example.com/{art}.png"), 256))
+}
+
+/// Home, with the wheel come to a room whose cover is on its way.
+fn home_with_a_cover_on_its_way(art: &str) -> App {
+    let mut app = app();
+    focus(&mut app, "Studio");
+    app.tick(1.0);
+    song(&mut app, art);
+    focus(&mut app, "Study");
+    app.tick(1.0);
+    app
+}
+
+fn row<'a>(app: &'a App, title: &str) -> &'a Entry {
+    list(app).entries.iter().find(|e| e.title == title).unwrap_or_else(|| panic!("no row {title} in {:?}", titles(app)))
+}
+
+/// What a row has where its picture goes.
+fn head(app: &App, title: &str) -> Option<Thumb> {
+    row(app, title).thumb(&app.images, |art| app.arrival(&crate::app::art_path(art, crate::app::THUMB_ART)))
+}
+
+fn stands(app: &App, title: &str) -> StandIn {
+    match head(app, title) {
+        Some(Thumb::Stand(stand)) => stand,
+        other => panic!("{title} has {other:?}"),
+    }
+}
+
+/// The pictures drawn at the left of the list, and which of these words are
+/// there under them.
+fn left<'a>(app: &App, words: &[&'a str]) -> (Vec<u64>, Vec<&'a str>) {
+    let (mut drawn, mut fonts) = (DrawList::default(), Fonts::new());
+    app.draw(&mut drawn, &mut fonts);
+    let pictures = drawn.cmds.iter().filter_map(|c| match c {
+        Cmd::Image { rect, id, .. } if rect.x < 60.0 && rect.w > 50.0 && rect.w < 120.0 => Some(*id),
+        _ => None,
+    });
+    let pictures = pictures.collect();
+    // The letters by their shapes, which are the same at any size.
+    let shapes = |cmds: &[Cmd]| -> Vec<u16> {
+        let shape = |c: &Cmd| match c {
+            Cmd::Glyph { x, y, key, .. } if *x < 172 && *y > 100 && key.shade == 0 => Some(key.glyph),
+            _ => None,
+        };
+        cmds.iter().filter_map(shape).collect()
+    };
+    let there = shapes(&drawn.cmds);
+    let said = words.iter().copied().filter(|word| {
+        let mut alone = DrawList::default();
+        fonts.draw(&mut alone, word, 0.0, 200.0, crate::text::TextStyle { size: 10.0, weight: 400, color: crate::color::Color::WHITE });
+        let word = shapes(&alone.cmds);
+        there.windows(word.len()).any(|part| part == word)
+    });
+    let said = said.collect();
+    (pictures, said)
+}
+
+const KINDS: &str = r#"[
+    {"id": "1", "title": "Shelf", "item_type": "collection", "is_container": true},
+    {"id": "2", "title": "List", "item_type": "playlist", "is_container": true},
+    {"id": "3", "title": "Station", "item_type": "program", "uri": "x-sonosapi-radio:3?sid=9", "can_play": true},
+    {"id": "4", "title": "Song", "item_type": "track", "uri": "x-sonos-http:4.mp3?sid=9", "can_play": true},
+    {"id": "5", "title": "Barred", "item_type": "track", "art": "https://example.com/b.png", "can_play": false},
+    {"id": "6", "title": "Named", "item_type": "playlist", "is_container": true, "art": "https://example.com/n.png"},
+    {"id": "7", "title": "Named by a path", "item_type": "container", "is_container": true, "art": "images/likes.png"}]"#;
+
+#[test]
+fn no_row_of_a_source_is_left_empty() {
+    let mut app = service(KINDS);
+    for (title, stand) in [("Shelf", StandIn::Folder), ("List", StandIn::Notes), ("Station", StandIn::Station), ("Song", StandIn::Track)] {
+        assert_eq!(stands(&app, title), stand);
+    }
+    assert!(matches!(stands(&app, "Barred"), StandIn::Barred(_)), "one that can't be played has CR300's mark, whatever its picture");
+    // The page's own row has nothing there, as CR300's plain rows have.
+    assert_eq!(head(&app, "Search"), None);
+    // A picture on its way has the tile of its kind; one that will not come
+    // is a record, whatever it was to be of.
+    assert_eq!((stands(&app, "Named"), stands(&app, "Named by a path")), (StandIn::Notes, StandIn::Folder));
+    let asked = pictures(&mut app, || None);
+    assert!(asked.iter().any(|path| path.contains("likes.png")), "{asked:?}");
+    assert_eq!((stands(&app, "Named"), stands(&app, "Named by a path")), (StandIn::Disc, StandIn::Disc));
+    // One that has come is itself, on a tile where parts of it are clear.
+    let mut app = service(KINDS);
+    pictures(&mut app, || Some(Image { w: 1, h: 2, rgba: vec![255, 255, 255, 255, 255, 255, 255, 0] }));
+    assert!(matches!(head(&app, "Named"), Some(Thumb::Clear(_))));
+    let mut app = service(KINDS);
+    pictures(&mut app, some);
+    assert!(matches!(head(&app, "Named"), Some(Thumb::Picture(_))));
+    // At the left each has what its row has.
+    for (title, stand) in [("Shelf", StandIn::Folder), ("List", StandIn::Notes), ("Station", StandIn::Station), ("Song", StandIn::Track)] {
+        focus(&mut app, title);
+        let side = if stand.full() { 99.0 } else { 61.0 };
+        assert_eq!(left(&app, &[title]), (vec![stand.picture(side).unwrap()], vec![title]));
+    }
+}
+
+#[test]
+fn an_albums_songs_have_their_numbers_and_its_cover_at_the_left() {
+    const ALBUM: &str = r#"[{"id": "al", "title": "Harbor Lights", "item_type": "album", "is_container": true, "artist": "The Gulls", "art": "https://example.com/al.png"}]"#;
+    const SONGS: &str = r#"[
+        {"id": "s1", "title": "Low Tide", "item_type": "track", "uri": "x-sonos-http:s1.mp3?sid=9", "can_play": true, "artist": "The Gulls", "art": "https://example.com/al.png"},
+        {"id": "s2", "title": "High Tide", "item_type": "track", "can_play": false, "artist": "The Gulls"}]"#;
+    let mut app = service(ALBUM);
+    pictures(&mut app, some);
+    focus(&mut app, "Harbor Lights");
+    keys(&mut app, &[Input::Select]);
+    answer_page(&mut app, SONGS);
+    pictures(&mut app, some);
+    assert_eq!(titles(&app)[..3], ["Complete Album (2 songs)", "Low Tide", "High Tide"]);
+    assert_eq!((stands(&app, "Low Tide"), stands(&app, "High Tide")), (StandIn::Number(1), StandIn::Number(2)));
+    assert!(matches!(head(&app, "Complete Album (2 songs)"), Some(Thumb::Picture(_))));
+    assert_eq!(row(&app, "Low Tide").detail, "", "a song says its name alone there");
+    // The album's cover stays at the left, over the song's own name.
+    let cover = App::art_id(&crate::app::art_path("https://example.com/al.png", crate::app::PREVIEW_ART));
+    for (title, said) in [("Complete Album (2 songs)", "Complete"), ("Low Tide", "Low Tide")] {
+        focus(&mut app, title);
+        assert_eq!(left(&app, &["Harbor Lights", "Complete", "Low Tide", "The Gulls"]), (vec![cover], vec![said]));
+    }
+    // The menu of a song says what it is: its picture, name, and artist.
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::ItemMenu);
+    // (Once the page before has faded out from over it.)
+    for _ in 0..30 {
+        app.draw(&mut DrawList::default(), &mut Fonts::new());
+        app.tick(0.05);
+    }
+    assert_eq!(left(&app, &["Harbor Lights", "Low Tide", "The Gulls"]), (vec![cover], vec!["Low Tide", "The Gulls"]));
+}
+
+#[test]
+fn a_picture_that_would_not_come_is_asked_for_again_a_few_times() {
+    /// How long until the pictures at a path are asked for again, up to a
+    /// limit; they do not come then either.
+    fn wait(app: &mut App) -> Option<f32> {
+        for n in 1..=800 {
+            app.tick(0.25);
+            if pictures(app, || None).iter().any(|path| path.contains("likes.png")) {
+                return Some(n as f32 * 0.25);
+            }
+        }
+        None
+    }
+    let mut app = service(KINDS);
+    focus(&mut app, "Song");
+    pictures(&mut app, || None);
+    for after in [3.0, 10.0, 30.0, 60.0] {
+        // The loop is woken in time for it.
+        assert!(app.wake_in().is_some_and(|wake| wake <= after));
+        assert_eq!(stands(&app, "Named by a path"), StandIn::Disc);
+        assert_eq!(wait(&mut app), Some(after));
+    }
+    assert_eq!(wait(&mut app), None, "then it is given up on");
+    // Its page opened again asks anew, the record there meanwhile.
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(list(&app).kind, Kind::ItemMenu);
+    app.take_requests();
+    keys(&mut app, &[Input::Back]);
+    assert_eq!(stands(&app, "Named by a path"), StandIn::Disc);
+    assert!(pictures(&mut app, some).iter().any(|path| path.contains("likes.png")));
+    assert!(matches!(head(&app, "Named by a path"), Some(Thumb::Picture(_))));
+    assert_eq!(wait(&mut app), None, "it is here");
+}
+
+#[test]
+fn nothing_is_asked_for_again_with_the_screen_off() {
+    let mut app = service(KINDS);
+    pictures(&mut app, || None);
+    app.set_dimmed(true);
+    for _ in 0..200 {
+        app.tick(0.25);
+    }
+    assert!(pictures(&mut app, || None).is_empty());
+    app.set_dimmed(false);
+    for _ in 0..13 {
+        app.tick(0.25);
+    }
+    assert!(!pictures(&mut app, || None).is_empty());
+}
+
+#[test]
+fn a_missing_cover_is_a_note_and_one_on_its_way_an_empty_place() {
+    let mut app = home_with_a_cover_on_its_way("one");
+    let notes: Vec<u64> = [34.0, 45.0, 67.0].iter().map(|size| crate::ring::glyph_id("Note", *size).unwrap()).collect();
+    let note = |app: &App| {
+        let (mut drawn, mut fonts) = (DrawList::default(), Fonts::new());
+        app.draw(&mut drawn, &mut fonts);
+        drawn.cmds.iter().any(|c| matches!(c, Cmd::Image { id, .. } if notes.contains(id)))
+    };
+    assert_eq!((app.cover().now, note(&app)), (Arrival::Coming, false));
+    keys(&mut app, &[Input::Select]);
+    assert!(matches!(app.top(), Screen::Now));
+    assert_eq!((app.cover().now, note(&app)), (Arrival::Coming, false));
+    pictures(&mut app, || None);
+    app.tick(1.0);
+    assert_eq!((app.cover().now, note(&app)), (Arrival::Failed, true));
+    keys(&mut app, &[Input::Back]);
+    app.tick(1.0);
+    assert_eq!((app.cover().now, note(&app)), (Arrival::Failed, true));
+}
+
+/// The next song's cover takes a moment to come. The last one stays until
+/// then and fades into it, and the style's colors go from the one to the
+/// other with it.
+#[test]
+fn a_cover_stays_until_the_next_has_come_and_fades_into_it() {
+    let mut app = home_with_a_cover_on_its_way("one");
+    app.settings.style = crate::style::BASIC_BLACK;
+    keys(&mut app, &[Input::Select]);
+    assert!(app.style().accent_from_cover);
+    // Into the empty place it comes at once.
+    pictures(&mut app, || all_of([200, 40, 30]));
+    app.tick(0.01);
+    assert_eq!(app.cover(), Cover { now: Arrival::Here(cover_of("one")), before: None });
+    app.tick(1.0);
+    let red = app.colors().accent;
+    assert_eq!(red, app.style().accent);
+    song(&mut app, "two");
+    app.tick(2.0);
+    assert_eq!(app.cover(), Cover { now: Arrival::Here(cover_of("one")), before: None }, "the last one, while the next is on its way");
+    assert_eq!(app.colors().accent.hex(), red.hex());
+    pictures(&mut app, || all_of([30, 60, 200]));
+    app.tick(0.0);
+    let left = |app: &App| match app.cover() {
+        Cover { now, before: Some((before, left)) } if (now, before) == (Arrival::Here(cover_of("two")), Arrival::Here(cover_of("one"))) => left,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((left(&app), app.colors().accent.hex()), (1.0, red.hex()));
+    let blue = app.style().accent;
+    assert!(blue.b > red.b + 0.2);
+    let mut last = (1.0, red.b);
+    for _ in 0..8 {
+        assert_eq!(app.wake_in(), Some(0.0), "it is drawn as fast as the screen shows it");
+        app.tick(0.05);
+        assert!(left(&app) < last.0 && app.colors().accent.b > last.1);
+        last = (left(&app), app.colors().accent.b);
+    }
+    app.tick(0.06);
+    assert_eq!((app.cover(), app.colors().accent.hex()), (Cover { now: Arrival::Here(cover_of("two")), before: None }, blue.hex()));
+    // One that will not come gives way to the note, by the same fade.
+    song(&mut app, "three");
+    while !pictures(&mut app, || None).is_empty() {
+        app.tick(0.0);
+    }
+    assert!(matches!(app.cover(), Cover { now: Arrival::Failed, before: Some(_) }));
+}
+
+/// Another room's is there at once: it is another page's.
+#[test]
+fn a_cover_does_not_fade_into_another_rooms() {
+    let mut app = home_with_a_cover_on_its_way("one");
+    pictures(&mut app, some);
+    report(&mut app, "Studio", |zone| {
+        zone.transport.album_art_uri = "https://example.com/two.png".into();
+        zone.transport.provider_art_uri = String::new();
+    });
+    focus(&mut app, "Studio");
+    pictures(&mut app, some);
+    app.tick(1.0);
+    // In the middle of the ring.
+    let drawn = |app: &App| -> Vec<(u64, f32)> {
+        let mut drawn = DrawList::default();
+        app.draw(&mut drawn, &mut Fonts::new());
+        let middle = drawn.cmds.iter().filter_map(|c| match c {
+            Cmd::Image { rect, id, alpha, .. } if rect.x > 40.0 && rect.x < 90.0 && rect.w > 100.0 && rect.w < 130.0 => Some((*id, *alpha)),
+            _ => None,
+        });
+        middle.collect()
+    };
+    assert_eq!(drawn(&app), [(cover_of("two"), 1.0)]);
+    turn(&mut app, Input::WheelClockwise);
+    assert_eq!(drawn(&app), [(cover_of("one"), 1.0)]);
+}
+
+/// A service can take long over its own picture of a song. The speaker's copy
+/// is asked for as well then, and stands in until the better one is here.
+#[test]
+fn a_slow_cover_has_the_speakers_copy_in_its_place_meanwhile() {
+    let mut app = app();
+    let plays = |app: &mut App, n: u32| report(app, "Study", |zone| {
+        zone.transport.provider_art_uri = format!("https://example.com/best{n}.png");
+        zone.transport.album_art_uri = format!("https://example.com/copy{n}.png");
+    });
+    let asked = |app: &mut App, name: &str| {
+        let asked = app.take_requests().into_iter().filter_map(|request| match request {
+            Request::Art { id, path, .. } if path.contains("best") || path.contains("copy") => Some((id, path)),
+            _ => None,
+        });
+        let asked: Vec<_> = asked.collect();
+        assert!(matches!(&asked[..], [(_, path)] if path.contains(name)), "{name}, not {asked:?}");
+        asked[0].0
+    };
+    let nothing = |app: &mut App| !app.take_requests().iter().any(|request| matches!(request, Request::Art { path, .. } if path.contains("best") || path.contains("copy")));
+    plays(&mut app, 1);
+    let best = asked(&mut app, "best1");
+    for _ in 0..28 {
+        app.tick(0.1);
+        assert!(nothing(&mut app));
+    }
+    assert!(app.wake_in().is_some_and(|wake| wake <= 0.25), "the loop is woken for it");
+    app.tick(0.25);
+    let copy = asked(&mut app, "copy1");
+    app.event(Event::Art { id: copy, image: some() });
+    app.tick(1.0);
+    app.tick(1.0);
+    assert_eq!(app.cover(), Cover { now: Arrival::Here(copy), before: None });
+    app.event(Event::Art { id: best, image: some() });
+    app.tick(0.0);
+    assert_eq!(app.cover(), Cover { now: Arrival::Here(best), before: Some((Arrival::Here(copy), 1.0)) });
+    // The next song's has its own time.
+    plays(&mut app, 2);
+    asked(&mut app, "best2");
+    app.tick(1.0);
+    assert!(nothing(&mut app));
+}
+
+/// A service has its logo or, where that will not come, its glyph or its
+/// letters. Its place is kept meanwhile, with no tile in it.
+#[test]
+fn a_logo_that_will_not_come_gives_way_to_a_glyph() {
+    let mut app = app();
+    open_music(&mut app);
+    for household in app.services.as_array_mut().unwrap() {
+        for service in household["in_use"].as_array_mut().unwrap() {
+            service["icon"] = format!("/api/services/logo/{}", service["id"]).into();
+        }
+    }
+    keys(&mut app, &[Input::Back, Input::Select]);
+    assert_eq!(head(&app, "Tidewater Music"), Some(Thumb::Kept));
+    let mut logos = 0;
+    for request in app.take_requests() {
+        if let Request::Art { id, path, square, .. } = request {
+            if path.starts_with("/api/services/logo/") {
+                assert!(!square, "a logo keeps its shape");
+                logos += 1;
+            }
+            app.event(Event::Art { id, image: None });
+        }
+    }
+    assert!(logos > 0);
+    assert_eq!(head(&app, "Tidewater Music"), None);
+    assert!(row(&app, "Tidewater Music").glyph.is_some());
+}

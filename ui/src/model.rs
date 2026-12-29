@@ -601,9 +601,9 @@ pub enum Request {
     DeleteFor { token: u64, path: String, body: String },
     /// A read whose JSON answer comes back as `Event::Reply` with `token`.
     Get { token: u64, path: String },
-    /// A picture, wanted no larger than `size` pixels a side. `path` is a
-    /// backend path.
-    Art { id: ImageId, path: String, size: u32 },
+    /// A picture, wanted no larger than `size` pixels a side, and with
+    /// `square` only the middle of one that is not. `path` is a backend path.
+    Art { id: ImageId, path: String, size: u32, square: bool },
     /// The words of a song, from LRCLIB; the answer comes back as
     /// `Event::Reply` with `token`, its body `lyrics::encode`d.
     Lyrics { token: u64, song: crate::lyrics::Song },

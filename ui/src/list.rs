@@ -5,9 +5,10 @@
 
 use crate::color::Color;
 use crate::draw::{DrawList, Rect};
-use crate::drum::{Drum, Mark, Row, BASELINE_SHIFT};
-use crate::image::{ImageId, Images};
+use crate::drum::{Drum, Mark, Row, Thumb, BASELINE_SHIFT};
+use crate::image::{Arrival, ImageId, Images};
 use crate::model::Item;
+use crate::stand_in::StandIn;
 use crate::style::Style;
 use crate::text::{Fonts, TextStyle};
 
@@ -863,14 +864,15 @@ pub struct Entry {
     /// CR300's glyph at the head of the row (`row_glyph`), where it has no
     /// picture.
     pub glyph: Option<usize>,
-    /// No place for a picture, even on a page of pictures: a row CR300
-    /// draws with nothing at its head (a search, More from).
+    /// Nothing at its head, and nothing at the left for it: a row CR300
+    /// draws so (a search, More from).
     pub bare: bool,
-    /// A piece of music or a place in a source (CR300's ItemRow): on a page
-    /// of pictures, only such a row keeps a place for one. A row the app
-    /// adds to such a page (Search, My Radio Stations, Change Location)
-    /// has none, as CR300's plain Row has none.
-    pub item: bool,
+    /// What stands in for the row's picture. A piece of music and a place in
+    /// a source have one (CR300's ItemRow, and its rows of the queue); a row
+    /// the app adds to their page (Search, My Radio Stations, Change
+    /// Location) has none, as CR300's plain Row has none, and neither has a
+    /// service, which has its logo or nothing.
+    pub stand: Option<StandIn>,
     /// The glyph is in the accent at rest too (CR300's row that adds).
     pub glyph_lit: bool,
     /// The value is in the accent: a switch that is on.
@@ -912,7 +914,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn new(title: impl Into<String>, action: Action) -> Entry {
-        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, stencil: None, glyph: None, bare: false, item: false, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, old: false, say: String::new(), waits: false }
+        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, stencil: None, glyph: None, bare: false, stand: None, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, old: false, say: String::new(), waits: false }
     }
 
     /// What is waited for, until it comes.
@@ -954,7 +956,43 @@ impl Entry {
         self
     }
 
-    /// The row with no place for a picture.
+    /// What the row has where a picture goes; none where it has a glyph, or
+    /// letters, or nothing.
+    pub fn thumb(&self, images: &Images, art: impl Fn(&str) -> Arrival) -> Option<Thumb> {
+        if let Some(id) = self.picture {
+            return Some(if images.contains(id) { Thumb::Picture(id) } else { Thumb::Kept });
+        }
+        if self.art.is_empty() {
+            return self.stand.map(Thumb::Stand);
+        }
+        match (art(&self.art), self.stand) {
+            (Arrival::Here(id), Some(_)) if images.is_clear(id) => Some(Thumb::Clear(id)),
+            (Arrival::Here(id), _) => Some(Thumb::Picture(id)),
+            (Arrival::Coming, Some(stand)) => Some(Thumb::Stand(stand.meanwhile())),
+            (Arrival::Coming, None) => Some(Thumb::Kept),
+            // Whatever it is a picture of, the record is what CR300 has for
+            // one that would not come.
+            (Arrival::Failed, Some(_)) => Some(Thumb::Stand(StandIn::Disc)),
+            (Arrival::Failed, None) => None,
+        }
+    }
+
+    /// The row with what stands in for the picture it lacks.
+    pub fn stand(mut self, stand: StandIn) -> Entry {
+        self.stand = Some(stand);
+        self
+    }
+
+    /// A song on its album's page: its number there at its head, and its
+    /// name alone (CR300's ItemRow with a number).
+    pub fn numbered(mut self, number: usize, title: String) -> Entry {
+        (self.title, self.detail) = (title, String::new());
+        self.art.clear();
+        self.glyph = None;
+        self.stand(StandIn::Number(number))
+    }
+
+    /// The row with nothing at its head.
     pub fn bare(mut self) -> Entry {
         self.bare = true;
         self
@@ -1157,8 +1195,6 @@ pub struct ListScreen {
     pub waited: f32,
     /// The item an item menu is about.
     pub subject: Option<Box<Item>>,
-    /// Thumbnails are drawn (and their places kept) on this list.
-    pub thumbs: bool,
     /// On a page of words alone: the first line shown, and from the last
     /// drawing, how many lines there are and how many fit.
     pub scroll: usize,
@@ -1178,7 +1214,6 @@ pub const HEADING_H: f32 = 34.0;
 
 impl ListScreen {
     pub fn new(id: u64, kind: Kind, title: String) -> ListScreen {
-        let thumbs = matches!(kind, Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Service { .. } | Kind::SearchResults { .. });
         ListScreen {
             id,
             kind,
@@ -1197,13 +1232,22 @@ impl ListScreen {
             failed: false,
             waited: -1.0,
             subject: None,
-            thumbs,
             scroll: 0,
             lines: std::cell::Cell::new((0, 0)),
             wrapped: Default::default(),
             prose_drop: std::cell::Cell::new(0.0),
             letters: Vec::new(),
         }
+    }
+
+    /// What the picture at the left is of, where the row on the line has none
+    /// of its own: the item a menu is about, or a numbered song's album.
+    pub fn about(&self) -> Option<&Item> {
+        let row = self.focused()?;
+        let listing = matches!(self.kind, Kind::Browse(_) | Kind::Service { .. });
+        let own = !row.art.is_empty() || row.picture.is_some() || row.stand.is_some();
+        let song = matches!(row.stand, Some(StandIn::Number(_)));
+        self.subject.as_deref().filter(|_| song || !(own || listing))
     }
 
     /// Which of what is listed the wheel is on, and how many there are.
@@ -1333,14 +1377,15 @@ impl ListScreen {
     /// Draw the list. With `prose`, the words are a paragraph at the left
     /// and the arc with its choices stands at the right.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, images: &Images, art_id: impl Fn(&str) -> ImageId, w: f32, h: f32, loading_text: &str, prose: &str) {
-        self.draw_from(list, fonts, style, images, art_id, 0.0, w, h, loading_text, prose);
+    pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, images: &Images, art: impl Fn(&str) -> Arrival, w: f32, h: f32, loading_text: &str, prose: &str) {
+        self.draw_from(list, fonts, style, images, art, 0.0, w, h, loading_text, prose);
     }
 
     /// Draw the list with its rows starting `left` pixels in, the rest of
-    /// the screen left for something beside them.
+    /// the screen left for something beside them. `art` says how far the
+    /// picture a row names has come.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_from(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, images: &Images, art_id: impl Fn(&str) -> ImageId, left: f32, w: f32, h: f32, loading_text: &str, prose: &str) {
+    pub fn draw_from(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, images: &Images, art: impl Fn(&str) -> Arrival, left: f32, w: f32, h: f32, loading_text: &str, prose: &str) {
         let mut top = STATUS_H;
         if self.kind != Kind::Rooms {
             let heading = TextStyle { size: 19.0, weight: 400, color: style.ink };
@@ -1420,26 +1465,20 @@ impl ListScreen {
         // A page that is waited for has one row, which says so.
         let wait = Entry::waits(loading_text);
         let entries = if self.loading && self.entries.is_empty() && self.message.is_empty() { std::slice::from_ref(&wait) } else { &self.entries };
-        let rows: Vec<Row> = entries
-            .iter()
-            .map(|e| Row {
+        let rows = entries.iter().map(|e| {
+            let thumb = e.thumb(images, &art);
+            // What stands at a row's head where it has no picture, or one
+            // that would not come.
+            let bare = thumb.is_none();
+            Row {
                 title: &e.title,
                 detail: &e.detail,
                 // A row with a value shows the value alone; Now Playing's
                 // rows and the Music menu's show no chevron (CR300).
                 mark: if e.mark == Mark::Opens && (!e.value.is_empty() || matches!(self.kind, Kind::NowMenu | Kind::Music)) { Mark::None } else { e.mark },
                 value: &e.value,
-                thumb: match e.picture {
-                    // A row with CR300's glyph and no picture keeps no
-                    // place for one.
-                    None if (e.glyph.is_some() || e.bare) && e.art.is_empty() => None,
-                    Some(id) => Some(Some(id).filter(|id| images.contains(*id))),
-                    // A row with a picture of its own (a service's logo)
-                    // shows it on any page; a page of pictures keeps a
-                    // place for one on every row.
-                    None => ((self.thumbs && e.item) || !e.art.is_empty()).then(|| if e.art.is_empty() { None } else { Some(art_id(&e.art)).filter(|id| images.contains(*id)) }),
-                },
-                glyph: e.glyph.filter(|_| e.picture.is_none() && e.art.is_empty()),
+                thumb,
+                glyph: e.glyph.filter(|_| bare),
                 stencil: e.stencil,
                 glyph_lit: e.glyph_lit,
                 lit: e.lit,
@@ -1447,7 +1486,7 @@ impl ListScreen {
                 bar: e.bar,
                 held: e.held,
                 trail_picture: e.trail_picture,
-                initials: if e.art.is_empty() { &e.initials } else { "" },
+                initials: if bare { &e.initials } else { "" },
                 endless: e.endless,
                 note: &e.note,
                 note_glyph: e.note_glyph,
@@ -1456,8 +1495,9 @@ impl ListScreen {
                 head: e.head,
                 carry: self.kind == Kind::Lyrics,
                 waited: e.waits.then_some(self.waited),
-            })
-            .collect();
+            }
+        });
+        let rows: Vec<Row> = rows.collect();
         if !rows.is_empty() {
             return self.drum.draw(list, fonts, style, area, &rows);
         }

@@ -17,8 +17,8 @@ use std::collections::HashMap;
 
 use crate::color::Color;
 use crate::draw::{DrawList, Rect};
-use crate::image::{Image, ImageId, Images};
-use crate::style::Style;
+use crate::image::{Cover, Image, ImageId, Images};
+use crate::style::{surface, Style};
 
 /// CR300's points to the layout's pixels.
 const S: f32 = 0.8;
@@ -69,14 +69,19 @@ pub struct Glyph {
 
 include!(concat!(env!("OUT_DIR"), "/glyphs.rs"));
 
-/// The glyph of this name drawn nearest `size` pixels.
 /// One of the glyphs, at the size built nearest `size`, centered on
 /// (`cx`, `cy`).
-pub(crate) fn draw_glyph(list: &mut DrawList, name: &str, size: f32, cx: f32, cy: f32) {
-    if let Some((index, g)) = glyph(name, size).and_then(|g| GLYPHS.iter().position(|o| std::ptr::eq(o, g)).map(|i| (i, g))) {
+pub(crate) fn draw_glyph(list: &mut DrawList, name: &str, size: f32, cx: f32, cy: f32, alpha: f32) {
+    if let Some((g, id)) = glyph(name, size).zip(glyph_id(name, size)) {
         let s = g.size as f32;
-        list.image(Rect::new((cx - s / 2.0).round(), (cy - s / 2.0).round(), s, s), GLYPH_ID + index as ImageId, 1.0);
+        list.image(Rect::new((cx - s / 2.0).round(), (cy - s / 2.0).round(), s, s), id, alpha);
     }
+}
+
+/// The picture of that glyph.
+pub(crate) fn glyph_id(name: &str, size: f32) -> Option<ImageId> {
+    let drawn = glyph(name, size)?;
+    GLYPHS.iter().position(|g| std::ptr::eq(g, drawn)).map(|index| GLYPH_ID + index as ImageId)
 }
 
 fn glyph(name: &str, size: f32) -> Option<&'static Glyph> {
@@ -104,13 +109,10 @@ pub struct RingOf {
 
 /// What is in the middle of the ring.
 pub enum Middle {
-    /// The cover, here.
-    Cover(ImageId),
-    /// The cover, not here yet, or none: a note.
-    Note,
-    Tv,
-    /// A thing of the house: its glyph.
-    Glyph(&'static str),
+    Cover(Cover),
+    /// A glyph in its place: a note where nothing is loaded, a television,
+    /// or the glyph of a thing of the house.
+    Glyph(&'static str, f32),
 }
 
 /// What the ring shows, as the app knows it.
@@ -368,30 +370,12 @@ impl Home {
         // What the room in view is playing, in the middle.
         let side = if split { COVER_SPLIT } else { COVER };
         let cover = Rect::new((cx - side / 2.0).round(), (cy - side / 2.0).round(), side.round(), side.round());
-        let glyph_middle = |list: &mut DrawList, name: &str, size: f32| {
-            if let Some((index, g)) = glyph(name, size).and_then(|g| GLYPHS.iter().position(|o| std::ptr::eq(o, g)).map(|i| (i, g))) {
-                let s = g.size as f32;
-                list.image(Rect::new((cx - s / 2.0).round(), (cy - s / 2.0).round(), s, s), GLYPH_ID + index as ImageId, 1.0);
-            }
-        };
+        let place = style.surface(surface::COVER);
         match view.middle {
-            Middle::Cover(id) => {
-                let (iw, ih) = images.get(id).map_or((1.0, 1.0), |i| (i.w as f32, i.h as f32));
-                let scale = (cover.w / iw).min(cover.h / ih);
-                let (w, h) = ((iw * scale).round(), (ih * scale).round());
-                list.image(Rect::new(cover.x + ((cover.w - w) / 2.0).round(), cover.y + ((cover.h - h) / 2.0).round(), w, h), id, 1.0);
-            }
-            Middle::Note => {
-                list.fill(cover, 8.0, style.ink.alpha(0.07));
-                glyph_middle(list, "Note", 56.0 * S);
-            }
-            Middle::Tv => {
-                list.fill(cover, 8.0, style.ink.alpha(0.07));
-                glyph_middle(list, "Tv", 64.0 * S);
-            }
-            Middle::Glyph(name) => {
-                list.fill(cover, 8.0, style.ink.alpha(0.07));
-                glyph_middle(list, name, 56.0 * S);
+            Middle::Cover(at) => crate::view::draw_cover(list, images, cover, 8.0, place, at),
+            Middle::Glyph(name, size) => {
+                list.fill(cover, 8.0, place);
+                draw_glyph(list, name, size * S, cx, cy, 1.0);
             }
         }
     }
@@ -458,7 +442,7 @@ mod tests {
 
     fn view(n: usize, shown: usize) -> View {
         let marks = (0..n).map(|i| Mark { key: format!("r{i}"), rooms: 1, playing: false, glyph: None }).collect();
-        View { rings: vec![RingOf { id: "all", radius: RING, marks }], shown: format!("r{shown}"), middle: Middle::Note, level: None }
+        View { rings: vec![RingOf { id: "all", radius: RING, marks }], shown: format!("r{shown}"), middle: Middle::Glyph("Note", 56.0), level: None }
     }
 
     #[test]

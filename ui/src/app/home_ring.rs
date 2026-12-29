@@ -103,7 +103,7 @@ impl App {
 
     /// The zone whose cover and volume the ring shows: the room the wheel
     /// is on, else the room in hand.
-    fn ring_zone(&self) -> Option<&Zone> {
+    pub(super) fn ring_zone(&self) -> Option<&Zone> {
         let focus = self.ring_focus();
         self.zone(&focus).or_else(|| house_glyph(&focus).is_none().then(|| self.controlled()).flatten())
     }
@@ -142,22 +142,13 @@ impl App {
         };
         let shown = self.ring_focus();
         let zone = self.ring_zone();
-        let middle = if let Some(glyph) = house_glyph(&shown) {
-            Middle::Glyph(glyph)
-        } else {
-            match zone {
-                Some(z) if z.transport.source == "tv" => Middle::Tv,
-                // A room with no music has the note, whatever cover its
-                // speaker still names.
-                Some(z) if !model::has_music(&z.transport) => Middle::Note,
-                Some(z) => self
-                    .cover_paths(z)
-                    .into_iter()
-                    .map(|p| Self::art_id(&p))
-                    .find(|id| matches!(self.art.get(id), Some((Art::Here, _))))
-                    .map_or(Middle::Note, Middle::Cover),
-                None => Middle::Note,
-            }
+        // A room with no music has the note, whatever cover its speaker still
+        // names.
+        let middle = match (house_glyph(&shown), zone) {
+            (Some(glyph), _) => Middle::Glyph(glyph, 56.0),
+            (_, Some(z)) if z.transport.source == "tv" => Middle::Glyph("Tv", 64.0),
+            (_, Some(z)) if model::has_music(&z.transport) => Middle::Cover(self.cover_in(z)),
+            _ => Middle::Glyph("Note", 56.0),
         };
         let level = house_glyph(&shown).is_none().then_some(zone).flatten().filter(|z| z.uuid != LOCAL_UUID).map(|z| {
             if z.group_members.len() > 1 {
@@ -180,7 +171,7 @@ impl App {
         // Dimmed, the halo holds still.
         let mut dirty = self.home.follow(&view, if self.dimmed { 0.0 } else { dt });
         dirty |= !self.dimmed && self.home.halo_due(&view).is_some_and(|due| due <= 0.0);
-        let style = *self.style();
+        let style = self.icon_colors();
         self.home.prepare(&view, &style, &mut self.images);
         // The room the wheel rests on is the room in hand: the volume keys
         // and the status line go to it. A turn through the list does not
@@ -194,15 +185,14 @@ impl App {
     }
 
     /// The cover the ring wants: the room in view's.
-    pub(super) fn ring_art(&self) -> Option<String> {
+    pub(super) fn ring_art(&self) -> Vec<String> {
         if !self.ring_shown() || house_glyph(&self.ring_focus()).is_some() {
-            return None;
+            return Vec::new();
         }
-        let zone = self.ring_zone()?;
-        if zone.transport.source == "tv" || !model::has_music(&zone.transport) {
-            return None;
+        match self.ring_zone() {
+            Some(zone) if zone.transport.source != "tv" && model::has_music(&zone.transport) => self.covers_in_turn(zone),
+            _ => Vec::new(),
         }
-        self.cover_paths(zone).into_iter().find(|p| !matches!(self.art.get(&Self::art_id(p)), Some((Art::Failed, _))))
     }
 }
 

@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::draw::{Cmd, Rect};
+use crate::image::Arrival;
 use crate::list::ListScreen;
 use crate::strings::{self, Key, LOCALES};
 
@@ -47,7 +48,7 @@ fn words_in_place_of_rows_stay_inside_the_row_they_are_in() {
             let mut list = ListScreen::new(1, Kind::Services, String::new());
             list.message = words.to_owned();
             let mut frame = DrawList::default();
-            list.draw_from(&mut frame, &mut fonts, style, &Default::default(), |_| 0, left, w, h, "", "");
+            list.draw_from(&mut frame, &mut fonts, style, &Default::default(), |_| Arrival::Coming, left, w, h, "", "");
             // The two lines that pick the row out, and what is between them.
             let lines: Vec<Rect> = frame.cmds.iter().filter_map(|cmd| match cmd {
                 Cmd::Fill { rect, .. } if rect.h == 1.0 => Some(*rect),

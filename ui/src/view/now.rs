@@ -222,30 +222,14 @@ impl App {
         }
     }
 
-    /// The cover in `rect`, or its empty place: a television for a soundbar
-    /// on TV, a record otherwise.
+    /// The cover in `rect`, or a television for a soundbar on TV.
     fn draw_cover(&self, list: &mut DrawList, style: &Style, rect: Rect, t: &Transport) {
-        let radius = (rect.w * 0.045).round();
-        match self.cover() {
-            Some((id, true)) => {
-                // Keep the picture's shape inside the square.
-                let (iw, ih) = self.images.get(id).map_or((1.0, 1.0), |i| (i.w as f32, i.h as f32));
-                let scale = (rect.w / iw).min(rect.h / ih);
-                let (w, h) = ((iw * scale).round(), (ih * scale).round());
-                list.image(Rect::new(rect.x + ((rect.w - w) / 2.0).round(), rect.y + ((rect.h - h) / 2.0).round(), w, h), id, 1.0);
-            }
-            _ => {
-                list.fill(rect, radius, style.ink.alpha(0.07));
-                let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                if t.source == "tv" {
-                    crate::ring::draw_glyph(list, "Tv", rect.w * 0.29, cx, cy);
-                } else {
-                    let r = (rect.w * 0.12).round();
-                    list.stroke(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, 2.0, style.ink.alpha(0.2));
-                    let d = (rect.w * 0.022).round().max(3.0);
-                    list.fill(Rect::new(cx - d, cy - d, d * 2.0, d * 2.0), d, style.ink.alpha(0.2));
-                }
-            }
+        let (radius, place) = ((rect.w * 0.045).round(), style.surface(style::surface::COVER));
+        if t.source == "tv" {
+            list.fill(rect, radius, place);
+            crate::ring::draw_glyph(list, "Tv", rect.w * 0.29, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, 1.0);
+        } else {
+            super::draw_cover(list, &self.images, rect, radius, place, self.cover());
         }
     }
 

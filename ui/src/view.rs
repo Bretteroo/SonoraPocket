@@ -5,8 +5,10 @@
 use crate::app::{art_path, App, Screen, Standing, PREVIEW_ART, THUMB_ART};
 use crate::color::Color;
 use crate::draw::{DrawList, Rect};
-use crate::drum::BASELINE_SHIFT;
+use crate::drum::{Thumb, BASELINE_SHIFT};
+use crate::image::{Arrival, Cover, Images};
 use crate::list::{Kind, STATUS_H};
+use crate::stand_in::StandIn;
 use crate::strings::{self, Key};
 use crate::style::{self, Style};
 use crate::text::{Fonts, GlyphKey, TextStyle};
@@ -104,16 +106,16 @@ impl App {
                 // Said beside the ring while the page is waited for.
                 let loading = self.t(if matches!(screen.kind, Kind::SysTime(_)) { Key::TimeLoading } else { Key::Loading });
                 let words = if self.ring_shown() { String::new() } else { self.side_words(screen) };
-                let id = |art: &str| App::art_id(&art_path(art, THUMB_ART));
+                let art = |art: &str| self.arrival(&art_path(art, THUMB_ART));
                 if self.ring_shown() {
                     // The ring at the left, the rooms beside it.
                     let view = self.ring_view();
                     self.home.draw(list, &view, style, &self.images, RING_AT, ring_middle(), RING_LIST_AT + 12.0);
-                    screen.draw_from(list, fonts, style, &self.images, id, RING_LIST_AT, screen_w(), screen_h(), loading, "");
+                    screen.draw_from(list, fonts, style, &self.images, art, RING_LIST_AT, screen_w(), screen_h(), loading, "");
                 } else if !words.is_empty() || screen.entries.iter().any(|e| !e.say.is_empty()) {
                     // A page whose settings say what they do: the words of
                     // the one on the line at the left, the list beside them.
-                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), loading, "");
+                    screen.draw_from(list, fonts, style, &self.images, art, SIDE_LIST_AT, screen_w(), screen_h(), loading, "");
                     if let Some(say) = Some(words.as_str()).filter(|s| !s.is_empty()) {
                         let k = crate::ease::ease((self.say_age / crate::app::SAY_IN).min(1.0));
                         let y = crate::list::draw_side_words(list, fonts, style.ink.alpha(style.dim * k), say, SIDE_LIST_AT, 0.0, screen_h());
@@ -127,16 +129,16 @@ impl App {
                     }
                 } else if let Kind::RoomSetup(room) = &screen.kind {
                     self.draw_room_column(list, fonts, style, room);
-                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), loading, "");
+                    screen.draw_from(list, fonts, style, &self.images, art, SIDE_LIST_AT, screen_w(), screen_h(), loading, "");
                 } else if screen.kind == Kind::NowMenu {
                     // Now Playing's menu, with the song beside it.
                     let from = list.cmds.len();
-                    screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), loading, "");
+                    screen.draw_from(list, fonts, style, &self.images, art, SIDE_LIST_AT, screen_w(), screen_h(), loading, "");
                     self.place_menu_rows(list, from);
                     self.draw_now_page(list, fonts, style);
                 } else if let Kind::AboutPlayer(uuid) = &screen.kind {
                     self.draw_player_picture(list, fonts, style, uuid);
-                    screen.draw_from(list, fonts, style, &self.images, id, PLAYER_PICTURE_W, screen_w(), screen_h(), loading, "");
+                    screen.draw_from(list, fonts, style, &self.images, art, PLAYER_PICTURE_W, screen_w(), screen_h(), loading, "");
                 } else {
                     // Info & Options says what it is about in its own panel.
                     let prose = if screen.kind == Kind::Info { String::new() } else { self.prose(screen) };
@@ -159,11 +161,11 @@ impl App {
                     // Pocket's own: CR300's address is clicked).
                     let qr = self.link_address().filter(|_| matches!(screen.kind, Kind::ServiceLink(..))).and_then(|url| draw_qr(list, url));
                     if let (true, Some(left_of)) = (alone, qr) {
-                        screen.draw_from(list, fonts, style, &self.images, id, 0.0, left_of, screen_h(), loading, &prose);
+                        screen.draw_from(list, fonts, style, &self.images, art, 0.0, left_of, screen_h(), loading, &prose);
                     } else if alone {
-                        screen.draw(list, fonts, style, &self.images, id, screen_w(), screen_h(), loading, &prose);
+                        screen.draw(list, fonts, style, &self.images, art, screen_w(), screen_h(), loading, &prose);
                     } else {
-                        screen.draw_from(list, fonts, style, &self.images, id, SIDE_LIST_AT, screen_w(), screen_h(), loading, &prose);
+                        screen.draw_from(list, fonts, style, &self.images, art, SIDE_LIST_AT, screen_w(), screen_h(), loading, &prose);
                         if prose.is_empty() {
                             self.draw_side(list, fonts, style, screen);
                         }
@@ -815,6 +817,28 @@ impl App {
 
 }
 
+/// A cover in its place, its shape kept: the picture, a note where there is
+/// none, and the place alone while it is on its way. `ground` is the color of
+/// the place, which is seen through what is clear of a picture.
+pub(crate) fn draw_cover(list: &mut DrawList, images: &Images, rect: Rect, radius: f32, ground: Color, cover: Cover) {
+    if cover.now.here().is_none_or(|id| images.is_clear(id)) {
+        list.fill(rect, radius, ground);
+    }
+    let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    for (what, alpha) in [Some((cover.now, 1.0)), cover.before].into_iter().flatten() {
+        match what {
+            Arrival::Here(id) => {
+                let (iw, ih) = images.get(id).map_or((1.0, 1.0), |i| (i.w as f32, i.h as f32));
+                let scale = (rect.w / iw).min(rect.h / ih);
+                let (w, h) = ((iw * scale).round(), (ih * scale).round());
+                list.image(Rect::new(rect.x + ((rect.w - w) / 2.0).round(), rect.y + ((rect.h - h) / 2.0).round(), w, h), id, alpha);
+            }
+            Arrival::Failed => crate::ring::draw_glyph(list, "Note", rect.w * 0.34, cx, cy, alpha),
+            Arrival::Coming => {}
+        }
+    }
+}
+
 /// Where the lyrics page's cover stands: higher than Info's, under a
 /// heading with no lines of its own.
 pub(crate) fn lyrics_cover() -> Rect {
@@ -1153,7 +1177,7 @@ impl App {
                 // The lyrics page's column stands higher, under a heading
                 // with no lines of its own.
                 let top = if screen.kind == Kind::Lyrics { lyrics_cover().y } else { 128.0 * 0.8 - 26.0 };
-                let art = if screen.kind == Kind::Info { self.info_art() } else { self.cover().filter(|c| c.1).map(|c| c.0) };
+                let art = if screen.kind == Kind::Info { self.info_art() } else { self.cover() };
                 // Opening from Now Playing's menu, the cover comes from
                 // its place there.
                 let at = match (screen.kind == Kind::Lyrics, self.cover_fly) {
@@ -1161,10 +1185,7 @@ impl App {
                     _ => Rect::new(left, top, side, side),
                 };
                 let from = list.cmds.len();
-                match art {
-                    Some(id) => list.image(at, id, 1.0),
-                    None => list.fill(at, 8.0 * 0.8, style.ink.alpha(0.07)),
-                }
+                draw_cover(list, &self.images, at, 8.0 * 0.8, style.surface(style::surface::PLATE), art);
                 if screen.kind == Kind::Lyrics {
                     self.cover_cmds.set(Some((from, list.cmds.len())));
                 }
@@ -1217,12 +1238,17 @@ impl App {
             _ => {}
         }
         let Some(focused) = screen.focused().filter(|e| !e.head && !e.hole && !e.waits) else { return };
-        // A row with no picture of its own on a page about one thing (an
-        // album's songs, an item's menu): that thing's picture and name.
+        // A row with no picture of its own on a page about one thing: that
+        // thing's picture, with its name (an item's menu), or with the row's
+        // (a song on its album's page).
         let about;
-        let entry = match screen.subject.as_deref().filter(|_| focused.art.is_empty() && focused.picture.is_none()) {
+        let entry = match screen.about() {
             Some(item) => {
-                about = crate::list::Entry { art: item.art.clone(), detail: item.artist.clone(), item: true, ..crate::list::Entry::new(item.title.clone(), crate::list::Action::Cancel) };
+                let (stand, title, detail) = match focused.stand {
+                    Some(StandIn::Number(_)) => (StandIn::Disc, &focused.title, ""),
+                    _ => (StandIn::of(item), &item.title, item.artist.as_str()),
+                };
+                about = crate::list::Entry { art: item.art.clone(), ..crate::list::Entry::new(title.clone(), crate::list::Action::Cancel).detail(detail).stand(stand) };
                 &about
             }
             None => focused,
@@ -1231,29 +1257,48 @@ impl App {
         let top = 152.0 * 0.8 - 20.0;
         // The picture: its own, large, or the row's small one while that
         // comes; a drawn mark (a room's, a service's) at its own size.
-        let big = (!entry.art.is_empty()).then(|| App::art_id(&art_path(&entry.art, PREVIEW_ART))).filter(|id| self.images.contains(*id));
-        let small = (!entry.art.is_empty()).then(|| App::art_id(&art_path(&entry.art, THUMB_ART))).filter(|id| self.images.contains(*id));
+        let big = |art: &str| match [PREVIEW_ART, THUMB_ART].map(|size| self.arrival(&art_path(art, size))) {
+            [Arrival::Here(id), _] | [_, Arrival::Here(id)] => Arrival::Here(id),
+            [Arrival::Failed, _] | [_, Arrival::Failed] => Arrival::Failed,
+            _ => Arrival::Coming,
+        };
+        let thumb = entry.thumb(&self.images, big).filter(|_| entry.picture.is_none());
         // How far down the picture reaches, from `top`.
         let mark_top = 16.0 * 0.8;
-        let reach = if let Some(id) = big.or(small) {
-            list.image(Rect::new(left, top, side, side), id, 1.0);
-            Some(side)
-        } else if let Some(index) = entry.glyph.and_then(crate::row_glyph::preview) {
+        let mark = 76.0 * 0.8;
+        let mark_rect = Rect::new(left, top + mark_top, mark, mark);
+        let glyph = match thumb {
+            Some(Thumb::Stand(StandIn::Barred(index))) => Some(index),
+            None => entry.glyph,
+            _ => None,
+        };
+        let reach = if let Some(index) = glyph.and_then(crate::row_glyph::preview) {
             // The row's glyph, large and in the accent, with no tile
             // (CR300's data-mark), 16 below where a picture's top is.
-            let mark = 76.0 * 0.8;
-            list.image(Rect::new(left, top + mark_top, mark, mark), crate::row_glyph::id(index, true), 1.0);
+            list.image(mark_rect, crate::row_glyph::id(index, true), 1.0);
             Some(mark_top + mark)
+        } else if let Some(thumb) = thumb {
+            // What the row has in its picture's place is here as well: as
+            // large as the picture where it stands in for one that was named,
+            // else the size of a mark.
+            let at = Rect::new(left, top, side, side);
+            match thumb {
+                Thumb::Picture(id) => list.image(at, id, 1.0),
+                Thumb::Clear(id) => {
+                    list.fill(at, 9.0 * 0.8, style.surface(style::surface::PLATE));
+                    list.image(at, id, 1.0);
+                }
+                Thumb::Stand(stand) if entry.art.is_empty() && !stand.full() => stand.draw(list, fonts, style, mark_rect, 9.0 * 0.8, 1.0, 1.0),
+                Thumb::Stand(stand) => stand.draw(list, fonts, style, at, 9.0 * 0.8, 1.0, 1.0),
+                Thumb::Kept => {}
+            }
+            Some(if entry.art.is_empty() && matches!(thumb, Thumb::Stand(stand) if !stand.full()) { mark_top + mark } else { side })
         } else if let Some(id) = entry.picture.filter(|id| self.images.contains(*id)) {
             let (iw, ih) = self.images.get(id).map_or((side, side), |i| (i.w as f32, i.h as f32));
             let scale = (76.0 * 0.8 / iw.max(ih)).max(1.0).min(2.0);
             let h = (ih * scale).round();
             list.image(Rect::new(left, top + mark_top, (iw * scale).round(), h), id, 1.0);
             Some(mark_top + h)
-        } else if ((screen.thumbs && entry.item) || (screen.subject.is_some() && !entry.bare)) && entry.glyph.is_none() && !matches!(entry.action, crate::list::Action::LibEdit | crate::list::Action::None) {
-            // No picture yet, or none: the row's stand-in, as its tile.
-            list.fill(Rect::new(left, top, side, side), 9.0 * 0.8, style.ink.alpha(0.07));
-            Some(side)
         } else {
             None
         };

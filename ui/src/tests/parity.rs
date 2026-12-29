@@ -3,6 +3,7 @@
 //! What CR300 does that the app does the same way.
 
 use super::*;
+use crate::stand_in::StandIn;
 
 /// Open the controller's settings page from Home.
 fn open_controller(app: &mut App) {
@@ -511,7 +512,7 @@ fn browse_rows_say_under_their_titles_what_cr300s_do() {
     assert_eq!(detail_of(&app, "Harbor Hour"), "Pat Reed \u{b7} Weekly");
     assert_eq!(detail_of(&app, "Glass Harbor"), "The Low Tides");
     let locked = list(&app).entries.iter().find(|e| e.title == "Locked Song").unwrap();
-    assert!(locked.dim && locked.glyph.is_some() && locked.art.is_empty(), "restricted: dim, with the mark in place of a picture");
+    assert!(locked.dim && matches!(locked.stand, Some(StandIn::Barred(_))) && locked.art.is_empty(), "restricted: dim, with the mark in place of a picture");
 }
 
 #[test]
@@ -526,7 +527,7 @@ fn a_favorite_says_what_it_is_and_one_whose_service_is_gone_is_marked() {
         {"id": "FV:2/2", "title": "Gone Station", "kind": "favorite", "description": "Old Radio Station", "uri": "x-sample:fav2", "available": false}]}"#.into()) });
     assert_eq!(detail_of(&app, "Morning Coffee"), "Tidewater Music Playlist");
     let gone = list(&app).entries.iter().find(|e| e.title == "Gone Station").unwrap();
-    assert!(gone.dim && gone.glyph.is_some());
+    assert!(gone.dim && matches!(gone.stand, Some(StandIn::Barred(_))));
 }
 
 #[test]

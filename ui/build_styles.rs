@@ -191,9 +191,10 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
         writeln!(code, "pub const {ident}: usize = {};", rows.lines().count()).unwrap();
         writeln!(
             rows,
-            "    Style {{ id: {id:?}, name: {:?}, light: {}, ground_top: {top}, ground_bottom: {bottom}, ink: {}, accent: {}, accent_from_cover: {}, dim: {:.2}, faint: {:.2}, band_fill: {}, band_line: {}, picture: {picture}, motion: {}, glass: {glass:.2}, rim: {rim}, quiet: {quiet:.2}, hush: {hush:.2}, foot: {foot:.2}, shade: {shade:.2}, calm: {calm}, wall: {wall}, home: {home} }},",
+            "    Style {{ id: {id:?}, name: {:?}, light: {}, ground: {}, ground_top: {top}, ground_bottom: {bottom}, ink: {}, accent: {}, accent_from_cover: {}, dim: {:.2}, faint: {:.2}, band_fill: {}, band_line: {}, picture: {picture}, motion: {}, glass: {glass:.2}, rim: {rim}, quiet: {quiet:.2}, hush: {hush:.2}, foot: {foot:.2}, shade: {shade:.2}, calm: {calm}, wall: {wall}, home: {home} }},",
             text("name").unwrap(),
             style["light"].as_bool().unwrap(),
+            color(text("ground").unwrap()),
             color(text("ink").unwrap()),
             color(text("accent").unwrap()),
             style["from_cover"].as_bool().unwrap(),
@@ -206,6 +207,13 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
         .unwrap();
     }
     writeln!(code, "\npub static ALL: [Style; {}] = [\n{rows}];", styles.len()).unwrap();
+    // What lies on the ground, by how much of the ink is mixed into it.
+    writeln!(code, "\npub mod surface {{").unwrap();
+    for name in ["cover", "plate", "tile", "defart", "defart-mark", "initials"] {
+        let share = json["surfaces"][name].as_f64().unwrap_or_else(|| panic!("{}: how much ink is in {name}", list.display()));
+        writeln!(code, "    pub const {}: f32 = {share:.4};", name.replace('-', "_").to_uppercase()).unwrap();
+    }
+    writeln!(code, "}}").unwrap();
     // Where the pictures have the wheel's middle, on the screen, for a test to
     // hold against the lists there are.
     for (name, layout) in json["layouts"].as_object().expect("the layouts") {
@@ -225,7 +233,7 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
 pub fn glyphs(source: &Path, out: &Path) {
     let file = source.join("app/themes/cr300/glyphs.jsx");
     let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    let wanted: &[(&str, &[u32])] = &[("Gear", &[6, 7, 8, 10, 11, 45]), ("Sparkle", &[6, 7, 8, 10, 11, 45]), ("Note", &[45]), ("Tv", &[34, 51, 67])];
+    let wanted: &[(&str, &[u32])] = &[("Gear", &[6, 7, 8, 10, 11, 45]), ("Sparkle", &[6, 7, 8, 10, 11, 45]), ("Note", &[34, 45, 67]), ("Tv", &[34, 51, 67])];
     let mut code = String::from("// Made by build_styles.rs from CR300's glyphs.jsx.\n\npub const GLYPHS: &[Glyph] = &[\n");
     for (name, sizes) in wanted {
         let shapes = glyph_shapes(&text, name).unwrap_or_else(|| panic!("{}: no glyph {name}", file.display()));
@@ -400,6 +408,85 @@ fn jsx_shapes(shapes: &str) -> String {
     for (jsx, svg) in [("strokeWidth=", "stroke-width="), ("strokeLinecap=", "stroke-linecap="), ("strokeLinejoin=", "stroke-linejoin="), ("fillRule=", "fill-rule="), ("clipRule=", "clip-rule=")] {
         out = out.replace(jsx, svg);
     }
+    out
+}
+
+/// What stands in for a picture (`stand_in.rs`): the tiles CR300 has for a
+/// row with none (`DefaultArt` in Library.jsx), and what Sonora puts where a
+/// song's or a playlist's is missing or would not load (Icons.jsx). Each is
+/// drawn at the sizes it has here: in a row, at the left of a list where the
+/// row has no picture (CR300's 76 across), and there in a picture's place
+/// (its 124). One in a color of the style's is a file of its coverage, one
+/// byte a pixel; one in its own colors has four. The tile under them is left
+/// to the app.
+pub fn stand_ins(source: &Path, out: &Path) {
+    const ROW: u32 = 32;
+    const MARK: u32 = 61;
+    const PICTURE: u32 = 99;
+    let read = |path: &str| {
+        let file = source.join(path);
+        println!("cargo:rerun-if-changed={}", file.display());
+        (fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}. Run scripts/fetch-sonora.sh.", file.display())), file)
+    };
+    let between = |text: &str, file: &Path, start: &str, end: &str| -> String {
+        let at = text.find(start).unwrap_or_else(|| panic!("{}: no {start}", file.display())) + start.len();
+        let rest = &text[at..];
+        rest[..rest.find(end).unwrap_or_else(|| panic!("{}: no end of {start}", file.display()))].to_owned()
+    };
+    let mut drawings: Vec<(&str, &str, String, &[u32])> = Vec::new();
+    let (library, file) = read("app/themes/cr300/Library.jsx");
+    for (name, kind) in [("Folder", "folder"), ("Station", "station"), ("Notes", "multitrack")] {
+        let shapes = between(&library, &file, &format!("{{kind === '{kind}' && "), "}\n");
+        // Its style sheet gives them all one color, whatever they say here.
+        let shapes = one_color(&jsx_shapes(&shapes));
+        drawings.push((name, "Mark", format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 66 66">{shapes}</svg>"##), &[ROW, MARK, PICTURE]));
+    }
+    let (icons, file) = read("app/frontend/src/components/Icons.jsx");
+    for (name, icon, ink, sizes) in [("Disc", "Disc", "Own", &[ROW, PICTURE][..]), ("Track", "GenericTrack", "Own", &[ROW, PICTURE][..]), ("Container", "GenericContainer", "Own", &[ROW, MARK][..]), ("Playlist", "Playlist", "Dim", &[ROW, PICTURE][..])] {
+        let drawing = between(&icons, &file, &format!("export const {icon} = (p) => ("), "\n)");
+        // The tint they lay over their tile is the app's to draw too.
+        let drawing = drawing.replace(r##"<rect width="16" height="16" fill="currentColor" opacity="0.06" />"##, "");
+        assert!(!drawing.contains("opacity"), "{}: {icon} has changed", file.display());
+        // What every icon of theirs that is a line drawing begins with.
+        let base = r##"viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round""##;
+        let drawing = drawing.replace("{...base}", base).replace(" {...p}", "").replacen("<svg", r##"<svg xmlns="http://www.w3.org/2000/svg""##, 1);
+        assert!(!drawing.contains('{'), "{}: {icon} is drawn some other way now", file.display());
+        drawings.push((name, ink, jsx_shapes(drawing.trim()), sizes));
+    }
+    let mut code = String::from("// Made by build_styles.rs from CR300's Library.jsx and Sonora's Icons.jsx.\n\nconst DRAWN: &[Drawn] = &[\n");
+    for (name, ink, svg, sizes) in drawings {
+        let tree = Tree::from_data(svg.as_bytes(), &Options::default(), &Resolvers::default()).unwrap_or_else(|e| panic!("{name}: {e}\n{svg}"));
+        for side in sizes {
+            let mut pixmap = Pixmap::new(*side, *side).unwrap();
+            let scale = *side as f32 / tree.size().width();
+            resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+            let pixels: Vec<u8> = if ink == "Own" {
+                pixmap.pixels().iter().map(|p| p.demultiply()).flat_map(|p| [p.red(), p.green(), p.blue(), p.alpha()]).collect()
+            } else {
+                pixmap.pixels().iter().map(|p| p.alpha()).collect()
+            };
+            assert!(pixmap.pixels().iter().any(|p| p.alpha() > 128), "{name} draws nothing at {side}");
+            let path = format!("stand-in-{name}-{side}");
+            fs::write(out.join(&path), pixels).unwrap();
+            writeln!(code, "    Drawn {{ name: \"{name}\", side: {side}, ink: Ink::{ink}, pixels: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{path}\")) }},").unwrap();
+        }
+    }
+    code += "];\n";
+    fs::write(out.join("stand_ins.rs"), code).unwrap();
+}
+
+/// A drawing with every color in it turned white, so that what it covers can
+/// be told from its coverage.
+fn one_color(svg: &str) -> String {
+    let mut out = String::new();
+    let mut rest = svg;
+    while let Some(at) = rest.find("=\"#") {
+        out.push_str(&rest[..at]);
+        out.push_str("=\"#fff\"");
+        let after = &rest[at + 3..];
+        rest = &after[after.find('"').map_or(after.len(), |i| i + 1)..];
+    }
+    out.push_str(rest);
     out
 }
 

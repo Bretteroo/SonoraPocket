@@ -22,7 +22,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 repo=Bretteroo/Sonora
-paths="app/backend app/themes app/pyproject.toml app/frontend/src/i18n app/frontend/src/lib/timezones.js LICENSE"
+paths="app/backend app/themes app/pyproject.toml app/frontend/src/i18n app/frontend/src/components/Icons.jsx app/frontend/src/lib/timezones.js LICENSE"
 checkout=${1:-}
 ref=${2:-}
 record=

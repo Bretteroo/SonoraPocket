@@ -2018,16 +2018,20 @@ impl App {
     }
 
     /// The cover a browsed item's DIDL names, made whole: a speaker's own
-    /// path is fetched from the speaker it was browsed through, or any
-    /// speaker found (Sonora's artFrom).
+    /// path, which begins with a slash, is fetched from the speaker it was
+    /// browsed through, or any speaker found (Sonora's artFrom). Any other
+    /// path is a service's, and no speaker has the picture.
     fn didl_art(&self, metadata: &str, home: &str) -> String {
         let raw = didl_field(metadata, "upnp:albumArtURI");
-        if raw.is_empty() || raw.starts_with("http://") || raw.starts_with("https://") {
+        if raw.starts_with("http://") || raw.starts_with("https://") {
             return raw;
+        }
+        if !raw.starts_with('/') {
+            return String::new();
         }
         let host = self.zone(home).map(|z| z.host.clone()).filter(|h| !h.is_empty()).or_else(|| self.state.zones.iter().find(|z| !z.host.is_empty() && z.online).map(|z| z.host.clone()));
         match host {
-            Some(host) => format!("http://{host}:1400{}{raw}", if raw.starts_with('/') { "" } else { "/" }),
+            Some(host) => format!("http://{host}:1400{raw}"),
             None => String::new(),
         }
     }
@@ -3147,6 +3151,7 @@ mod tests {
         let t = &app.controlled().unwrap().transport;
         assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str()), ("Low Tide", "The Gulls & Co", "Shore"));
         assert_eq!(t.album_art_uri, format!("http://{host}:1400/getaa?s=1&u=x"));
+        assert_eq!(app.didl_art("<upnp:albumArtURI>pictures/heart.png</upnp:albumArtURI>", ""), "", "a service's own path");
         // What the backend says comes first.
         app.local_command("source", &body);
         answer(&mut app, r#"{"url":"/api/stream/audio/k6","track":{"title":"Low Tide","artist":"Harbor","art":"http://example.invalid/a.jpg","duration":200}}"#);

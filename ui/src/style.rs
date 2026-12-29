@@ -28,6 +28,8 @@ pub struct Style {
     pub name: &'static str,
     /// Dark ink on a light ground.
     pub light: bool,
+    /// What the screen's surfaces are mixed from, with the ink (`surface`).
+    pub ground: Color,
     /// The ground where no backdrop is drawn, from head to foot.
     pub ground_top: Color,
     pub ground_bottom: Color,
@@ -75,6 +77,12 @@ impl Style {
         Color::rgb(if self.light { 0xb3261e } else { 0xff9a9a })
     }
 
+    /// The color of something that lies on the ground, with `share` of the ink
+    /// in it (one of `surface`'s, which are CR300's own).
+    pub fn surface(&self, share: f32) -> Color {
+        self.ground.lerp(self.ink, share)
+    }
+
     /// These colors with `there` of another style's in them, for what is
     /// drawn while the one fades into the other.
     pub(crate) fn toward(&self, other: &Style, there: f32) -> Style {
@@ -85,6 +93,7 @@ impl Style {
             (a, b) => a.map(|a| a.fade(1.0 - there)).or(b.map(|b| b.fade(there))),
         };
         Style {
+            ground: self.ground.lerp(other.ground, there),
             ground_top: self.ground_top.lerp(other.ground_top, there),
             ground_bottom: self.ground_bottom.lerp(other.ground_bottom, there),
             ink: self.ink.lerp(other.ink, there),
@@ -187,7 +196,9 @@ pub fn cover_accent(cover: &Image, style: &Style) -> Option<Color> {
         for i in 0..SIDE {
             let (x, y) = ((i * cover.w + cover.w / 2) / SIDE, (j * cover.h + cover.h / 2) / SIDE);
             let at = ((y.min(cover.h - 1) * cover.w + x.min(cover.w - 1)) * 4) as usize;
-            let [r, g, b] = [cover.rgba[at] as f32 / 255.0, cover.rgba[at + 1] as f32 / 255.0, cover.rgba[at + 2] as f32 / 255.0];
+            // (What is clear of it counts as black.)
+            let there = cover.rgba[at + 3] as f32 / 255.0;
+            let [r, g, b] = [0, 1, 2].map(|c| cover.rgba[at + c] as f32 / 255.0 * there);
             let (max, min) = (r.max(g).max(b), r.min(g).min(b));
             let d = max - min;
             if d < 0.12 || max < 0.2 {

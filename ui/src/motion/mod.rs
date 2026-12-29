@@ -251,7 +251,9 @@ fn square(image: &Image, side: usize) -> Vec<V3> {
             for yy in y0.floor() as usize..(y1 as usize).min(image.h as usize) {
                 let row = yy * image.w as usize;
                 for px in image.rgba[(row + left) * 4..(row + right) * 4].chunks_exact(4) {
-                    sum = [sum[0] + u32::from(px[0]), sum[1] + u32::from(px[1]), sum[2] + u32::from(px[2])];
+                    // (What is clear of it counts as black.)
+                    let there = u32::from(px[3]);
+                    sum = std::array::from_fn(|c| sum[c] + u32::from(px[c]) * there / 255);
                     n += 1;
                 }
             }

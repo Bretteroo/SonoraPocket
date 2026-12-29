@@ -42,7 +42,7 @@ const LAYOUTS = { wall: { WX: 988.25, WY: 263.75, LX: 220.625 }, home: { WX: 106
 async function load(text, name) {
   // Beside the original, so the pictures it names resolve.
   const file = join(theme, `.${name}.mjs`)
-  writeFileSync(file, `${text}\nexport const __RAW = STYLES_RAW\n`)
+  writeFileSync(file, `${text}\nexport const __RAW = STYLES_RAW\nexport const __SURFACES = SURFACES\n`)
   try { return await import(pathToFileURL(file).href) } finally { rmSync(file) }
 }
 
@@ -257,5 +257,7 @@ for (const style of sonora.STYLES) {
   }
   styles.push(entry)
 }
-writeFileSync(join(out, 'styles.json'), `${JSON.stringify({ default: sonora.DEFAULT_STYLE, layouts: LAYOUTS, styles }, null, 1)}\n`)
+// `surfaces`: how much of a style's ink is mixed into its ground for what lies on
+// that, such as the tile of a row with no picture.
+writeFileSync(join(out, 'styles.json'), `${JSON.stringify({ default: sonora.DEFAULT_STYLE, layouts: LAYOUTS, surfaces: sonora.__SURFACES, styles }, null, 1)}\n`)
 console.log(`ui/styles/ now holds ${styles.length} styles, with ${made.moving.size} moving pictures and ${made.still.size} still ones in motion/made/`)

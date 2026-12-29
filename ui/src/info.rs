@@ -14,6 +14,8 @@ use crate::model::{Item, Transport};
 pub struct Info {
     /// A browsed row; None for what plays in the room in hand.
     pub item: Option<Item>,
+    /// About what plays: its picture is the cover.
+    pub playing: bool,
     /// What the page reads from: the item's own lines, or the transport's.
     pub title: String,
     pub artist: String,

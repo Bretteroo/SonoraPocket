@@ -40,6 +40,7 @@ pub mod sample;
 pub mod slider;
 pub mod setup;
 pub mod splash;
+pub mod stand_in;
 pub mod shape;
 pub mod strings;
 pub mod sound;

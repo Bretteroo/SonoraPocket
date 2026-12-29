@@ -452,7 +452,7 @@ impl App {
         // What was asked as the network went came to nothing: a room, pictures,
         // and the pages that say so.
         self.reach.asked = None;
-        self.art.retain(|_, (art, _)| *art != Art::Failed);
+        self.ask_for_pictures_again();
         let failed = |screen: &Screen| match screen {
             Screen::List(l) if l.failed => Some(l.kind.clone()),
             _ => None,

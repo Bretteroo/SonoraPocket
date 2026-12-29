@@ -8,7 +8,8 @@
 use crate::color::Color;
 use crate::draw::{DrawList, Rect};
 use crate::image::ImageId;
-use crate::style::Style;
+use crate::stand_in::StandIn;
+use crate::style::{surface, Style};
 use crate::text::{Fonts, TextStyle};
 
 /// CR300's screen is 450 tall; this one's measures are its by this much.
@@ -174,15 +175,26 @@ pub enum Mark {
     Unticked,
 }
 
+/// What a row has where a picture goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Thumb {
+    Picture(ImageId),
+    /// One with parts that are clear, through which its tile is seen.
+    Clear(ImageId),
+    /// What is drawn for a picture there is not, or not yet.
+    Stand(StandIn),
+    /// Its place, for a logo on its way.
+    Kept,
+}
+
 pub struct Row<'a> {
     pub title: &'a str,
     pub detail: &'a str,
     pub mark: Mark,
     /// A short value at the right edge, such as "On".
     pub value: &'a str,
-    /// A picture before the text. `Some(None)` keeps its place empty until
-    /// the picture arrives.
-    pub thumb: Option<Option<ImageId>>,
+    /// A picture before the text, or what stands in for it.
+    pub thumb: Option<Thumb>,
     /// CR300's glyph before the text, where there is no picture: its index
     /// in `row_glyph`.
     pub glyph: Option<usize>,
@@ -509,7 +521,7 @@ fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, row: &Row, at
     if !row.initials.is_empty() {
         let size = (ART * s).round();
         let rect = Rect::new(x(left).round(), (at.cy - size / 2.0).round(), size, size);
-        list.fill(rect, size / 2.0, crate::color::Color::rgb(0x1b1b1e).fade(fade * dim));
+        list.fill(rect, size / 2.0, style.surface(surface::INITIALS).fade(fade * dim));
         let text = TextStyle { size: 15.0 * SCALE * s, weight: 400, color: style.ink.alpha(style.dim * fade * dim) };
         fonts.draw_centered(list, row.initials, rect.x + size / 2.0, at.cy + text.size * BASELINE_SHIFT, text);
         left += ART + GAP;
@@ -517,8 +529,13 @@ fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, row: &Row, at
         let size = (ART * s).round();
         let rect = Rect::new(x(left).round(), (at.cy - size / 2.0).round(), size, size);
         match thumb {
-            Some(id) => list.image(rect, id, fade),
-            None => list.fill(rect, 4.0 * s, style.ink.alpha(0.08 * fade)),
+            Thumb::Picture(id) => list.image(rect, id, fade),
+            Thumb::Clear(id) => {
+                list.fill(rect, 4.0 * s, style.surface(surface::DEFART).fade(fade));
+                list.image(rect, id, fade);
+            }
+            Thumb::Stand(stand) => stand.draw(list, fonts, style, rect, 4.0 * s, s, fade),
+            Thumb::Kept => {}
         }
         left += ART + GAP;
     } else if let Some(index) = row.glyph {
