@@ -109,3 +109,39 @@ fn a_service_that_plays_only_on_speakers_offers_no_sign_in() {
         assert_eq!(titles(&app), ["OK"]);
     }
 }
+
+/// What this player played last is there again after a start, with its cover,
+/// which only the backend can give. That starts after the app, and answers
+/// before it has found the speakers.
+#[test]
+fn the_cover_of_what_played_last_waits_for_the_backend() {
+    let last = serde_json::json!({ "home": "RINCON_SAMPLE05", "uri": "x-file-cifs://share/high-tide.mp3", "name": "High Tide", "now": { "title": "High Tide", "art": "http://192.0.2.15:1400/getaa?s=1&u=high-tide" } });
+    let settings = Settings { room: crate::app::LOCAL_UUID.into(), local_last: serde_json::from_value(last).unwrap(), haptics: "off".into(), ..Default::default() };
+    let mut app = App::new(settings, crate::device::TEST);
+    app.skip_boot();
+    app.set_local_player();
+    /// What is asked for in the next few seconds, in which Home comes up.
+    fn covers(app: &mut App) -> Vec<u64> {
+        for _ in 0..50 {
+            app.tick(0.1);
+        }
+        let cover = |r: Request| match r {
+            Request::Art { id, path, .. } if path.contains("high-tide") => Some(id),
+            _ => None,
+        };
+        app.take_requests().into_iter().filter_map(cover).collect()
+    }
+    assert!(covers(&mut app).is_empty(), "there is no backend to ask yet");
+    app.event(Event::Online(true));
+    app.event(Event::Snapshot(Box::default()));
+    assert!(covers(&mut app).is_empty(), "nor a speaker that could have it");
+    app.event(Event::Snapshot(Box::new(sample::state())));
+    let asked = covers(&mut app);
+    assert_eq!(asked.len(), 1);
+    // The backend goes before it has given the picture, and comes back.
+    app.event(Event::Art { id: asked[0], image: None });
+    app.event(Event::Online(false));
+    assert!(covers(&mut app).is_empty());
+    app.event(Event::Online(true));
+    assert_eq!(covers(&mut app), asked);
+}

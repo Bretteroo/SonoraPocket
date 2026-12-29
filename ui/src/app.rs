@@ -5605,6 +5605,7 @@ impl App {
                 let was = self.online;
                 self.online = online;
                 if online && !was && self.have_state {
+                    self.art.retain(|_, (art, _)| *art != Art::Failed);
                     self.refresh(|_| true);
                     self.scenes_due = true;
                 }
@@ -11186,9 +11187,10 @@ impl App {
                 wanted.push((art_path(&item.art, PREVIEW_ART), PREVIEW_ART));
             }
         }
-        // Off the network a picture waits: one that failed is not asked for
-        // again.
-        let reaches = self.reaches();
+        // Off the network a picture waits, and so it does with no backend to
+        // ask, or no speaker found that could have it: one that failed is not
+        // asked for again.
+        let reaches = self.reaches() && self.online && !self.connecting();
         for (path, size) in wanted {
             let id = Self::art_id(&path);
             if path == crate::fm::COVER_PATH {
