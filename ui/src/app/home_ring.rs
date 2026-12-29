@@ -47,6 +47,13 @@ impl App {
         self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| u == coordinator)).map_or("", |h| h.generation.as_str())
     }
 
+    /// The same, and nothing where the house has only one of the two.
+    pub(super) fn generation_beside(&self, coordinator: &str) -> &str {
+        let mut all = self.state.households.iter().map(|h| h.generation.as_str());
+        let first = all.next();
+        if all.any(|other| Some(other) != first) { self.generation_of(coordinator) } else { "" }
+    }
+
     /// Whether Home has two rings: S1 and S2 rooms are both in the house, and
     /// the owner has asked for it.
     pub(crate) fn rings_split(&self) -> bool {

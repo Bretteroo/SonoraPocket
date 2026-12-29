@@ -7225,7 +7225,7 @@ impl App {
     fn service(&self, household: &str, sid: i64, account: &str, in_use: bool) -> Option<&serde_json::Value> {
         let hh = self.services.as_array()?.iter().find(|h| h.get("household").and_then(|v| v.as_str()) == Some(household))?;
         let id = |s: &&serde_json::Value| s.get("id").and_then(|v| v.as_i64()) == Some(sid);
-        let acct = |s: &&serde_json::Value| s.get("account_id").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })).unwrap_or_default() == account;
+        let acct = |s: &&serde_json::Value| account_of_service(s) == account;
         let list = |k: &str| hh.get(k).and_then(|v| v.as_array());
         if in_use {
             if let Some(s) = list("in_use").into_iter().flatten().find(|s| id(s) && acct(s)) {
@@ -7252,7 +7252,7 @@ impl App {
             .filter_map(|h| h.get("in_use").and_then(|v| v.as_array()))
             .flatten()
             .filter(|s| s.get("id").and_then(|v| v.as_i64()) == Some(sid))
-            .map(|s| s.get("account_id").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })).unwrap_or_default())
+            .map(account_of_service)
             .collect()
     }
 
@@ -7982,7 +7982,7 @@ impl App {
         // The service's own playlists, where it keeps any for the account.
         let song = !episode && !matches!(kind.as_str(), "album" | "artist" | "playlist" | "audiobook");
         if info.user_playlists && song {
-            let label = strings::fill(t(Key::AddToServicePlaylist), &[("service", &self.service_name(info.sid))]);
+            let label = strings::fill(t(Key::AddToServicePlaylist), &[("service", &self.info_account_shown())]);
             rows.push(Entry::opens(label, Kind::ServicePlaylists(info.sid)).menu_lead("Playlist"));
         }
         for (item, label) in menu {
@@ -8309,6 +8309,43 @@ impl App {
         name
     }
 
+    /// The line under a page's title, where CR300 has one: the service that
+    /// Info & Options is about, and what is being added to a playlist.
+    pub(crate) fn under_title(&self, kind: &Kind) -> String {
+        match kind {
+            Kind::Info => self.info_service(),
+            Kind::PlaylistPick | Kind::ServicePlaylists(_) => self.info.as_ref().map(|i| i.item.as_ref().map_or(&i.title, |item| &item.title).clone()).unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    /// The service of what the Info page is about.
+    fn info_service(&self) -> String {
+        let Some(info) = &self.info else { return String::new() };
+        let playing = self.controlled().filter(|_| info.playing).map(|z| now_lines::service_shown(&z.transport)).unwrap_or_default();
+        if playing.is_empty() && info.sid > 0 { self.service_name(info.sid) } else { playing }
+    }
+
+    /// The same with the name of its account, where the systems have several
+    /// with that service.
+    fn info_account_shown(&self) -> String {
+        let service = self.info_service();
+        let Some(info) = &self.info else { return service };
+        let system = self.system_of(&self.browse_room());
+        let mut of_service = 0;
+        let mut nickname = "";
+        for h in self.services.as_array().into_iter().flatten() {
+            let own = h.get("household").and_then(|v| v.as_str()) == system;
+            for s in h.get("in_use").and_then(|v| v.as_array()).into_iter().flatten().filter(|s| s.get("id").and_then(|v| v.as_i64()) == Some(info.sid)) {
+                of_service += 1;
+                if own && account_of_service(s) == info.account {
+                    nickname = s.get("nickname").and_then(|v| v.as_str()).unwrap_or("");
+                }
+            }
+        }
+        if of_service < 2 || nickname.is_empty() { service } else { format!("{service} ({nickname})") }
+    }
+
     /// The account of its service that the Info item came from, as a piece of
     /// a query (Sonora's itemAccount.js): the number in its URI, unless that
     /// is none of the system's accounts (a Spotify Connect session's), and
@@ -8331,7 +8368,7 @@ impl App {
             .flat_map(|h| h.get("in_use").and_then(|v| v.as_array()).into_iter().flatten())
             .filter(|s| s.get("id").and_then(|v| v.as_i64()) == Some(info.sid))
             .collect();
-        let id = |s: &serde_json::Value| s.get("account_id").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })).unwrap_or_default();
+        let id = account_of_service;
         if raw.is_empty() || same.is_empty() || same.iter().any(|s| id(s) == raw) {
             return raw;
         }
@@ -11247,6 +11284,11 @@ impl App {
             }
         }
     }
+}
+
+/// Which account with its service one of the systems' services is.
+fn account_of_service(service: &serde_json::Value) -> String {
+    service.get("account_id").filter(|v| !v.is_null()).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default()
 }
 
 /// What a page opened from an item is a page of: `album` and `playlist` are

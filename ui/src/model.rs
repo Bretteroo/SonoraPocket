@@ -176,6 +176,10 @@ pub struct Transport {
     pub can_repeat_one: Option<bool>,
     pub can_crossfade: bool,
     pub service_name: String,
+    /// S1 or S2, for This device where both are found: the system whose
+    /// account the music comes from. The backend doesn't send it.
+    #[serde(skip)]
+    pub service_system: String,
     pub container_title: String,
     /// The album or playlist the queue holds alone, where the backend saw
     /// it handed over: the name Save Queue offers.

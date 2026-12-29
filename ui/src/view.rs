@@ -169,6 +169,7 @@ impl App {
                         if prose.is_empty() {
                             self.draw_side(list, fonts, style, screen);
                         }
+                        self.draw_under_title(list, fonts, style, &screen.kind);
                         if screen.kind == Kind::Queue {
                             self.draw_queue_from(list, fonts, style);
                         }
@@ -954,6 +955,19 @@ impl App {
     /// The column at a list's left: the page's own panel, or the row on
     /// the line, its picture large with its name and what is under it in
     /// full (CR300's preview). A row with no picture leaves it clear.
+    fn draw_under_title(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, kind: &Kind) {
+        let words = self.under_title(kind);
+        if words.is_empty() {
+            return;
+        }
+        let text = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(style.dim) };
+        // Info & Options has its cover close below.
+        let lines = if *kind == Kind::Info { 1 } else { 2 };
+        for (n, line) in fonts.wrap(&words, text, SIDE_LIST_AT - 14.0, lines).iter().enumerate() {
+            fonts.draw(list, line, 14.0, STATUS_H + crate::list::HEADING_H + 6.0 + n as f32 * 15.0, text);
+        }
+    }
+
     fn draw_side(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, screen: &crate::list::ListScreen) {
         let (left, width) = (21.0, SIDE_LIST_AT - 21.0 - 12.0);
         let dim = TextStyle { size: 14.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim) };

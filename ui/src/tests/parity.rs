@@ -162,6 +162,44 @@ fn the_show_on_air_on_tunein_is_added_to_my_radio_shows() {
 fn service_song(t: &mut crate::model::Transport) {
     t.media_uri = "x-sonos-http:track%3a1001.flac?sid=9&flags=8232&sn=3".into();
     t.service_id = Some(9);
+    t.service_name = "Tidewater Music".into();
+}
+
+/// How many letters are drawn between a page's title and what is below it,
+/// at the left.
+fn letters_under_the_title(app: &mut App) -> usize {
+    let mut fonts = crate::text::Fonts::new();
+    // The page before begins to fade as this one is first drawn.
+    app.draw(&mut crate::draw::DrawList::default(), &mut fonts);
+    for _ in 0..20 {
+        app.tick(0.1);
+    }
+    let mut drawn = crate::draw::DrawList::default();
+    app.draw(&mut drawn, &mut fonts);
+    drawn.cmds.iter().filter(|c| matches!(c, crate::draw::Cmd::Glyph { x, y, .. } if *x < 180 && (57..70).contains(y))).count()
+}
+
+#[test]
+fn a_line_under_the_title_names_the_service_or_the_song() {
+    let song = |t: &mut crate::model::Transport| {
+        service_song(t);
+        t.track_uri = t.media_uri.clone();
+    };
+    let (mut app, kept) = info_on_study(song, &["user-playlists"]);
+    assert_eq!(app.under_title(&Kind::Info), "Tidewater Music");
+    assert_eq!(letters_under_the_title(&mut app), "TidewaterMusic".len());
+    // Where there are two accounts, the row says whose playlist it is.
+    let account = |id: &str, name: &str| serde_json::json!({ "id": 9, "name": "Tidewater Music", "account_id": id, "nickname": name });
+    app.services = serde_json::json!([{ "household": "Sonos_SAMPLE", "in_use": [account("3", "Pat"), account("7", "Sam")] }]);
+    app.event(Event::Reply { token: kept[0].0, result: Ok(r#"{"available": true, "items": []}"#.into()) });
+    focus(&mut app, "Add Song to Tidewater Music (Pat) Playlist");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.under_title(&list(&app).kind), "Window Seat");
+    assert_eq!(letters_under_the_title(&mut app), "WindowSeat".len());
+    keys(&mut app, &[Input::Back]);
+    focus(&mut app, "Add Song to Sonos Playlist");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(app.under_title(&list(&app).kind), "Window Seat");
 }
 
 #[test]

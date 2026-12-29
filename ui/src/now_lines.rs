@@ -343,7 +343,7 @@ pub fn now_summary(tr: &Transport, say: &Say) -> (String, String) {
     }
     // A stopped station has no track, only the station it will play.
     if tr.track_uri.is_empty() && !tr.media_uri.is_empty() && station_source(tr) && !tr.container_title.is_empty() {
-        return (tr.container_title.clone(), tr.service_name.clone());
+        return (tr.container_title.clone(), service_shown(tr));
     }
     if broadcast(tr) {
         let info = if placeholder(&tr.stream_content) { String::new() } else { stream_text(&tr.stream_content, say) };
@@ -384,11 +384,17 @@ fn source_key(source: &str) -> Option<Key> {
     })
 }
 
+/// The service by its own name, with the system whose account it is where
+/// This device could be playing from either.
+pub fn service_shown(tr: &Transport) -> String {
+    if tr.service_name.is_empty() || tr.service_system.is_empty() { tr.service_name.clone() } else { format!("{} ({})", tr.service_name, tr.service_system) }
+}
+
 /// Where the music comes from: the service by its own name, else the kind
 /// of source (CR300's `source`).
 pub fn source_name(tr: &Transport, say: &Say) -> String {
     if !tr.service_name.is_empty() {
-        return tr.service_name.clone();
+        return service_shown(tr);
     }
     source_key(&tr.source).map(|k| say.t(k).to_owned()).unwrap_or_default()
 }

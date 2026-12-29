@@ -167,6 +167,8 @@ pub struct LocalMemory {
     /// played beside it.
     list_uri: String,
     list_name: String,
+    /// The speaker the list was browsed through, where that was another.
+    list_home: String,
     /// The room was playing when the app went: taken up again if it
     /// starts soon enough.
     resume: Option<LocalResume>,
@@ -252,7 +254,7 @@ fn listed<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Vec<Item>>
 /// The room's own state.
 #[derive(Default)]
 pub(crate) struct Local {
-    /// The speaker the source was browsed through, whose household's
+    /// The speaker what plays was browsed through, whose household's
     /// login fetches it.
     home: String,
     /// The list's session, which its edits, jumps and Save name.
@@ -269,6 +271,11 @@ pub(crate) struct Local {
     /// where the backend no longer holds it; empty for a list begun by
     /// "Add to Queue".
     list_from: Item,
+    /// The speaker the list was browsed through. What plays beside it may
+    /// be from the other system.
+    list_home: String,
+    /// The one a song was browsed through that is being added to the list.
+    adding: String,
     /// A station: the next track is asked of its own session.
     station: bool,
     radio_session: String,
@@ -364,6 +371,11 @@ impl Local {
 
     fn shuffled(&self) -> bool {
         self.mode.starts_with("SHUFFLE")
+    }
+
+    /// The speaker the list was browsed through.
+    fn list_room(&self) -> &str {
+        if self.list_home.is_empty() { &self.home } else { &self.list_home }
     }
 
     /// The room plays through its list, or holds one and nothing else.
@@ -627,6 +639,7 @@ impl App {
                 in_list: Some(local.in_list),
                 list_uri: local.list_from.uri.clone(),
                 list_name: local.list_from.title.clone(),
+                list_home: if local.list_home == local.home { String::new() } else { local.list_home.clone() },
                 resume: None,
             })
         });
@@ -645,6 +658,7 @@ impl App {
         if !local.url.is_empty() {
             return;
         }
+        local.list_home = if memory.list_home.is_empty() { memory.home.clone() } else { memory.list_home };
         local.home = memory.home;
         local.asked = Item { uri: memory.uri, title: memory.name, ..Item::default() };
         local.queue = memory.rows.iter().take(REMEMBERED_MOST).enumerate().map(|(i, row)| row.item(i + 1)).collect();
@@ -1073,6 +1087,7 @@ impl App {
     /// is refused leaves the room as it was.
     fn local_take(&mut self, mut answer: Answer, fresh: Option<(Item, String)>) {
         let (shown, shown_length) = self.zone(LOCAL_UUID).map(|z| (z.transport.title.clone(), model::parse_time(&z.transport.track_duration).unwrap_or(0.0))).unwrap_or_default();
+        let opened = fresh.is_some();
         let Some(local) = &mut self.local else { return };
         let pressed = std::mem::take(&mut local.next_pressed);
         // Taken up after a start: a station started again serves a new
@@ -1116,6 +1131,7 @@ impl App {
                 local.order.clear();
                 local.index = None;
                 local.list_from = item.clone();
+                local.list_home = home.clone();
             }
             local.asked = item;
             local.home = home;
@@ -1128,8 +1144,10 @@ impl App {
             local.opening = None;
             local.placing = None;
         } else if listed && !local.in_list {
-            // Back in the list from beside it: the list's own source.
+            // Back in the list from beside it: the list's own source, and
+            // the system it is from.
             local.asked = local.list_from.clone();
+            local.home = local.list_room().to_owned();
         }
         local.start.clear();
         local.held = true;
@@ -1181,10 +1199,15 @@ impl App {
         let track = answer.track.clone().unwrap_or_default();
         let station = local.station;
         let listed_any = local.in_list;
+        let home = local.home.clone();
+        let listed = listed.unwrap_or_default();
+        // The service, and its id for the track, for the rating buttons.
+        let uri = if listed.uri.is_empty() { asked.uri.clone() } else { listed.uri.clone() };
+        let sid = listed.service_id.filter(|s| *s > 0).unwrap_or_else(|| crate::info::sid_of(&uri));
+        let (named, system) = (if sid > 0 { self.service_name(sid) } else { String::new() }, self.generation_beside(&home).to_owned());
         let zone = self.local_zone();
         let t = &mut zone.transport;
         let pick = |a: &str, b: &str, c: &str| [a, b, c].into_iter().find(|s| !s.is_empty()).unwrap_or("").to_owned();
-        let listed = listed.unwrap_or_default();
         t.title = pick(&track.title, &listed.title, &asked.title);
         if t.title.is_empty() {
             t.title = answer.host.clone();
@@ -1193,9 +1216,6 @@ impl App {
         t.album = pick(&track.album, &listed.album, &asked.album);
         t.stream_content.clear();
         t.album_art_uri = pick(&track.art, &listed.art, &asked.art);
-        // The service, and its id for the track, for the rating buttons.
-        let uri = if listed.uri.is_empty() { asked.uri.clone() } else { listed.uri.clone() };
-        let sid = listed.service_id.filter(|s| *s > 0).unwrap_or_else(|| crate::info::sid_of(&uri));
         let item_id = if track.id.is_empty() { crate::info::provider_id(&uri) } else { track.id.clone() };
         t.service_id = (sid > 0).then_some(sid);
         let length = seconds(&track.duration);
@@ -1215,8 +1235,19 @@ impl App {
         t.track_uri = answer.url;
         // Named as a speaker names what it plays, for the source line: the
         // service by its own name, a list as a queue with its place, and a
-        // stream with no length as radio.
-        t.service_name = answer.service.clone();
+        // stream with no length as radio. Only the answer that opens a list
+        // or a station names the service. A song after that one is named by
+        // its own, since a list may hold songs of several.
+        t.service_system = system;
+        if opened || !answer.service.is_empty() {
+            t.service_name = answer.service.clone();
+        } else if sid > 0 {
+            if !named.is_empty() {
+                t.service_name = named;
+            }
+        } else if listed_any {
+            t.service_name.clear();
+        }
         t.source = if station || (!listed_any && length <= 0.0) {
             "radio"
         } else if listed_any {
@@ -1507,7 +1538,7 @@ impl App {
     fn local_list(&mut self, answer: Answer, song: &str) {
         let Some(local) = &mut self.local else { return };
         if !answer.reason.is_empty() && answer.queue.is_none() {
-            let home = local.home.clone();
+            let home = local.adding.clone();
             return self.local_turned_down(&answer, song, &home);
         }
         let had = !local.queue.is_empty();
@@ -1563,7 +1594,7 @@ impl App {
             return;
         }
         let session = encode(held);
-        let home = local.home.clone();
+        let home = local.list_room().to_owned();
         let token = self.next_id;
         match &step {
             Step::Jump(index) => self.local_ask(format!("/api/stream/jump?session={session}&index={index}"), Ask::Stream),
@@ -1612,7 +1643,7 @@ impl App {
         }
         let rows: Vec<serde_json::Value> = local.queue.iter().map(|i| serde_json::json!({ "uri": i.uri, "sid": i.service_id.unwrap_or(0), "sn": i.sn, "title": i.title, "artist": i.artist, "album": i.album, "art": i.art, "duration": i.duration })).collect();
         let index = local.index.map_or(-1, |i| i as i64);
-        let body = serde_json::json!({ "rows": rows, "zone": local.home, "source": local.list_from.uri, "index": index }).to_string();
+        let body = serde_json::json!({ "rows": rows, "zone": local.list_room(), "source": local.list_from.uri, "index": index }).to_string();
         local.then = Some(step);
         self.local_post("/api/stream/rebuild".to_owned(), body, Ask::Rebuilt);
     }
@@ -1625,7 +1656,7 @@ impl App {
             if matches!(step, Some(Step::Save(_))) {
                 local.saving.clear();
             }
-            let (uri, home) = (local.list_from.uri.clone(), local.home.clone());
+            let (uri, home) = (local.list_from.uri.clone(), local.list_room().to_owned());
             return self.local_turned_down(&answer, &uri, &home);
         }
         local.session = answer.session;
@@ -1639,12 +1670,12 @@ impl App {
     /// `list`: the list's source, rather than what plays beside it.
     fn local_source_again(&mut self, list: bool) {
         let Some(local) = &self.local else { return };
-        let uri = if list && !local.list_from.uri.is_empty() { &local.list_from.uri } else { &local.asked.uri };
+        let (uri, home) = if list && !local.list_from.uri.is_empty() { (&local.list_from.uri, local.list_room()) } else { (&local.asked.uri, local.home.as_str()) };
         if uri.is_empty() {
             let detail = self.t(Key::PlayerCannotPlay).to_owned();
             return self.local_refused(detail);
         }
-        let mut path = format!("/api/stream?uri={}&zone={}", encode(uri), encode(&local.home));
+        let mut path = format!("/api/stream?uri={}&zone={}", encode(uri), encode(home));
         if list && !local.start.is_empty() {
             path.push_str(&format!("&start={}", encode(&local.start)));
         }
@@ -1900,6 +1931,7 @@ impl App {
         t.album_art_uri.clear();
         t.service_id = None;
         t.service_name.clear();
+        t.service_system.clear();
         t.track_duration.clear();
         clear_format(t);
         t.track_uri = uri;
@@ -1970,10 +2002,11 @@ impl App {
 
     /// Begin a list with this, after the track playing if there is one.
     fn local_begin_list(&mut self, uri: &str, home: &str) {
-        let Some(local) = &self.local else { return };
+        let Some(local) = &mut self.local else { return };
         let lone = !local.station && !local.url.is_empty() && local.url != REMEMBERED && local.fm().is_none();
         let now = if lone { local.asked.uri.clone() } else { String::new() };
-        let body = serde_json::json!({ "uri": uri, "zone": home, "now_uri": now, "now_zone": home }).to_string();
+        let body = serde_json::json!({ "uri": uri, "zone": home, "now_uri": now, "now_zone": local.home }).to_string();
+        local.list_home = home.to_owned();
         self.local_post("/api/stream/queue".to_owned(), body, Ask::List);
     }
 
@@ -1988,7 +2021,11 @@ impl App {
         let home = Some(text("from_zone")).filter(|z| !z.is_empty()).unwrap_or_else(|| self.browse_room());
         let Some(local) = &mut self.local else { return };
         if flag("enqueue") {
-            local.home = home.clone();
+            local.adding = home.clone();
+            // What plays stays with the speaker it came by.
+            if local.url.is_empty() {
+                local.home = home.clone();
+            }
             let next = flag("next");
             // A list the room only remembers is added to as well: its
             // session is made again first.
@@ -2148,6 +2185,87 @@ mod tests {
         assert_eq!(app.controlled().unwrap().transport.track_number, 1);
         app.local_command("seek", r#"{"track":2}"#);
         assert!(matches!(&app.take_requests()[0], Request::Get { path, .. } if path == "/api/stream/jump?session=s1&index=1"));
+    }
+
+    /// As `app`, in a house with an S1 and an S2 system.
+    fn two_systems() -> App {
+        let mut app = app();
+        let system = |id: &str, generation: &str, room: &str| model::Household { id: id.into(), generation: generation.into(), zone_uuids: vec![room.into()], ..Default::default() };
+        app.state.households = vec![system("Sonos_ONE", "S1", "RINCON_ONE"), system("Sonos_TWO", "S2", "RINCON_TWO")];
+        app.services = serde_json::json!([{ "household": "Sonos_ONE", "in_use": [{ "id": 9, "name": "Tidewater Music" }, { "id": 12, "name": "Harbor Music" }] }]);
+        app
+    }
+
+    /// There, with an album of the first's playing.
+    fn an_album_of_s1() -> App {
+        let mut app = two_systems();
+        app.local_command("source", r#"{"uri":"x-rincon-cpcontainer:album?sid=9","title":"Album","from_zone":"RINCON_ONE"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/a","service":"Tidewater Music","session":"s1","index":0,"queue":[{"title":"One","sid":9},{"title":"Two","sid":9},{"title":"Three","sid":12},{"title":"Four","uri":"x-file-cifs://share/four.mp3"}]}"#);
+        app
+    }
+
+    fn goes_to(app: &mut App, index: usize) {
+        app.local_command("seek", &format!(r#"{{"track":{}}}"#, index + 1));
+        answer(app, &format!(r#"{{"url":"/api/stream/audio/{index}","session":"s1","index":{index}}}"#));
+    }
+
+    #[test]
+    fn every_song_of_a_list_is_named_by_its_own_service() {
+        let mut app = an_album_of_s1();
+        assert_eq!(app.source_name(), "Tidewater Music (S1)");
+        // Only the answer that opened the list said the service.
+        for (index, name) in [(1, "Tidewater Music (S1)"), (2, "Harbor Music (S1)"), (3, "Queue"), (0, "Tidewater Music (S1)")] {
+            goes_to(&mut app, index);
+            assert_eq!(app.source_name(), name, "song {index}");
+        }
+        // It is remembered as it is called, and whose it is goes without
+        // saying in a house of one system.
+        assert_eq!(app.settings.local_last.as_ref().unwrap().service, "Tidewater Music");
+        app.state.households.pop();
+        goes_to(&mut app, 1);
+        assert_eq!(app.source_name(), "Tidewater Music");
+        // With the services not read yet, it keeps the name it had.
+        app.services = serde_json::Value::Null;
+        goes_to(&mut app, 0);
+        assert_eq!(app.source_name(), "Tidewater Music");
+    }
+
+    #[test]
+    fn a_list_stays_with_the_system_it_came_from() {
+        let mut app = an_album_of_s1();
+        // A station of the other system's plays beside it.
+        app.local_command("source", r#"{"uri":"x-sonosapi-radio:s1?sid=9","title":"Mix","from_zone":"RINCON_TWO"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/r","service":"Tidewater Music","session":"r1","track":{"title":"Air","duration":200}}"#);
+        assert_eq!(app.source_name(), "Tidewater Music (S2)");
+        let memory = app.settings.local_last.clone().unwrap();
+        assert_eq!((memory.home.as_str(), memory.list_home.as_str()), ("RINCON_TWO", "RINCON_ONE"));
+        goes_to(&mut app, 1);
+        assert_eq!(app.source_name(), "Tidewater Music (S1)");
+        assert_eq!(app.local.as_ref().unwrap().home, "RINCON_ONE", "its rating is asked for there");
+        assert_eq!(app.settings.local_last.as_ref().unwrap().list_home, "", "said once");
+        // A song of the other system's goes into the list, and what plays
+        // stays with its own.
+        app.local_command("source", r#"{"uri":"x-sonos-http:song?sid=9","title":"Song","from_zone":"RINCON_TWO","enqueue":true}"#);
+        let sent = app.take_requests();
+        let Some(Request::PostFor { token, body, .. }) = sent.first() else { panic!("{sent:?}") };
+        assert!(body.contains(r#""zone":"RINCON_TWO""#), "{body}");
+        assert_eq!(app.local.as_ref().unwrap().home, "RINCON_ONE");
+        // Its session is gone: the list is made again where it came from.
+        assert!(app.local_reply(*token, &Err("gone".into())));
+        let sent = app.take_requests();
+        assert!(matches!(&sent[0], Request::PostFor { path, body, .. } if path == "/api/stream/rebuild" && body.contains(r#""zone":"RINCON_ONE""#)), "{sent:?}");
+    }
+
+    #[test]
+    fn a_list_begun_with_the_song_that_plays_asks_for_each_where_it_came_from() {
+        let mut app = two_systems();
+        app.local_command("source", r#"{"uri":"x-sonos-http:one?sid=9","title":"One","from_zone":"RINCON_ONE"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/one","service":"Tidewater Music","track":{"title":"One","duration":200}}"#);
+        app.local_command("source", r#"{"uri":"x-sonos-http:two?sid=9","title":"Two","from_zone":"RINCON_TWO","enqueue":true}"#);
+        let sent = app.take_requests();
+        let Some(Request::PostFor { path, body, .. }) = sent.iter().find(|r| matches!(r, Request::PostFor { .. })) else { panic!("{sent:?}") };
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!((path.as_str(), body["zone"].as_str(), body["now_zone"].as_str()), ("/api/stream/queue", Some("RINCON_TWO"), Some("RINCON_ONE")));
     }
 
     #[test]
