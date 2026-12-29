@@ -122,15 +122,18 @@ pub struct LocalRow {
     album: String,
     art: String,
     sid: i64,
+    /// Whose it is, where the service has more than one account.
+    sn: String,
+    duration: String,
 }
 
 impl LocalRow {
     fn of(item: &Item) -> LocalRow {
-        LocalRow { uri: item.uri.clone(), title: item.title.clone(), artist: item.artist.clone(), album: item.album.clone(), art: item.art.clone(), sid: item.service_id.unwrap_or(0) }
+        LocalRow { uri: item.uri.clone(), title: item.title.clone(), artist: item.artist.clone(), album: item.album.clone(), art: item.art.clone(), sid: item.service_id.unwrap_or(0), sn: item.sn.clone(), duration: item.duration.clone() }
     }
 
     fn item(&self, place: usize) -> Item {
-        Item { id: format!("BQ:{place}"), kind: "track".to_owned(), uri: self.uri.clone(), title: self.title.clone(), artist: self.artist.clone(), album: self.album.clone(), art: self.art.clone(), service_id: (self.sid > 0).then_some(self.sid), ..Item::default() }
+        Item { id: format!("BQ:{place}"), kind: "track".to_owned(), uri: self.uri.clone(), title: self.title.clone(), artist: self.artist.clone(), album: self.album.clone(), art: self.art.clone(), service_id: (self.sid > 0).then_some(self.sid), sn: self.sn.clone(), duration: self.duration.clone(), ..Item::default() }
     }
 }
 
@@ -213,6 +216,8 @@ struct Answer {
     url: String,
     reason: String,
     service: String,
+    /// Whose account the track is, where the service has more than one.
+    account: String,
     session: String,
     host: String,
     /// A station's playlist: every address in it, the one to play first.
@@ -291,9 +296,11 @@ pub(crate) struct Local {
     /// A station's song put back in place of the one its station served
     /// at a start (`LocalResume`) is what plays.
     retaken: bool,
-    /// The service and its id for the track playing, for its ratings.
+    /// The service and its id for the track playing, for its ratings, and
+    /// whose account it is where the service has more than one.
     sid: i64,
     item_id: String,
+    account: String,
     /// The name a save of the list is under way with.
     saving: String,
     url: String,
@@ -608,7 +615,7 @@ impl App {
                 home: local.home.clone(),
                 uri: local.asked.uri.clone(),
                 name: local.asked.title.clone(),
-                now: LocalRow { uri: local.item_id.clone(), title: t.title.clone(), artist: t.artist.clone(), album: t.album.clone(), art: t.album_art_uri.clone(), sid: local.sid },
+                now: LocalRow { uri: local.item_id.clone(), title: t.title.clone(), artist: t.artist.clone(), album: t.album.clone(), art: t.album_art_uri.clone(), sid: local.sid, sn: local.account.clone(), duration: String::new() },
                 duration: t.track_duration.clone(),
                 service: t.service_name.clone(),
                 source: t.source.clone(),
@@ -653,6 +660,7 @@ impl App {
         local.mode = memory.mode;
         local.sid = memory.now.sid;
         local.item_id = memory.now.uri;
+        local.account = memory.now.sn;
         local.url = REMEMBERED.to_owned();
         local.playing = false;
         local.held = false;
@@ -1221,6 +1229,7 @@ impl App {
         if let Some(local) = &mut self.local {
             local.sid = sid;
             local.item_id = item_id;
+            local.account = answer.account;
             local.retaken = retaken;
         }
         self.local_mark(Some(0.0));
@@ -1458,15 +1467,16 @@ impl App {
     /// Where the rating buttons are read: the service, its id for the
     /// track, and the room it was browsed through.
     pub(super) fn local_rating_path(&self) -> Option<String> {
-        let local = self.local.as_ref()?;
-        (local.sid > 0 && !local.item_id.is_empty()).then(|| format!("/api/stream/item-metadata?sid={}&item={}&zone={}", local.sid, encode(&local.item_id), encode(&local.home)))
+        let local = self.local.as_ref().filter(|l| l.sid > 0 && !l.item_id.is_empty())?;
+        let account = if local.account.is_empty() { String::new() } else { format!("&account={}", encode(&local.account)) };
+        Some(format!("/api/stream/item-metadata?sid={}&item={}&zone={}{account}", local.sid, encode(&local.item_id), encode(&local.home)))
     }
 
     /// Rate the track playing: straight to the service, as there is no
     /// speaker to rate through. A rating the service skips on moves on.
     pub(super) fn local_rate(&mut self, rating: &str, current: i64) {
         let Some(local) = &self.local else { return };
-        let body = serde_json::json!({ "sid": local.sid, "item_id": local.item_id, "rating": rating, "current": current, "zone": local.home }).to_string();
+        let body = serde_json::json!({ "sid": local.sid, "item_id": local.item_id, "rating": rating, "current": current, "zone": local.home, "account": local.account }).to_string();
         self.local_post("/api/stream/rate".to_owned(), body, Ask::Rate);
     }
 
@@ -1600,7 +1610,7 @@ impl App {
                 }
             };
         }
-        let rows: Vec<serde_json::Value> = local.queue.iter().map(|i| serde_json::json!({ "uri": i.uri, "sid": i.service_id.unwrap_or(0), "title": i.title, "artist": i.artist, "album": i.album, "art": i.art })).collect();
+        let rows: Vec<serde_json::Value> = local.queue.iter().map(|i| serde_json::json!({ "uri": i.uri, "sid": i.service_id.unwrap_or(0), "sn": i.sn, "title": i.title, "artist": i.artist, "album": i.album, "art": i.art, "duration": i.duration })).collect();
         let index = local.index.map_or(-1, |i| i as i64);
         let body = serde_json::json!({ "rows": rows, "zone": local.home, "source": local.list_from.uri, "index": index }).to_string();
         local.then = Some(step);
@@ -1880,6 +1890,7 @@ impl App {
         local.show.clear();
         local.sid = 0;
         local.item_id.clear();
+        local.account.clear();
         local.out.push(LocalOut::Tune(khz));
         let t = &mut self.local_zone().transport;
         t.title = title;
@@ -2373,10 +2384,17 @@ mod tests {
         assert_eq!(app.controlled().unwrap().transport.service_id, Some(236));
         let path = app.local_rating_path().unwrap();
         assert!(path.starts_with("/api/stream/item-metadata?sid=236&item=tr%3A42"), "{path}");
+        assert!(!path.contains("account"), "the service has only one: {path}");
         app.local_rate("1", 0);
         let sent = posted(&mut app);
         assert_eq!(sent[0].0, "/api/stream/rate");
         assert!(sent[0].1.contains(r#""item_id":"tr:42""#));
+        // With two of them, the answer says whose the track is.
+        app.local_command("source", r#"{"uri":"x-sonosapi-radio:st1?sid=236&sn=7","title":"Mix"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/k2","session":"s10","service":"Harbor Radio","account":"7","track":{"title":"Song B","id":"tr:43","duration":200}}"#);
+        assert!(app.local_rating_path().unwrap().ends_with("&account=7"));
+        app.local_rate("1", 0);
+        assert!(posted(&mut app).iter().any(|(path, body)| path == "/api/stream/rate" && body.contains(r#""account":"7""#)));
     }
 
     #[test]
@@ -2408,8 +2426,8 @@ mod tests {
     /// An album of `tracks` playing its second track, as the backend lists it.
     fn listed_album(app: &mut App, tracks: usize) {
         app.local_command("source", r#"{"uri":"x-rincon-cpcontainer:1004206calbum%3a77?sid=9","title":"Low Tide"}"#);
-        let queue: Vec<String> = (0..tracks).map(|i| format!(r#"{{"id":"BQ:{}","title":"T{i}","artist":"The Gulls","album":"Low Tide","art":"/api/art?u=a{i}","uri":"tr:{i}","sid":9}}"#, i + 1)).collect();
-        answer(app, &format!(r#"{{"url":"/api/stream/audio/a","session":"s1","service":"Harbor Music","index":1,"queue":[{}],"track":{{"title":"T1","artist":"The Gulls","album":"Low Tide","art":"/api/art?u=a1","id":"tr:1","duration":100}}}}"#, queue.join(",")));
+        let queue: Vec<String> = (0..tracks).map(|i| format!(r#"{{"id":"BQ:{}","title":"T{i}","artist":"The Gulls","album":"Low Tide","art":"/api/art?u=a{i}","uri":"tr:{i}","sid":9,"sn":"4","duration":"0:01:4{i}"}}"#, i + 1)).collect();
+        answer(app, &format!(r#"{{"url":"/api/stream/audio/a","session":"s1","service":"Harbor Music","account":"4","index":1,"queue":[{}],"track":{{"title":"T1","artist":"The Gulls","album":"Low Tide","art":"/api/art?u=a1","id":"tr:1","duration":100}}}}"#, queue.join(",")));
         app.take_local_out();
     }
 
@@ -2451,6 +2469,7 @@ mod tests {
         assert_eq!((zone.transport.track_number, zone.transport.queue_length), (2, 3));
         assert!(app.source_line().starts_with("Harbor Music"), "{}", app.source_line());
         assert_eq!(app.local_queue_rows().len(), 3);
+        assert!(app.local_rating_path().unwrap().ends_with("&account=4"), "a rating goes to the account the track is from");
         // Play: the backend is given the list again, then asked for the track.
         app.local_command("transport/play", "");
         let sent = asked(&mut app);
@@ -2459,7 +2478,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(&sent[0].2).unwrap();
         assert_eq!(body["index"], 1);
         assert_eq!(body["rows"].as_array().unwrap().len(), 3);
-        assert_eq!(body["rows"][2], serde_json::json!({ "uri": "tr:2", "sid": 9, "title": "T2", "artist": "The Gulls", "album": "Low Tide", "art": "/api/art?u=a2" }));
+        assert_eq!(body["rows"][2], serde_json::json!({ "uri": "tr:2", "sid": 9, "sn": "4", "title": "T2", "artist": "The Gulls", "album": "Low Tide", "art": "/api/art?u=a2", "duration": "0:01:42" }));
         assert!(app.local_reply(sent[0].0, &Ok(r#"{"session":"s2","index":1,"queue":[],"reason":""}"#.to_owned())));
         let sent = asked(&mut app);
         assert_eq!(sent[0].1, "/api/stream/jump?session=s2&index=1");

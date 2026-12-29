@@ -368,6 +368,10 @@ pub struct Item {
     /// A favorite album or playlist, as the service names it, to open there.
     pub browse_id: String,
     pub service_id: Option<i64>,
+    /// Whose account a row of this player's own list is, where its service
+    /// has more than one.
+    #[serde(deserialize_with = "or_default")]
+    pub sn: String,
     pub origin: String,
     /// What a service says of a book or an episode.
     #[serde(deserialize_with = "or_default")]
