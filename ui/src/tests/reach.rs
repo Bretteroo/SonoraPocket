@@ -469,6 +469,78 @@ fn another_room_taken_in_hand_soon_after_is_read_as_well() {
     assert!(!app.take_requests().iter().any(|r| matches!(r, Request::PostFor { .. })));
 }
 
+/// Awake again at Home, with the room in hand read and the words gone.
+fn back_home() -> App {
+    let mut app = on_wifi();
+    let look = wake(&mut app);
+    app.set_wifi(on(look));
+    answer(&mut app);
+    settle(&mut app);
+    assert_eq!(said(&app), NOBODY);
+    app
+}
+
+#[test]
+fn the_page_stays_once_it_is_back() {
+    // The wheel comes to rest on a room that is slow to answer.
+    let mut app = back_home();
+    straight_to(&mut app, "Hall");
+    let (token, path) = asked_room(&mut app);
+    assert_eq!(path, "/api/zones/RINCON_SAMPLE01");
+    for _ in 0..60 {
+        pass(&mut app, 0.05);
+        assert_eq!(said(&app), NOBODY, "the words do not come back for that");
+    }
+    // Only a press for it brings them, and does nothing else.
+    press(&mut app, Input::VolumeUp);
+    assert_eq!(said(&app), [Key::ReconnectingSpeakers]);
+    assert!(!app.take_requests().iter().any(commands));
+    app.event(Event::Reply { token, result: Ok(room("RINCON_SAMPLE01", |_| {})) });
+    pass(&mut app, 0.1);
+    assert_eq!(said(&app), NOBODY);
+    press(&mut app, Input::VolumeUp);
+    pass(&mut app, 0.5);
+    assert!(app.take_requests().iter().any(commands), "the next one goes out");
+}
+
+#[test]
+fn a_household_that_comes_in_otherwise_leaves_the_page_there() {
+    // The room in hand has another to lead it now, or is gone.
+    for gone in [false, true] {
+        let mut app = back_home();
+        let hand = app.room.clone();
+        let mut state: serde_json::Value = serde_json::from_str(sample::STATE).unwrap();
+        if gone {
+            state["zones"].as_array_mut().unwrap().retain(|z| z["uuid"] != hand.as_str());
+            state["groups"].as_array_mut().unwrap().retain(|g| g["coordinator"] != hand.as_str());
+        } else {
+            state["groups"].as_array_mut().unwrap().rotate_left(1);
+        }
+        app.event(Event::Snapshot(Box::new(serde_json::from_value(state).unwrap())));
+        for _ in 0..60 {
+            pass(&mut app, 0.05);
+            assert_eq!(said(&app), NOBODY, "gone: {gone}, in hand: {}", app.room);
+        }
+    }
+}
+
+#[test]
+fn pages_are_read_while_a_room_is() {
+    // A room slow to answer, and a page opened in it meanwhile.
+    let mut app = back_home();
+    straight_to(&mut app, "Hall");
+    asked_room(&mut app);
+    for row in ["Music", "Sonos Favorites"] {
+        press(&mut app, Input::Select);
+        straight_to(&mut app, row);
+    }
+    app.take_requests();
+    press(&mut app, Input::Select);
+    pass(&mut app, 0.1);
+    assert_eq!(said(&app), NOBODY);
+    assert!(app.take_requests().iter().any(|r| matches!(r, Request::Get { path, .. } if path.starts_with("/api/favorites"))), "it does not wait for the room");
+}
+
 #[test]
 fn a_grouped_room_is_read_with_the_one_that_leads_it() {
     let mut app = on_wifi();

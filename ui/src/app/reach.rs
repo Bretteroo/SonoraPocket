@@ -11,6 +11,10 @@
 //! that is about them: the network first, and then the room in hand, which is
 //! read from its speaker anew. Back puts the words away, for what the player
 //! does by itself, and a press meant for a speaker brings them up again.
+//!
+//! Once the page is back it stays. Another room taken in hand soon after is
+//! read as well before anything is sent to it, but the screen says so only
+//! where a press has to wait for that.
 
 use super::*;
 
@@ -20,7 +24,7 @@ const GONE_FOR: f32 = 1.5;
 /// Off the network for this long, the screen says how to go on without it. A
 /// wake is mostly over by then.
 const HINT_AFTER: f32 = 7.0;
-/// Reading a room is mostly over before there is anything to say of it.
+/// Reading a room is mostly over before the words need to change for it.
 const READ_SAID: f32 = 0.4;
 /// Rooms are read before anything is sent to them until the network has been
 /// back for this long. By then the stream of events has told of all of them,
@@ -310,7 +314,7 @@ impl App {
     /// After a key: where what it led to has to wait for the network, the
     /// screen says so. `from` is how many requests there were before it.
     pub(super) fn reach_waits(&mut self, from: usize) {
-        // Reading a room is short, and says so by itself where it is not.
+        // While a room is read, a page has what it needs all the same.
         if self.reach.stage != Stage::Network || self.reach_shown() {
             return;
         }
@@ -325,11 +329,14 @@ impl App {
     /// What can go out now. The rest waits, in its order, until the speakers
     /// can be reached.
     pub(super) fn reach_lets_go(&mut self) -> Vec<Request> {
+        // A page that stays while a room is read goes on being read itself.
+        let reads = self.reach.stage == Stage::Rooms && !self.reach_shown();
+        let read = |r: &Request| matches!(r, Request::Get { .. } | Request::Art { .. } | Request::Lyrics { .. });
         let requests = std::mem::take(&mut self.requests);
         if self.reaches() {
             return requests;
         }
-        let (go, wait) = requests.into_iter().partition(goes_anyway);
+        let (go, wait) = requests.into_iter().partition(|r| goes_anyway(r) || (reads && read(r)));
         self.requests = wait;
         go
     }
@@ -391,14 +398,15 @@ impl App {
 
     // ---- time ----
 
-    /// Into another stage. It is said once it has lasted a while, or at once
-    /// where the words are up already.
+    /// Into another stage. That the network is gone is said once it has lasted
+    /// a while, or at once where the words are up already. That a room is read
+    /// is said only there: words never come over a page for it by themselves.
     fn reach_turn(&mut self, stage: Stage) {
         let due = match stage {
             _ if self.reach_shown() => 0.0,
             Stage::Here => 0.0,
             Stage::Network => GONE_FOR,
-            Stage::Rooms => READ_SAID,
+            Stage::Rooms => f32::INFINITY,
         };
         let r = &mut self.reach;
         (r.stage, r.age, r.due, r.wait) = (stage, 0.0, due, 0.0);
@@ -521,7 +529,7 @@ impl App {
     pub(super) fn reach_wake(&self) -> Option<f32> {
         let r = &self.reach;
         let doubt = r.doubt.as_ref().map(|d| DOUBT - d.age);
-        let said = (r.stage != Stage::Here && r.age < r.due).then(|| r.due - r.age);
+        let said = (r.stage != Stage::Here && r.age < r.due && r.due.is_finite()).then(|| r.due - r.age);
         let read = (r.stage == Stage::Rooms).then(|| if r.wait > 0.0 || r.asked.is_none() { r.wait } else { READ_FOR - r.back.unwrap_or(READ_FOR) });
         [doubt, said, read].into_iter().flatten().map(|t| t.max(0.0)).min_by(f32::total_cmp)
     }
