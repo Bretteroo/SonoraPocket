@@ -191,7 +191,7 @@ impl Host {
             match (&self.client, request) {
                 (Some(_), Request::Post { path, body }) if self.read_only => {
                     eprintln!("not sent: POST {path} {body}");
-                    self.app.event(Event::Level { path, body, taken: true });
+                    self.app.event(Event::Answered { path, body, taken: true });
                 }
                 (Some(_), Request::Delete { path }) if self.read_only => eprintln!("not sent: DELETE {path}"),
                 (Some(_), Request::Put { path, body }) if self.read_only => eprintln!("not sent: PUT {path} {body}"),
@@ -201,7 +201,7 @@ impl Host {
                 (Some(client), request) => client.send(request),
                 // The made-up household answers reads, takes every level
                 // without a word of it, and ignores the rest.
-                (None, Request::Post { path, body }) => self.app.event(Event::Level { path, body, taken: true }),
+                (None, Request::Post { path, body }) => self.app.event(Event::Answered { path, body, taken: true }),
                 (None, Request::Get { token, path }) => {
                     let staged = self.staged(&path).map(|body| Ok(body.to_owned()));
                     if matches!(&staged, Some(Ok(body)) if body.is_empty()) {

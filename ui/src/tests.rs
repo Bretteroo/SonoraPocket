@@ -18,7 +18,9 @@ mod messages;
 mod pages;
 mod parity;
 mod reach;
+mod sending;
 mod side_words;
+mod this_device;
 
 fn app() -> App {
     // The motor's ticks are left out, so that a test sees only what the
@@ -164,7 +166,7 @@ fn select_opens_now_playing_and_only_the_volume_keys_set_the_volume() {
     // The backend's number takes over again once the speaker has answered
     // and the keys have rested, and the bar goes.
     for (path, body) in sent {
-        app.event(Event::Level { path, body, taken: true });
+        app.event(Event::Answered { path, body, taken: true });
     }
     app.tick(2.0);
     app.tick(2.0);
@@ -945,7 +947,7 @@ fn turn(app: &mut App, input: Input) {
 fn answer_levels(app: &mut App, taken: bool) -> Vec<String> {
     let sent = posts(app);
     for (path, body) in &sent {
-        app.event(Event::Level { path: path.clone(), body: body.clone(), taken });
+        app.event(Event::Answered { path: path.clone(), body: body.clone(), taken });
     }
     app.tick(0.1);
     sent.into_iter().map(|(_, body)| body).collect()
@@ -1004,7 +1006,7 @@ fn a_level_a_speaker_does_not_take_gives_way_to_its_own() {
 #[test]
 fn a_mute_a_speaker_does_not_take_is_not_shown() {
     let muted = |app: &App| -> Vec<bool> { ["RINCON_SAMPLE02", "RINCON_SAMPLE03", "RINCON_SAMPLE05"].iter().flat_map(|u| app.zone(u).map(|z| [z.muted, z.group_muted])).flatten().collect() };
-    let answer = |app: &mut App, (path, body): &(String, String), taken: bool| app.event(Event::Level { path: path.clone(), body: body.clone(), taken });
+    let answer = |app: &mut App, (path, body): &(String, String), taken: bool| app.event(Event::Answered { path: path.clone(), body: body.clone(), taken });
     // OK, while the volume of a room alone shows.
     let press = |app: &mut App, times: usize| {
         keys(app, &[Input::VolumeUp]);
@@ -1058,7 +1060,7 @@ fn a_level_is_shown_for_as_long_as_a_speaker_takes_to_answer() {
     assert_eq!(mixer_level(&app, "Loft"), 26);
     // The next step counts from it, and has an answer of its own to come.
     turn(&mut app, Input::WheelClockwise);
-    app.event(Event::Level { path: first.0, body: first.1, taken: true });
+    app.event(Event::Answered { path: first.0, body: first.1, taken: true });
     report(&mut app, "Loft", |z| z.volume = 26);
     app.tick(10.0);
     assert_eq!(mixer_level(&app, "Loft"), 28);

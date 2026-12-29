@@ -340,6 +340,8 @@ pub(crate) struct Local {
     format_later: Vec<String>,
     /// The show on air, which gives up the second line to a title.
     show: String,
+    /// The answer in hand was that something can't be played here.
+    refused: bool,
     tokens: HashMap<u64, Ask>,
     out: Vec<LocalOut>,
 }
@@ -923,10 +925,28 @@ impl App {
         self.requests.push(Request::PostFor { token, path, body });
     }
 
+    /// What has been asked, from the token `from` on, that must be answered
+    /// before the room has what it was given to play or to queue.
+    pub(super) fn local_asked(&self, from: u64) -> Vec<u64> {
+        let tokens = self.local.iter().flat_map(|l| &l.tokens);
+        tokens.filter(|(token, ask)| **token >= from && matches!(ask, Ask::Stream | Ask::List | Ask::Rebuilt | Ask::Opening | Ask::Placed)).map(|(token, _)| *token).collect()
+    }
+
     /// Whether this answer is the room's, which it then takes.
     pub(super) fn local_reply(&mut self, token: u64, result: &Result<String, String>) -> bool {
+        let from = self.next_id;
+        if !self.local_answered(token, result) {
+            return false;
+        }
+        let refused = self.local.as_mut().is_some_and(|l| std::mem::take(&mut l.refused));
+        self.own_song_answered(token, from, refused);
+        true
+    }
+
+    fn local_answered(&mut self, token: u64, result: &Result<String, String>) -> bool {
         let Some(local) = self.local.as_mut() else { return false };
         let Some(ask) = local.tokens.remove(&token) else { return false };
+        local.refused = false;
         let step = local.steps.remove(&token);
         let fresh = if local.fresh.as_ref().is_some_and(|f| f.0 == token) { local.fresh.take() } else { None };
         // A step of the session that failed: the session may be gone (the
@@ -958,7 +978,10 @@ impl App {
                 self.local_take(answer, Some((item, home)));
             }
             Ask::Placed => self.local_placed(token, answer),
-            Ask::List => self.local_list(answer),
+            Ask::List => {
+                let song = self.own_song(token);
+                self.local_list(answer, &song);
+            }
             Ask::Rebuilt => self.local_rebuilt(answer),
             Ask::Format => self.local_format(token, result),
             Ask::Title => {
@@ -984,8 +1007,44 @@ impl App {
 
     /// A source refused, in Sonora's words.
     fn local_refused(&mut self, detail: String) {
-        let title = self.t(Key::LocalCannotPlay).to_owned();
-        self.push(Kind::LocalRefused(detail), title, None);
+        self.local_cannot_play(Kind::LocalRefused(detail));
+    }
+
+    /// The page on something that can't be played here, in place of the word
+    /// that it was. It comes once, where one song after another is refused.
+    fn local_cannot_play(&mut self, page: Kind) {
+        if self.toast_timed {
+            self.put_toast_away();
+        }
+        if let Some(local) = &mut self.local {
+            local.refused = true;
+        }
+        if !matches!(self.top(), Screen::List(l) if l.kind == page) {
+            let title = self.t(Key::LocalCannotPlay).to_owned();
+            self.push(page, title, None);
+        }
+    }
+
+    /// The page saying why the backend named nothing to play. Where a
+    /// service wants a sign-in of the player's own, the page offers it, for
+    /// the account that `uri` came from. `home` is the room it was asked
+    /// for through.
+    fn local_turned_down(&mut self, answer: &Answer, uri: &str, home: &str) {
+        let household = self.system_of(home).unwrap_or_default().to_owned();
+        let sid = self.service_named(&household, &answer.service).filter(|_| answer.reason == "needs-link");
+        let Some(sid) = sid else {
+            let detail = self.refusal(answer);
+            return self.local_refused(detail);
+        };
+        // A service that signs nobody in from here plays on speakers only.
+        if self.service(&household, sid, "", false).and_then(|s| s.get("pairable")) == Some(&serde_json::Value::Bool(false)) {
+            let detail = strings::fill(self.t(Key::LocalServiceRefused), &[("service", &answer.service)]);
+            return self.local_refused(detail);
+        }
+        let named = if crate::info::sid_of(uri) == sid { crate::info::account_of(uri) } else { "" };
+        let held = self.accounts_held(&household, sid).into_iter().find(|a| !a.is_empty() && a == named);
+        let account = held.unwrap_or_else(|| self.account_here(&household, sid));
+        self.local_cannot_play(Kind::LocalNeedsLink { service: answer.service.clone(), household, sid, account });
     }
 
     fn refusal(&self, answer: &Answer) -> String {
@@ -1033,8 +1092,8 @@ impl App {
             if answer.reason == "ended" {
                 return self.local_stopped();
             }
-            let detail = self.refusal(&answer);
-            return self.local_refused(detail);
+            let (item, home) = fresh.unwrap_or_else(|| (local.asked.clone(), local.home.clone()));
+            return self.local_turned_down(&answer, &item.uri, &home);
         }
         // An album or a playlist answers with its list, and a jump in it
         // with its place; a station, a stream or a lone track with neither.
@@ -1433,13 +1492,14 @@ impl App {
         true
     }
 
-    /// An answer that is the list and where the room is in it.
-    fn local_list(&mut self, answer: Answer) {
-        if !answer.reason.is_empty() && answer.queue.is_none() {
-            let detail = self.refusal(&answer);
-            return self.local_refused(detail);
-        }
+    /// An answer that is the list and where the room is in it. `song` is what
+    /// was to be added to it, if anything was.
+    fn local_list(&mut self, answer: Answer, song: &str) {
         let Some(local) = &mut self.local else { return };
+        if !answer.reason.is_empty() && answer.queue.is_none() {
+            let home = local.home.clone();
+            return self.local_turned_down(&answer, song, &home);
+        }
         let had = !local.queue.is_empty();
         if !answer.session.is_empty() {
             local.session = answer.session.clone();
@@ -1527,7 +1587,13 @@ impl App {
         if local.queue.is_empty() {
             return match step {
                 Step::Jump(_) | Step::Next => self.local_source_again(true),
-                Step::Edit(_) => {}
+                // What is added to an empty list begins a new one.
+                Step::Edit(body) => {
+                    let edit: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    if edit["action"] == "add" {
+                        self.local_begin_list(edit["uri"].as_str().unwrap_or(""), edit["zone"].as_str().unwrap_or(""));
+                    }
+                }
                 Step::Save(_) => {
                     local.saving.clear();
                     self.event(Event::CommandFailed(String::new()));
@@ -1549,8 +1615,8 @@ impl App {
             if matches!(step, Some(Step::Save(_))) {
                 local.saving.clear();
             }
-            let detail = self.refusal(&answer);
-            return self.local_refused(detail);
+            let (uri, home) = (local.list_from.uri.clone(), local.home.clone());
+            return self.local_turned_down(&answer, &uri, &home);
         }
         local.session = answer.session;
         if let Some(step) = step {
@@ -1891,6 +1957,15 @@ impl App {
         self.dirty = true;
     }
 
+    /// Begin a list with this, after the track playing if there is one.
+    fn local_begin_list(&mut self, uri: &str, home: &str) {
+        let Some(local) = &self.local else { return };
+        let lone = !local.station && !local.url.is_empty() && local.url != REMEMBERED && local.fm().is_none();
+        let now = if lone { local.asked.uri.clone() } else { String::new() };
+        let body = serde_json::json!({ "uri": uri, "zone": home, "now_uri": now, "now_zone": home }).to_string();
+        self.local_post("/api/stream/queue".to_owned(), body, Ask::List);
+    }
+
     /// Something chosen to play, or to add to the room's list.
     fn local_source(&mut self, value: &serde_json::Value) {
         let text = |k: &str| value.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
@@ -1899,7 +1974,7 @@ impl App {
         if uri.is_empty() {
             return;
         }
-        let home = self.browse_room();
+        let home = Some(text("from_zone")).filter(|z| !z.is_empty()).unwrap_or_else(|| self.browse_room());
         let Some(local) = &mut self.local else { return };
         if flag("enqueue") {
             local.home = home.clone();
@@ -1910,11 +1985,7 @@ impl App {
                 let body = serde_json::json!({ "action": "add", "uri": uri, "zone": home, "next": next }).to_string();
                 return self.local_do(Step::Edit(body), false);
             }
-            // No list yet: one begins, headed by the track playing.
-            let lone = !local.station && !local.url.is_empty() && local.url != REMEMBERED && local.fm().is_none();
-            let now = if lone { local.asked.uri.clone() } else { String::new() };
-            let body = serde_json::json!({ "uri": uri, "zone": home, "now_uri": now, "now_zone": home }).to_string();
-            return self.local_post("/api/stream/queue".to_owned(), body, Ask::List);
+            return self.local_begin_list(&uri, &home);
         }
         // What the room has stays until the answer names something to
         // play (`local_take`): a source that is refused changes nothing.

@@ -712,10 +712,11 @@ pub enum Event {
     SceneQuiet { key: String, name: String, over: bool },
     Reply { token: u64, result: Result<String, String> },
     CommandFailed(String),
-    /// A volume or mute command was answered: the speaker took it, or it did
-    /// not, and `Failed` says why next. Of levels set in quick succession
-    /// only the last is sure to be sent, and so to be answered.
-    Level { path: String, body: String, taken: bool },
+    /// A volume, a mute, or music sent to a room was answered: the speaker
+    /// took it, or it did not, and `Failed` says why next. Of levels set in
+    /// quick succession only the last is sure to be sent, and so to be
+    /// answered.
+    Answered { path: String, body: String, taken: bool },
     /// The backend's account of a request that failed. For a request whose
     /// answer is wanted it comes just before that request's `Reply`.
     Failed(Failure),

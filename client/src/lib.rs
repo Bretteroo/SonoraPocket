@@ -211,7 +211,8 @@ fn answer(out: &Out, token: u64, path: &str, body: &str, sent: Result<ureq::Resp
 }
 
 /// Send a command. Its answer is of interest only if it failed, except for
-/// a level and a mute, which the app shows before the speaker has taken them.
+/// a level and a mute, which the app shows before the speaker has taken them,
+/// and for music, which may have more to come after it.
 fn command(agent: &ureq::Agent, base: &str, request: Request, out: &Out) {
     let (path, body, result) = match request {
         Request::Post { path, body } => {
@@ -231,8 +232,8 @@ fn command(agent: &ureq::Agent, base: &str, request: Request, out: &Out) {
     };
     let taken = result.is_ok();
     let failed = result.err().map(|error| failure(&path, error).with_body(&body));
-    if path.ends_with("/volume") || path.ends_with("/mute") {
-        out.send(Event::Level { path, body, taken });
+    if ["/volume", "/mute", "/source"].iter().any(|what| path.ends_with(what)) {
+        out.send(Event::Answered { path, body, taken });
     }
     if let Some(failed) = failed {
         out.send(Event::Failed(failed));
@@ -516,11 +517,11 @@ mod tests {
     }
 
     #[test]
-    fn the_app_hears_whether_a_level_or_a_mute_was_taken() {
+    fn the_app_hears_whether_a_level_a_mute_or_music_was_taken() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.local_addr().unwrap());
         let speaking = thread::spawn(move || {
-            for status in ["200 OK", "504 Gateway Timeout", "200 OK", "200 OK"] {
+            for status in ["200 OK", "504 Gateway Timeout", "200 OK", "200 OK", "200 OK"] {
                 let (mut stream, _) = server.accept().unwrap();
                 let _ = stream.read(&mut [0; 1024]);
                 std::io::Write::write_all(&mut stream, format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 27\r\n\r\n{{\"error\": \"speaker_silent\"}}").as_bytes()).unwrap();
@@ -533,9 +534,10 @@ mod tests {
             heard.try_iter().collect::<Vec<Event>>()
         };
         let volume = "/api/zones/RINCON_X/volume";
-        assert!(matches!(&ask(volume)[..], [Event::Level { path, body, taken: true }] if path == volume && body == "{\"level\":9}"));
-        assert!(matches!(&ask(volume)[..], [Event::Level { taken: false, .. }, Event::Failed(f)] if f.message == NO_ANSWER && f.status == 504));
-        assert!(matches!(&ask("/api/zones/RINCON_X/mute")[..], [Event::Level { taken: true, .. }]));
+        assert!(matches!(&ask(volume)[..], [Event::Answered { path, body, taken: true }] if path == volume && body == "{\"level\":9}"));
+        assert!(matches!(&ask(volume)[..], [Event::Answered { taken: false, .. }, Event::Failed(f)] if f.message == NO_ANSWER && f.status == 504));
+        assert!(matches!(&ask("/api/zones/RINCON_X/mute")[..], [Event::Answered { taken: true, .. }]));
+        assert!(matches!(&ask("/api/zones/RINCON_X/source")[..], [Event::Answered { taken: true, .. }]));
         assert!(ask("/api/zones/RINCON_X/transport/play").is_empty());
         speaking.join().unwrap();
     }

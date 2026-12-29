@@ -60,6 +60,12 @@ pub fn sid_of(uri: &str) -> i64 {
     query.split('&').find_map(|p| p.strip_prefix("sid=")).and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 
+/// The number of the account in a URI's `sn=`, or nothing.
+pub fn account_of(uri: &str) -> &str {
+    let query = uri.split_once('?').map(|(_, q)| q).unwrap_or("");
+    query.split('&').find_map(|p| p.strip_prefix("sn=")).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).unwrap_or("")
+}
+
 /// The id a service knows an item by, from the URI the speakers play it
 /// with (Sonora's providerIdOf). Stations count too.
 pub fn provider_id(uri: &str) -> String {

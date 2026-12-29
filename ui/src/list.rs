@@ -116,6 +116,9 @@ pub enum Kind {
     DoomLeave,
     /// The player itself cannot do what was asked: why.
     LocalRefused(String),
+    /// A service plays here only with a sign-in of the player's own: its
+    /// name, the system it was found on, and the account it is for there.
+    LocalNeedsLink { service: String, household: String, sid: i64, account: String },
     /// What the speakers said when they refused something, over the page
     /// it was asked from, with an OK that puts it away.
     Said(String),
@@ -308,6 +311,7 @@ impl Kind {
                 | Kind::FmRadio
                 | Kind::FmTune
                 | Kind::LocalRefused(_)
+                | Kind::LocalNeedsLink { .. }
                 | Kind::Doom
                 | Kind::DoomLeave
                 | Kind::Updates

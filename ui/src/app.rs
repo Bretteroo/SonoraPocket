@@ -460,6 +460,7 @@ mod reach;
 mod rest;
 pub use local_room::{LocalMemory, LocalOut, LocalRow, LOCAL_UUID};
 mod scene_edit;
+mod sending;
 mod usage;
 pub use usage::{Day, Usage};
 
@@ -1086,6 +1087,7 @@ pub struct App {
     /// Where the charging battery's glint is in its round, in seconds.
     glint_time: f32,
     levels: levels::Levels,
+    sending: Vec<sending::Sending>,
     pub(crate) toast: String,
     update: Update,
     /// What the version found changes, as the releases' notes say it.
@@ -1430,6 +1432,7 @@ impl App {
             volume_shown: 0.0,
             volume_rise: 0.0,
             levels: Default::default(),
+            sending: Vec::new(),
             toast: String::new(),
             update: Update::Unknown,
             update_changes: String::new(),
@@ -2172,6 +2175,7 @@ impl App {
             Kind::PowerAsk(false) => return self.t(Key::TurnOffWords).to_owned(),
             Kind::Doom | Kind::DoomLeave => return self.doom_prose(&list.kind),
             Kind::LocalRefused(detail) | Kind::Said(detail) => return detail.clone(),
+            Kind::LocalNeedsLink { service, .. } => return strings::fill(self.t(Key::LocalNeedsLink), &[("service", service)]),
             Kind::About => return self.about_prose(),
             Kind::Licenses => return crate::notices::words().to_owned(),
             Kind::UsageSent => return self.usage_sent(),
@@ -3966,6 +3970,7 @@ impl App {
             Kind::SceneQuiet => vec![Entry::new(t(Key::Yes), Action::SceneQuietEnd(true)), Entry::new(t(Key::No), Action::SceneQuietEnd(false))],
             Kind::Doom | Kind::DoomLeave => self.doom_rows(&list.kind),
             Kind::LocalRefused(_) | Kind::Said(_) => vec![Entry::new(t(Key::Ok), Action::Cancel)],
+            Kind::LocalNeedsLink { service, household, sid, account } => vec![self.sign_in_row(household.clone(), *sid, account.clone(), service), Entry::new(t(Key::Ok), Action::Cancel)],
             Kind::InfoText { .. } => Vec::new(),
             Kind::AlarmEdit
             | Kind::AlarmAdvanced
@@ -5698,7 +5703,10 @@ impl App {
                 self.show_notice(self.t(Key::CannotPlayTitle).to_owned(), words);
             }
             Event::CommandFailed(message) => self.show_notice(self.t(Key::NoticeError).to_owned(), message),
-            Event::Level { path, body, taken } => self.level_answered(&path, &body, taken),
+            Event::Answered { path, body, taken } => {
+                self.level_answered(&path, &body, taken);
+                self.song_answered(&path, &body, taken);
+            }
             Event::Failed(failure) => match failure.token {
                 Some(token) => {
                     self.failures.insert(token, failure);
@@ -6084,54 +6092,24 @@ impl App {
         if matches!(how, How::Now | How::Replace) {
             self.queue_edited = false;
         }
-        const NOW: &str = "";
         const NEXT: &str = ",\"enqueue\":true,\"next\":true";
         const END: &str = ",\"enqueue\":true";
         const REPLACE: &str = ",\"replace\":true";
-        if item.songs.is_empty() {
-            let extra = match how {
-                How::Now => NOW,
-                How::Next => NEXT,
-                How::AtEnd => END,
-                How::Replace => REPLACE,
-            };
-            self.post_source(item, extra);
-        } else {
-            // Sonora's playItems: the first song as asked, the rest queued
-            // after it in order.
-            let songs = &item.songs;
-            match how {
-                How::Now => {
-                    self.post_source(&songs[0], NOW);
-                    for song in songs[1..].iter().rev() {
-                        self.post_source(song, NEXT);
-                    }
-                }
-                How::Replace => {
-                    self.post_source(&songs[0], REPLACE);
-                    for song in &songs[1..] {
-                        self.post_source(song, END);
-                    }
-                }
-                How::Next => {
-                    for song in songs.iter().rev() {
-                        self.post_source(song, NEXT);
-                    }
-                }
-                How::AtEnd => {
-                    for song in songs {
-                        self.post_source(song, END);
-                    }
-                }
-            }
-        }
-        let key = match how {
-            How::Now => Key::PlayingNow,
-            How::Next => Key::QueuedNext,
-            How::AtEnd => Key::AddedToQueue,
-            How::Replace => Key::ReplacedQueue,
+        let songs = if item.songs.is_empty() { std::slice::from_ref(item) } else { &item.songs[..] };
+        let Some((first, rest)) = songs.split_first() else { return };
+        // The first song as asked, and the rest after it in their order.
+        let (key, sent): (Key, Vec<(&Item, &str)>) = match how {
+            How::Now => (Key::PlayingNow, std::iter::once((first, "")).chain(rest.iter().rev().map(|s| (s, NEXT))).collect()),
+            How::Replace => (Key::ReplacedQueue, std::iter::once((first, REPLACE)).chain(rest.iter().map(|s| (s, END))).collect()),
+            How::Next => (Key::QueuedNext, songs.iter().rev().map(|s| (s, NEXT)).collect()),
+            How::AtEnd => (Key::AddedToQueue, songs.iter().map(|s| (s, END)).collect()),
         };
-        self.show_toast(strings::fill(self.t(key), &[("title", &item.title)]));
+        // This player's own room has to know which speaker they were found
+        // through, though another may be in hand by the time they are sent.
+        let from = if self.is_local() { format!(",\"from_zone\":{}", json_string(&self.browse_room())) } else { String::new() };
+        let sent = sent.into_iter().map(|(song, extra)| sending::source_body(song, &format!("{extra}{from}"))).collect();
+        let words = strings::fill(self.t(key), &[("title", &item.title)]);
+        self.send_music(sent, matches!(how, How::Now | How::Replace), words);
     }
 
     /// The album or playlist page a song's menu was opened from, and the
@@ -6175,20 +6153,8 @@ impl App {
             self.zone_post("playmode", format!("{{\"mode\":\"{want}\",\"held\":true}}"));
         }
         let start = if self.is_local() { format!(",\"start\":{}", json_string(&song.id)) } else { format!(",\"start_track\":{number}") };
-        self.post_source(page, &format!(",\"replace\":true{start}"));
-        self.show_toast(strings::fill(self.t(Key::PlayingNow), &[("title", &song.title)]));
-    }
-
-    fn post_source(&mut self, item: &Item, extra: &str) {
-        let kind = if item.kind.is_empty() { &item.item_type } else { &item.kind };
-        let body = format!(
-            "{{\"uri\":{},\"metadata\":{},\"title\":{},\"kind\":{}{extra}}}",
-            json_string(&item.uri),
-            json_string(&item.metadata),
-            json_string(&item.title),
-            json_string(kind)
-        );
-        self.zone_post("source", body);
+        let words = strings::fill(self.t(Key::PlayingNow), &[("title", &song.title)]);
+        self.send_music(vec![sending::source_body(page, &format!(",\"replace\":true{start}"))], true, words);
     }
 
     fn toggle_member(&mut self, uuid: &str) {
@@ -7248,13 +7214,16 @@ impl App {
         list("available").into_iter().flatten().find(id).or_else(|| list("in_use").into_iter().flatten().find(id))
     }
 
-    /// The account a service is browsed as on a system: the one chosen in
-    /// Music where the system has it, or its only one (Sonora's
-    /// liveAccount).
-    fn account_here(&self, household: &str, sid: i64) -> String {
-        let chosen = self.service_account.get(&sid).cloned().unwrap_or_default();
-        let held: Vec<String> = self
-            .services
+    /// A service of a system by its name, which is all an answer may say.
+    fn service_named(&self, household: &str, name: &str) -> Option<i64> {
+        let system = self.services.as_array()?.iter().find(|h| h.get("household").and_then(|v| v.as_str()) == Some(household))?;
+        let listed = ["in_use", "available"].into_iter().filter_map(|k| system.get(k).and_then(|v| v.as_array())).flatten();
+        listed.into_iter().find(|s| s.get("name").and_then(|v| v.as_str()) == Some(name))?.get("id")?.as_i64()
+    }
+
+    /// The accounts a system has with a service.
+    fn accounts_held(&self, household: &str, sid: i64) -> Vec<String> {
+        self.services
             .as_array()
             .into_iter()
             .flatten()
@@ -7263,10 +7232,16 @@ impl App {
             .flatten()
             .filter(|s| s.get("id").and_then(|v| v.as_i64()) == Some(sid))
             .map(|s| s.get("account_id").map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })).unwrap_or_default())
-            .collect();
-        match held.as_slice() {
+            .collect()
+    }
+
+    /// The account a service is browsed as on a system: the one chosen in
+    /// Music where the system has it, or its only one (Sonora's
+    /// liveAccount).
+    fn account_here(&self, household: &str, sid: i64) -> String {
+        match self.accounts_held(household, sid).as_slice() {
             [only] => only.clone(),
-            _ => chosen,
+            _ => self.service_account.get(&sid).cloned().unwrap_or_default(),
         }
     }
 
@@ -7441,6 +7416,9 @@ impl App {
             (LinkStep::Remove, _) => {}
         }
         if matches!(self.link.as_ref().map(|l| &l.state), Some(LinkState::Done { .. })) {
+            // The page that asked for the sign-in has said what it had to:
+            // Done leads back to where the music was chosen.
+            self.stack.retain(|s| !matches!(s, Screen::List(l) if matches!(l.kind, Kind::LocalNeedsLink { .. })));
             self.refresh(|k| matches!(k, Kind::MyServices(_) | Kind::AvailableServices(_)));
         }
         self.refresh(|_| false);
@@ -7832,7 +7810,7 @@ impl App {
                 let kind = info.and_then(|i| i.extended.pointer("/related_play/item_type")).and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 let metadata = value.get("metadata").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 let item = Item { uri, metadata, title, kind, ..Default::default() };
-                self.post_source(&item, "");
+                self.zone_post("source", sending::source_body(&item, ""));
                 return;
             }
             InfoPart::Text => {
@@ -8252,8 +8230,13 @@ impl App {
         // Signing in to the account the page is read as, or the service's
         // only one: naming none would put another account on the speakers.
         let account = self.account_here(&household.0, sid);
-        let title = strings::fill(self.t(Key::LinkSetUp), &[("service", &name)]);
-        Some(Entry::opens(title, Kind::ServiceLink(household.0, sid, account, false)))
+        Some(self.sign_in_row(household.0, sid, account, &name))
+    }
+
+    /// The row that opens a service's sign-in, for one account of a system.
+    fn sign_in_row(&self, household: String, sid: i64, account: String, name: &str) -> Entry {
+        let title = strings::fill(self.t(Key::LinkSetUp), &[("service", name)]);
+        Entry::opens(title, Kind::ServiceLink(household, sid, account, false))
     }
 
     /// Send a change, and say how it went once the backend answers.
@@ -8315,7 +8298,7 @@ impl App {
             None if !info.track_uri.is_empty() => &info.track_uri,
             None => &info.uri,
         };
-        let raw = uri.split_once('?').and_then(|(_, q)| q.split('&').find_map(|p| p.strip_prefix("sn="))).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).unwrap_or("").to_owned();
+        let raw = crate::info::account_of(uri).to_owned();
         let system = self.system_of(&self.browse_room()).unwrap_or("").to_owned();
         let same: Vec<&serde_json::Value> = self
             .services

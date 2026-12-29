@@ -41,7 +41,7 @@ fn take_all(app: &mut App) -> Vec<Request> {
     let requests = serve(app);
     for request in &requests {
         match request {
-            Request::Post { path, body } => app.event(Event::Level { path: path.clone(), body: body.clone(), taken: true }),
+            Request::Post { path, body } => app.event(Event::Answered { path: path.clone(), body: body.clone(), taken: true }),
             Request::PostFor { token, path, .. } => read_answer(app, *token, path),
             _ => {}
         }
