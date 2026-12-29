@@ -139,16 +139,15 @@ pub fn reply(path: &str) -> Result<String, String> {
             "zones": [{"index": 3, "offset": -540, "dst": true}, {"index": 4, "offset": -480, "dst": true}, {"index": 5, "offset": -420, "dst": false}]}"#
     } else if path.starts_with("/api/library?") {
         r#"{"shares": [{"id": "S1", "path": "//nas.example/music", "title": "music"}], "pending_shares": [], "indexing": false, "index_error": "", "album_artist_option": "ITUNES", "daily_refresh": "02:00:00"}"#
-    } else if path == "/api/services" {
+    } else if path == "/api/services" || path.starts_with("/api/services?") {
+        // The lowest bit of the capabilities says that it can be searched.
         r#"{"households": [{"household": "Sonos_SAMPLE", "generation": "S2",
-          "in_use": [{"id": 254, "name": "Harbor Radio", "auth": "Anonymous", "account_id": null, "nickname": "", "sonora_linked": false, "on_system": true},
-                     {"id": 9, "name": "Tidewater Music", "auth": "AppLink", "account_id": "3", "nickname": "Pat", "sonora_linked": true, "on_system": true}],
-          "available": [{"id": 254, "name": "Harbor Radio", "auth": "Anonymous"},
-                        {"id": 9, "name": "Tidewater Music", "auth": "AppLink"},
-                        {"id": 33, "name": "Cove Podcasts", "auth": "DeviceLink"},
-                        {"id": 41, "name": "Reef Sounds", "auth": "AppLink", "pairable": false}]}]}"#
-    } else if path.starts_with("/api/services?") {
-        r#"{"households": [{"in_use": [{"id": 254, "name": "Example Radio"}]}]}"#
+          "in_use": [{"id": 254, "name": "Harbor Radio", "auth": "Anonymous", "capabilities": 513, "account_id": null, "nickname": "", "sonora_linked": false, "on_system": true},
+                     {"id": 9, "name": "Tidewater Music", "auth": "AppLink", "capabilities": 513, "account_id": "3", "nickname": "Pat", "sonora_linked": true, "on_system": true}],
+          "available": [{"id": 254, "name": "Harbor Radio", "auth": "Anonymous", "capabilities": 513},
+                        {"id": 9, "name": "Tidewater Music", "auth": "AppLink", "capabilities": 513},
+                        {"id": 33, "name": "Cove Podcasts", "auth": "DeviceLink", "capabilities": 512},
+                        {"id": 41, "name": "Reef Sounds", "auth": "AppLink", "capabilities": 513, "pairable": false}]}]}"#
     } else {
         r#"{"items": [], "total": 0}"#
     };

@@ -19,6 +19,7 @@ mod pages;
 mod parity;
 mod pictures;
 mod reach;
+mod search;
 mod sending;
 mod side_words;
 mod this_device;
@@ -268,6 +269,7 @@ fn an_s1_system_lists_tuneins_radio_with_nothing_saved_from_it() {
     app.refresh(|_| true);
     assert!(!titles(&app).contains(&"Harbor Radio"), "an S2 system lists it only when in use");
     app.state.households[0].generation = "S1".into();
+    app.services[0]["generation"] = "S1".into();
     app.refresh(|_| true);
     assert_eq!(titles(&app), ["Queue", "Update Now", "Sonos Playlists", "Sonos Favorites", "Search All Services", "Music Library", "Radio by TuneIn", "Tidewater Music", "Line-In", "Add Music Services"]);
 }
@@ -2576,10 +2578,12 @@ fn a_service_and_the_library_are_searched_by_category_from_the_wheel_keyboard() 
     serve(&mut app);
     assert_eq!(titles(&app), ["Stations", "Podcasts & Shows"], "Sonora's own words for the categories");
     keys(&mut app, &[Input::Select]);
-    assert!(matches!(app.top(), Screen::Entry(_)));
+    let Screen::Entry(entry) = app.top() else { panic!("the keyboard") };
+    assert_eq!((entry.title.as_str(), entry.label.as_str()), ("Harbor Radio", "Stations Search"), "under the source's own heading");
     keys(&mut app, &[Input::Select, Input::PlayPause]);
     let asked = serve(&mut app);
     assert!(matches!(&asked[0], Request::Get { path, .. } if path.contains("/search?") && path.contains("term=q&category=stations")));
+    assert_eq!(list(&app).title, "Search Harbor Radio");
     assert_eq!(titles(&app), ["Harbor FM", "Lighthouse Talk"]);
     keys(&mut app, &[Input::Select]);
     assert_eq!(titles(&app), ["Play Now", "Info & Options"], "a station found plays and nothing else");
@@ -2807,13 +2811,12 @@ fn a_music_service_is_added_with_the_code_shown_and_removed_once_asked() {
     });
     app.event(Event::Reply { token: removed.expect("the service is removed"), result: Ok("{}".into()) });
     // My Services is asked again, and the service is gone from the answer.
-    let without = sample::reply("/api/services").unwrap().replace(r#",
-                     {"id": 9, "name": "Tidewater Music", "auth": "AppLink", "account_id": "3", "nickname": "Pat", "sonora_linked": true, "on_system": true}"#, "");
-    assert_ne!(without, sample::reply("/api/services").unwrap(), "the sample changed");
+    let mut without: serde_json::Value = serde_json::from_str(&sample::reply("/api/services").unwrap()).unwrap();
+    without["households"][0]["in_use"].as_array_mut().unwrap().retain(|s| s["id"] != 9);
     for request in app.take_requests() {
         if let Request::Get { token, path } = request {
             assert_eq!(path, "/api/services");
-            app.event(Event::Reply { token, result: Ok(without.clone()) });
+            app.event(Event::Reply { token, result: Ok(without.to_string()) });
         }
     }
     assert_eq!(titles(&app), ["Done"]);
@@ -2941,10 +2944,10 @@ fn search_all_services_asks_each_and_lists_what_each_found() {
     serve(&mut app);
     serve(&mut app);
     let rows = titles(&app);
-    assert!(rows.starts_with(&["Example Radio", "Harbor FM", "Lighthouse Talk", "More from Example Radio"]), "{rows:?}");
-    focus(&mut app, "More from Example Radio");
+    assert_eq!(rows, ["Harbor Radio", "Harbor FM", "Lighthouse Talk", "More from Harbor Radio"], "one that found nothing is left out");
+    focus(&mut app, "More from Harbor Radio");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).title, "Search Example Radio");
+    assert_eq!(list(&app).title, "Search Harbor Radio");
 }
 
 #[test]

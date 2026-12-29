@@ -218,6 +218,8 @@ struct Answer {
     url: String,
     reason: String,
     service: String,
+    /// The service the track is from, by its number.
+    sid: Option<i64>,
     /// Whose account the track is, where the service has more than one.
     account: String,
     session: String,
@@ -754,6 +756,11 @@ impl App {
     /// The room a listing is fetched through: the room in hand, or for
     /// the player itself a speaker of the household it last played from.
     pub(crate) fn browse_room(&self) -> String {
+        // An alarm's music is chosen from what the room it is for can play,
+        // while that room is there.
+        if let Some(form) = self.alarm_form.as_ref().filter(|form| self.zone(&form.room).is_some() && self.picking_alarm_music()) {
+            return form.room.clone();
+        }
         if !self.is_local() {
             return self.controlled().map(|z| z.uuid.clone()).unwrap_or_else(|| self.room.clone());
         }
@@ -1201,9 +1208,11 @@ impl App {
         let listed_any = local.in_list;
         let home = local.home.clone();
         let listed = listed.unwrap_or_default();
-        // The service, and its id for the track, for the rating buttons.
+        // The service, and its id for the track, for the rating buttons. A
+        // track of a list or a station says which it is from; the address
+        // that began the list may name another, or none.
         let uri = if listed.uri.is_empty() { asked.uri.clone() } else { listed.uri.clone() };
-        let sid = listed.service_id.filter(|s| *s > 0).unwrap_or_else(|| crate::info::sid_of(&uri));
+        let sid = [answer.sid, listed.service_id].into_iter().flatten().find(|s| *s > 0).unwrap_or_else(|| crate::info::sid_of(&uri));
         let (named, system) = (if sid > 0 { self.service_name(sid) } else { String::new() }, self.generation_beside(&home).to_owned());
         let zone = self.local_zone();
         let t = &mut zone.transport;
@@ -1235,9 +1244,9 @@ impl App {
         t.track_uri = answer.url;
         // Named as a speaker names what it plays, for the source line: the
         // service by its own name, a list as a queue with its place, and a
-        // stream with no length as radio. Only the answer that opens a list
-        // or a station names the service. A song after that one is named by
-        // its own, since a list may hold songs of several.
+        // stream with no length as radio. An answer that says nothing of the
+        // service leaves the song to be named by its row's, since a list may
+        // hold songs of several.
         t.service_system = system;
         if opened || !answer.service.is_empty() {
             t.service_name = answer.service.clone();
@@ -2228,6 +2237,20 @@ mod tests {
         app.services = serde_json::Value::Null;
         goes_to(&mut app, 0);
         assert_eq!(app.source_name(), "Tidewater Music");
+    }
+
+    #[test]
+    fn a_song_is_of_the_service_its_answer_names() {
+        // A mix saved from one service that plays songs of another's, first
+        // to last: they are named so, and rated there.
+        let mut app = two_systems();
+        app.local_command("source", r#"{"uri":"x-rincon-cpcontainer:mix?sid=9","title":"Mix","from_zone":"RINCON_ONE"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/a","service":"Harbor Music","sid":12,"session":"s1","index":0,"queue":[{"title":"One"},{"title":"Two"}]}"#);
+        let of = |app: &App| (app.source_name(), app.local.as_ref().unwrap().sid);
+        assert_eq!(of(&app), ("Harbor Music (S1)".to_owned(), 12));
+        app.local_command("seek", r#"{"track":2}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/b","service":"Tidewater Music","sid":9,"session":"s1","index":1}"#);
+        assert_eq!(of(&app), ("Tidewater Music (S1)".to_owned(), 9));
     }
 
     #[test]

@@ -45,7 +45,7 @@ fn words_in_place_of_rows_stay_inside_the_row_they_are_in() {
     let mut tallest = 0.0f32;
     for left in [0.0, 180.0, 184.0, 244.0] {
         let mut say = |words: &str| -> usize {
-            let mut list = ListScreen::new(1, Kind::Services, String::new());
+            let mut list = ListScreen::new(1, Kind::Favorites, String::new());
             list.message = words.to_owned();
             let mut frame = DrawList::default();
             list.draw_from(&mut frame, &mut fonts, style, &Default::default(), |_| Arrival::Coming, left, w, h, "", "");
@@ -408,7 +408,7 @@ fn a_search_of_every_service_says_that_it_is_still_going() {
         app.take_requests().into_iter().filter_map(|r| match r { Request::Get { token, path } if path.starts_with(start) => Some(token), _ => None }).collect()
     };
     let asked = get(&mut app, "/api/services?");
-    answer(&mut app, asked[0], r#"{"households": [{"in_use": [{"id": 254, "name": "Example Radio"}, {"id": 9, "name": "Tidewater Music"}]}]}"#);
+    answer(&mut app, asked[0], r#"{"households": [{"household": "Sonos_SAMPLE", "in_use": [{"id": 254, "name": "Example Radio", "capabilities": 1}, {"id": 9, "name": "Tidewater Music", "capabilities": 1}]}]}"#);
     let asked = get(&mut app, "/api/services/");
     assert_eq!(asked.len(), 2);
     let found = r#"{"categories": [{"id": "stations", "items": [{"id": "s1", "title": "Harbor FM"}]}]}"#;
@@ -424,14 +424,21 @@ fn a_search_that_finds_nothing_names_what_it_searched() {
     let mut app = app();
     let token = open_service(&mut app);
     answer(&mut app, token, r#"{"items": [{"id": "a", "title": "Glass Harbor", "is_container": true}], "total": 1}"#);
-    app.act(Action::Open(Kind::SearchBy(Some(9)), "Search".into()), Kind::Rooms);
-    let asked = asked_token(&app.take_requests());
-    answer(&mut app, asked, r#"{"available": [{"id": "albums", "title": "Albums"}, {"id": "tracks", "title": "Tracks"}]}"#);
-    for (category, said) in [("albums", "Albums"), ("", "Tidewater Music")] {
-        app.act(Action::Open(Kind::SearchResults { sid: Some(9), category: category.into(), term: "tide".into() }, "tide".into()), Kind::Rooms);
+    let kinds = r#"{"available": [{"id": "albums", "title": "Albums"}, {"id": "tracks", "title": "Tracks"}]}"#;
+    // By a kind of thing; and where there is none to choose, all there is.
+    for (kinds, said) in [(kinds, "Albums"), (r#"{"available": []}"#, "Tidewater Music")] {
+        app.act(Action::Open(Kind::SearchBy(Some(9)), "Search".into()), Kind::Rooms);
+        let asked = asked_token(&app.take_requests());
+        answer(&mut app, asked, kinds);
+        if matches!(app.top(), Screen::List(_)) {
+            keys(&mut app, &[Input::Select]);
+        }
+        let Some(Screen::Entry(entry)) = app.stack_top_mut() else { panic!("the keyboard") };
+        entry.text = "tide".into();
+        keys(&mut app, &[Input::PlayPause]);
         let asked = asked_token(&app.take_requests());
         answer(&mut app, asked, r#"{"categories": []}"#);
         assert_eq!(list(&app).message, format!("No results found in {said}. Please retype, or try a different category."));
-        keys(&mut app, &[Input::Back]);
+        keys(&mut app, &[Input::Back, Input::Back]);
     }
 }

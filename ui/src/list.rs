@@ -53,7 +53,6 @@ pub enum Kind {
     SavedRadio,
     LibraryRoot,
     Browse(String),
-    Services,
     Service { sid: i64, item: String },
     /// How to play one item.
     ItemMenu,
@@ -331,8 +330,16 @@ impl Kind {
     pub fn fetched(&self) -> bool {
         matches!(
             self,
-            Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Services | Kind::Service { .. } | Kind::Alarms | Kind::SearchResults { .. } | Kind::PlaylistPick | Kind::ServicePlaylists(_) | Kind::PickCity(_) | Kind::Scenes | Kind::MyServices(_) | Kind::AvailableServices(_)
+            Kind::Queue | Kind::Favorites | Kind::Playlists | Kind::SavedRadio | Kind::Browse(_) | Kind::Service { .. } | Kind::Alarms | Kind::SearchResults { .. } | Kind::PlaylistPick | Kind::ServicePlaylists(_) | Kind::PickCity(_) | Kind::Scenes | Kind::MyServices(_) | Kind::AvailableServices(_)
         ) || matches!(self, Kind::SearchBy(Some(_)))
+    }
+
+    /// The music service whose page it is, read as one of its accounts.
+    pub fn service(&self) -> Option<i64> {
+        match self {
+            Kind::Service { sid, .. } | Kind::SearchBy(Some(sid)) | Kind::SearchResults { sid: Some(sid), .. } => Some(*sid),
+            _ => None,
+        }
     }
 }
 
@@ -1167,6 +1174,8 @@ pub struct ListScreen {
     pub id: u64,
     pub kind: Kind,
     pub title: String,
+    /// On a music service's page, the account it is read as.
+    pub account: String,
     pub entries: Vec<Entry>,
     pub drum: Drum,
     /// A fetch is out and nothing is shown yet.
@@ -1218,6 +1227,7 @@ impl ListScreen {
             id,
             kind,
             title,
+            account: String::new(),
             entries: Vec::new(),
             drum: Drum::new(0),
             loading: false,

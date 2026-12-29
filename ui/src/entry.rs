@@ -8,6 +8,7 @@
 //! accented forms over it.
 
 use crate::draw::{DrawList, Rect};
+use crate::drum::BASELINE_SHIFT;
 use crate::list::{Tells, HEADING_H, STATUS_H};
 use crate::style::Style;
 use crate::text::{Fonts, TextStyle};
@@ -361,8 +362,8 @@ impl EntryScreen {
 
     pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, w: f32, h: f32) {
         let heading = TextStyle { size: 19.0, weight: 400, color: style.ink };
-        let title = fonts.fit(&self.title, heading, w - 32.0);
-        fonts.draw(list, &title, 18.0, STATUS_H + 22.0, heading);
+        let title = fonts.fit(&self.title, heading, w - 30.0);
+        fonts.draw(list, &title, 14.0, STATUS_H + HEADING_H / 2.0 + 19.0 * BASELINE_SHIFT, heading);
 
         // The line typed on: what is wanted, faint, until something is
         // typed; a password a dot a letter.

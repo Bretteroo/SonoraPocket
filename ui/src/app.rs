@@ -3,7 +3,7 @@
 //! The app: its state, what input and backend events do to it, and what it
 //! asks of the backend in return.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -459,6 +459,7 @@ mod rest;
 pub use local_room::{LocalMemory, LocalOut, LocalRow, LOCAL_UUID};
 use pictures::COVER_FADE;
 mod scene_edit;
+mod search;
 mod sending;
 mod usage;
 pub use usage::{Day, Usage};
@@ -558,6 +559,9 @@ pub struct Settings {
     /// What the player itself last played, shown again, paused, when the
     /// app starts.
     pub local_last: Option<LocalMemory>,
+    /// The account last used with a service of which a system has several,
+    /// as "system:service".
+    pub service_accounts: BTreeMap<String, String>,
     /// The tick on each button press: "off", "light" or "strong".
     pub haptics: String,
 }
@@ -597,6 +601,7 @@ impl Default for Settings {
             local_output: String::new(),
             fm_stations: Vec::new(),
             local_last: None,
+            service_accounts: BTreeMap::new(),
             haptics: "light".to_owned(),
         }
     }
@@ -724,7 +729,6 @@ struct Said {
 enum Fetch {
     Page,
     Whole,
-    Services,
     Alarms,
     /// What a service can be searched by.
     Categories(i64),
@@ -735,14 +739,15 @@ enum Fetch {
     ServiceAdmin,
 }
 
-/// The library's categories that can be searched, as its root lists them;
-/// Folders is a share listing, not a searchable container.
+/// The library's categories that can be searched, named and in the order CR300
+/// has them. The artists are those its list of them holds, not everyone on a
+/// song; Folders is a share listing, not a searchable container.
 const LIBRARY_SEARCH: [(Key, &str); 6] = [
-    (Key::Artists, "A:ARTIST"),
+    (Key::Artists, "A:ALBUMARTIST"),
     (Key::Albums, "A:ALBUM"),
-    (Key::Songs, "A:TRACKS"),
     (Key::Genres, "A:GENRE"),
     (Key::Composers, "A:COMPOSER"),
+    (Key::Songs, "A:TRACKS"),
     (Key::ImportedPlaylists, "A:PLAYLISTS"),
 ];
 
@@ -790,14 +795,14 @@ pub struct App {
     tried: Option<usize>,
     /// The last thing asked to play, and how long ago.
     play_guard: Option<(String, f32)>,
-    /// The source and category the search keyboard searches.
-    search_target: Option<(Option<i64>, String)>,
-    /// Search All Services: whether the keyboard is for it, each service's
-    /// first finds as they come (its place, id, name, finds), and the reads
-    /// awaited.
+    /// The source the search keyboard searches, the kind of thing looked for,
+    /// and that kind in words; both empty for everything there is.
+    search_target: Option<(Option<i64>, String, String)>,
+    /// Search All Services: whether the keyboard is for it, what each
+    /// service found as it comes, and the reads awaited.
     search_all: bool,
-    all_found: Vec<(usize, i64, String, Vec<Item>)>,
-    all_tokens: HashMap<u64, Option<(usize, i64, String)>>,
+    all_found: Vec<search::Section>,
+    all_tokens: HashMap<u64, Option<search::Section>>,
     /// The household's alarms, as last read.
     alarms: Vec<model::Alarm>,
     /// The alarm being made or changed, whether it has been changed, and
@@ -893,8 +898,6 @@ pub struct App {
     /// The sleep timer of the room in hand: seconds left when read, and
     /// when (seconds since 1970); and the read awaited.
     sleep_left: Option<(i64, i64)>,
-    /// The account each service is browsed as, as last chosen in Music.
-    service_account: HashMap<i64, String>,
     /// The request for the services in use, made as Music opens.
     services_token: Option<u64>,
     /// The backend has said that they changed.
@@ -1341,7 +1344,6 @@ impl App {
             save_over: Vec::new(),
             save_over_token: None,
             sleep_left: None,
-            service_account: HashMap::new(),
             services_token: None,
             services_told: false,
             services_age: 0.0,
@@ -1514,7 +1516,7 @@ impl App {
         };
         app.settings.style %= style::ALL.len();
         app.room = app.settings.room.clone();
-        let rooms = app.new_list(Kind::Rooms, String::new());
+        let rooms = app.new_list(Kind::Rooms, String::new(), String::new());
         app.stack.push(Screen::List(rooms));
         app.wear();
         // Coming on: a buzz in the hand, and the name over the screen. Its
@@ -2179,7 +2181,7 @@ impl App {
             Kind::ServiceMenu(..) => return self.t(Key::SelectFollowing).to_owned(),
             Kind::SaveQueueHow => return self.t(Key::QueueChooseName).to_owned(),
             Kind::SaveQueueAsk(_, title) => return strings::fill(self.t(Key::QueueSaveOverAsk), &[("name", title)]),
-            Kind::SearchAll(_) if self.all_tokens.is_empty() && self.all_found.iter().all(|(.., items)| items.is_empty()) => return self.t(Key::SearchAllNone).to_owned(),
+            Kind::SearchAll(_) if self.all_tokens.is_empty() && self.all_found.iter().all(|s| s.rows.is_empty()) => return self.t(Key::SearchAllNone).to_owned(),
             Kind::PowerAsk(true) => return self.t(Key::RestartText).to_owned(),
             Kind::PowerAsk(false) => return self.t(Key::TurnOffWords).to_owned(),
             Kind::Doom | Kind::DoomLeave => return self.doom_prose(&list.kind),
@@ -2376,10 +2378,7 @@ impl App {
         let zone = encode(&self.browse_room());
         let path = match &list.kind {
             Kind::Browse(id) if id.starts_with("A:") && id.len() > 2 => format!("/api/browse/letters?object_id={}&zone={zone}", encode(id)),
-            Kind::Service { sid, item } => {
-                let account = self.service_account.get(sid).map(|a| format!("&account={}", encode(a))).unwrap_or_default();
-                format!("/api/services/{sid}/letters?item={}&zone={zone}{account}", encode(item))
-            }
+            Kind::Service { sid, item } => format!("/api/services/{sid}/letters?item={}&zone={zone}{}", encode(item), search::as_account(&list.account)),
             _ => return,
         };
         let token = self.next_id;
@@ -3537,10 +3536,11 @@ impl App {
 
     // ---- lists ----
 
-    fn new_list(&mut self, kind: Kind, title: String) -> ListScreen {
+    fn new_list(&mut self, kind: Kind, title: String, account: String) -> ListScreen {
         let id = self.next_id;
         self.next_id += 1;
         let mut list = ListScreen::new(id, kind, title);
+        list.account = account;
         if list.kind.fetched() {
             list.loading = true;
             self.fetch(&mut list, 0);
@@ -3802,23 +3802,7 @@ impl App {
                 Entry::opens(t(Key::AvailableServices), Kind::AvailableServices(household.clone())),
             ],
             Kind::Library(household) => self.library_rows(household),
-            Kind::SearchAll(term) => {
-                let mut rows = Vec::new();
-                for (_, sid, name, items) in self.all_found.iter().filter(|(.., items)| !items.is_empty()) {
-                    let mut head = Entry::new(name.clone(), Action::None).bare();
-                    head.dim = true;
-                    rows.push(head);
-                    rows.extend(items.iter().map(|item| self.item_entry(item.clone(), Some(*sid), None)));
-                    let more = strings::fill(t(Key::MoreFrom), &[("service", name)]);
-                    let title = strings::fill(t(Key::SearchService), &[("service", name)]);
-                    rows.push(Entry::opens(more, Kind::SearchResults { sid: Some(*sid), category: String::new(), term: term.clone() }).with(Action::Open(Kind::SearchResults { sid: Some(*sid), category: String::new(), term: term.clone() }, title)).bare());
-                }
-                // The other services have yet to answer.
-                if !rows.is_empty() && !self.all_tokens.is_empty() {
-                    rows.push(Entry::waits(t(Key::Loading)));
-                }
-                rows
-            }
+            Kind::SearchAll(term) => self.section_rows(term),
             Kind::TimeSystems => self
                 .state
                 .households
@@ -4584,29 +4568,26 @@ impl App {
             return;
         }
         let zone = encode(&self.browse_room());
+        let account = search::as_account(&list.account);
         let (path, fetch) = match &list.kind {
             Kind::Queue => (format!("/api/queue/{zone}?start={start}&count={PAGE}"), Fetch::Page),
             Kind::Browse(id) => (format!("/api/browse?object_id={}&zone={zone}&start={start}&count={PAGE}", encode(id)), Fetch::Page),
-            Kind::Service { sid, item } => {
-                let account = self.service_account.get(sid).map(|a| format!("&account={}", encode(a))).unwrap_or_default();
-                (format!("/api/services/{sid}/browse?zone={zone}&item={}&index={start}&count={PAGE}{account}", encode(item)), Fetch::Page)
-            }
+            Kind::Service { sid, item } => (format!("/api/services/{sid}/browse?zone={zone}&item={}&index={start}&count={PAGE}{account}", encode(item)), Fetch::Page),
             Kind::Favorites => (format!("/api/favorites?zone={zone}"), Fetch::Whole),
             Kind::Playlists => (format!("/api/playlists?zone={zone}"), Fetch::Whole),
             Kind::SavedRadio => (format!("/api/radio?zone={zone}"), Fetch::Whole),
-            Kind::Services => (format!("/api/services?zone={zone}"), Fetch::Services),
             Kind::Alarms => (format!("/api/alarms?zone={zone}"), Fetch::Alarms),
             Kind::PlaylistPick => (format!("/api/playlists?zone={zone}"), Fetch::Whole),
             Kind::ServicePlaylists(sid) => {
-                let of = self.info.as_ref().map(|i| i.account.as_str()).filter(|a| !a.is_empty()).map(|a| format!("&account={}", encode(a))).unwrap_or_default();
+                let of = search::as_account(self.info.as_ref().map_or("", |i| &i.account));
                 (format!("/api/services/{sid}/user-playlists?zone={zone}{of}"), Fetch::Whole)
             }
             Kind::PickCity(item) => (format!("/api/services/254/browse?zone={zone}&item={}&index={start}&count={PAGE}", encode(item)), Fetch::Page),
             Kind::Scenes => ("/api/scenes".to_owned(), Fetch::Scenes),
             Kind::MyServices(_) | Kind::AvailableServices(_) => ("/api/services".to_owned(), Fetch::ServiceAdmin),
-            Kind::SearchBy(Some(sid)) => (format!("/api/services/{sid}/search?zone={zone}&term="), Fetch::Categories(*sid)),
+            Kind::SearchBy(Some(sid)) => (format!("/api/services/{sid}/search?zone={zone}&term={account}"), Fetch::Categories(*sid)),
             Kind::SearchResults { sid: Some(sid), category, term } => {
-                (format!("/api/services/{sid}/search?zone={zone}&term={}&category={}&count=30", encode(term), encode(category)), Fetch::Found)
+                (format!("/api/services/{sid}/search?zone={zone}&term={}&category={}&count=30{account}", encode(term), encode(category)), Fetch::Found)
             }
             // The library answers a browse of "<category>:<words>" with the matches.
             Kind::SearchResults { sid: None, category, term } => {
@@ -4735,65 +4716,8 @@ impl App {
             }
             return;
         }
-        if let Some(step) = self.all_tokens.remove(&token) {
-            let value = result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).unwrap_or_default();
-            match step {
-                // The services of the room's system: each is asked at once.
-                None => {
-                    let term = self.stack.iter().rev().find_map(|s| match s {
-                        Screen::List(l) => match &l.kind {
-                            Kind::SearchAll(term) => Some(term.clone()),
-                            _ => None,
-                        },
-                        _ => None,
-                    });
-                    let Some(term) = term else { return };
-                    let services: model::Services = serde_json::from_value(value).unwrap_or_default();
-                    // Each system's services are searched through its own
-                    // speakers.
-                    let room = self.browse_room();
-                    let mut zones = Vec::new();
-                    let mut listed = Vec::new();
-                    for h in services.households {
-                        let zone = encode(&self.system_room(&h.household).unwrap_or_else(|| room.clone()));
-                        let services = h.listed();
-                        zones.extend(std::iter::repeat_n(zone, services.len()));
-                        listed.extend(services);
-                    }
-                    for (order, (service, zone)) in listed.into_iter().zip(zones).enumerate() {
-                        let token = self.next_id;
-                        self.next_id += 1;
-                        self.all_tokens.insert(token, Some((order, service.id, service.name.clone())));
-                        self.requests.push(Request::Get { token, path: format!("/api/services/{}/search?zone={zone}&term={}&count=6", service.id, encode(&term)) });
-                    }
-                }
-                Some((order, sid, name)) => {
-                    // A few of each category's finds, taken in turn.
-                    let found: Found = serde_json::from_value(value).unwrap_or_default();
-                    let lists: Vec<Vec<Item>> = found.categories.into_iter().map(|c| c.items).collect();
-                    let mut items = Vec::new();
-                    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
-                    for i in 0..longest {
-                        for list in &lists {
-                            if let Some(item) = list.get(i) {
-                                items.push(item.clone());
-                            }
-                        }
-                    }
-                    items.truncate(5);
-                    self.all_found.push((order, sid, name, items));
-                    self.all_found.sort_by_key(|(order, ..)| *order);
-                }
-            }
-            let waiting = !self.all_tokens.is_empty();
-            for screen in &mut self.stack {
-                if let Screen::List(l) = screen {
-                    if matches!(l.kind, Kind::SearchAll(_)) {
-                        l.loading = waiting;
-                    }
-                }
-            }
-            return self.refresh(|_| false);
+        if let Some(section) = self.all_tokens.remove(&token) {
+            return self.section_answered(section, result);
         }
         if let Some(step) = self.link_tokens.remove(&token) {
             // Why it failed, in the reader's words where Sonora has them.
@@ -4910,7 +4834,8 @@ impl App {
             if told {
                 self.close_gone_services();
             }
-            return self.refresh(|k| *k == Kind::Music || (told && matches!(k, Kind::Service { .. })));
+            let again = self.learn_accounts();
+            return self.refresh(|k| *k == Kind::Music || (told && matches!(k, Kind::Service { .. })) || again.contains(k));
         }
         if let Some(household) = self.library_tokens.remove(&token) {
             match result.ok().and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()).filter(|v| v.is_object()) {
@@ -5083,23 +5008,21 @@ impl App {
         }
         let Some((screen, fetch)) = self.pending.remove(&token) else { return };
         let Some(at) = self.stack.iter().position(|s| matches!(s, Screen::List(l) if l.id == screen)) else { return };
-        let (kind, had, shift, subject) = match &self.stack[at] {
-            Screen::List(l) => (l.kind.clone(), l.entries.len(), l.shift, l.subject.as_ref().map(|i| (i.display_type.clone(), i.item_type.clone())).unwrap_or_default()),
+        let (kind, account, had, shift, subject) = match &self.stack[at] {
+            Screen::List(l) => (l.kind.clone(), l.account.clone(), l.entries.len(), l.shift, l.subject.as_ref().map(|i| (i.display_type.clone(), i.item_type.clone())).unwrap_or_default()),
             _ => return,
         };
         // A later page that fails leaves the rows shown (Sonora's
         // followPages). One gone to by its letter is what is looked at, and
         // says what is wrong with it.
         let later = matches!(&self.stack[at], Screen::List(l) if l.reading > 0 && l.focused().is_some_and(|e| !e.hole));
-        let sid = match &kind {
-            Kind::Service { sid, .. } => Some(*sid),
-            Kind::SearchResults { sid, .. } => *sid,
-            _ => None,
-        };
+        let sid = kind.service();
 
         let mut entries = Vec::new();
         let mut message = String::new();
         let mut failed = false;
+        // The service will not have Sonora as a caller.
+        let mut turned_away = false;
         let mut next = None;
         let mut total = 0;
         let mut append = false;
@@ -5134,11 +5057,13 @@ impl App {
                             return;
                         }
                         (message, failed) = (self.page_error(&value), true);
+                        let is = |k: &str| error.get(k).and_then(|v| v.as_bool()) == Some(true);
+                        turned_away = is("refuses_caller") || is("system_login_refused");
                         // A service the speakers have but Sonora has no
                         // login for: CR300's words, and a row that links it.
-                        if let (Some(sid), true) = (sid, error.get("needs_auth").and_then(|v| v.as_bool()) == Some(true)) {
+                        if let (Some(sid), true) = (sid, is("needs_auth")) {
                             message.clear();
-                            entries.extend(self.needs_link(screen, sid));
+                            entries.extend(self.needs_link(screen, sid, account.clone()));
                         }
                     }
                     // A service's home that comes as shelves (Sonos Radio's):
@@ -5254,10 +5179,18 @@ impl App {
                     }
                     let found: Found = serde_json::from_value(value).unwrap_or_default();
                     if let Fetch::Categories(service) = fetch {
-                        for cat in found.available {
-                            let label = self.category_label(&cat.id, &cat.title, cat.custom);
-                            entries.push(Entry::new(label.clone(), Action::SearchIn { sid: Some(service), category: cat.id, label }));
+                        let mut kinds = self.criteria(found.available);
+                        // With nothing to choose between, the keyboard comes
+                        // in place of the page.
+                        if kinds.len() < 2 && !failed && at + 1 == self.stack.len() {
+                            let (category, label) = kinds.pop().unwrap_or_default();
+                            self.browse_lines = Default::default();
+                            self.stack.pop();
+                            self.ask_for_words(Some(service), category, label);
+                            self.dirty = true;
+                            return;
                         }
+                        entries.extend(kinds.into_iter().map(|(category, label)| Entry::new(label.clone(), Action::SearchIn { sid: Some(service), category, label })));
                     } else {
                         for item in found.categories.into_iter().flat_map(|c| c.items) {
                             entries.push(self.item_entry(item, sid, None));
@@ -5278,13 +5211,6 @@ impl App {
                 Fetch::Scenes => {
                     self.scenes = serde_json::from_str(&body).unwrap_or_default();
                     entries = self.scene_list();
-                    total = entries.len();
-                }
-                Fetch::Services => {
-                    let services: model::Services = serde_json::from_str(&body).unwrap_or_default();
-                    for service in services.households.into_iter().flat_map(|h| h.listed()) {
-                        entries.push(Entry::opens(service.name, Kind::Service { sid: service.id, item: "root".into() }));
-                    }
                     total = entries.len();
                 }
                 Fetch::Alarms => {
@@ -5326,13 +5252,14 @@ impl App {
             let mut lead = Vec::new();
             // One that has closed down says so, with the way to take it off
             // the system beside it.
-            let ended = if failed && !message.is_empty() { self.remove_ended(*sid) } else { None };
+            let ended = if failed && !message.is_empty() { self.remove_ended(*sid, &account) } else { None };
             if let Some(row) = ended {
                 failed = false;
                 lead.push(row);
-            } else if item == "root" && !self.link_needed.contains_key(&screen) {
+            } else if item == "root" && !self.link_needed.contains_key(&screen) && !turned_away && self.can_search(*sid, &account) {
                 // Its own list begins with Search, which searches it, also
-                // where there is nothing else on the page.
+                // where there is nothing else on the page. One that can't be
+                // searched has none.
                 lead.push(Entry::opens(self.t(Key::Search).to_owned(), Kind::SearchBy(Some(*sid))).bare());
                 if entries.is_empty() && message.is_empty() && *sid != 254 {
                     message = self.t(Key::Empty).to_owned();
@@ -5684,12 +5611,9 @@ impl App {
                     // the pages of services that are open.
                     "services" => {
                         self.services_told = true;
-                        self.refresh(|k| matches!(k, Kind::Services | Kind::MyServices(_) | Kind::AvailableServices(_)));
+                        self.refresh(|k| matches!(k, Kind::MyServices(_) | Kind::AvailableServices(_)));
                         if self.have_state && self.services_token.is_none() && (!self.services.is_null() || open(self, &|k| *k == Kind::Music)) {
-                            let token = self.next_id;
-                            self.next_id += 1;
-                            self.services_token = Some(token);
-                            self.requests.push(Request::Get { token, path: "/api/services".to_owned() });
+                            self.services_read();
                         }
                     }
                     // A share added or removed, or an index begun or done:
@@ -6503,11 +6427,12 @@ impl App {
         // are several (CR300's Directory for This browser).
         if self.is_local() {
             let systems = self.systems_in_order();
+            let search_all = self.any_to_search(&systems);
             for (at, h) in systems.iter().enumerate() {
                 if systems.len() > 1 {
                     rows.push(Entry::head(h.generation.clone()));
                 }
-                rows.extend(self.system_rows(h, at == 0).into_iter().map(|mut row| {
+                rows.extend(self.system_rows(h, at == 0 && search_all).into_iter().map(|mut row| {
                     if !matches!(row.action, Action::None) {
                         row.action = Action::InSystem(h.id.clone(), Box::new(row.action));
                     }
@@ -6517,7 +6442,7 @@ impl App {
             return rows;
         }
         let Some(h) = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)) else { return rows };
-        rows.extend(self.system_rows(h, true));
+        rows.extend(self.system_rows(h, self.any_to_search(&[h])));
         rows
     }
 
@@ -6538,7 +6463,8 @@ impl App {
     }
 
     /// One system's rows of the Music menu: Search All Services only in
-    /// the first system's, Add Music Services ending each.
+    /// the first system's, and where a service can be searched, Add Music
+    /// Services ending each.
     fn system_rows(&self, h: &model::Household, search_all: bool) -> Vec<Entry> {
         let t = |k| self.t(k);
         let mut rows = Vec::new();
@@ -6566,7 +6492,7 @@ impl App {
             let indexing = lib.and_then(|l| l.get("indexing")).and_then(|v| v.as_bool()).unwrap_or(false);
             rows.push(Entry::opens(t(if indexing { Key::LibIndexing } else { Key::Library }), Kind::LibraryRoot).with(Action::Open(Kind::LibraryRoot, t(Key::Library).to_owned())).menu_lead("Folder"));
         }
-        rows.extend(self.services_in_use(h));
+        rows.extend(self.services_in_use(h, false));
         if h.zone_uuids.iter().filter_map(|u| self.zone(u)).any(|z| z.supports_line_in) {
             rows.push(Entry::opens(t(Key::LineIn), Kind::LineIn).menu_lead("LineIn"));
         }
@@ -6575,29 +6501,22 @@ impl App {
     }
 
     /// The household's services in use, as the Music menu lists them: each
-    /// account a row of its own, the account's name under the service's
-    /// where there are several, radio first.
-    fn services_in_use(&self, h: &model::Household) -> Vec<Entry> {
+    /// account a row of its own, radio first. The account's name is under the
+    /// service's where there are several, or, asked `whose`, always.
+    fn services_in_use(&self, h: &model::Household, whose: bool) -> Vec<Entry> {
         let t = |k| self.t(k);
         let mut rows = Vec::new();
-        let hh = self.services.as_array().and_then(|hs| hs.iter().find(|x| x.get("household").and_then(|v| v.as_str()) == Some(h.id.as_str())));
-        let mut in_use: Vec<serde_json::Value> = hh.and_then(|x| x.get("in_use")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        // TuneIn is built into an S1 system and needs no account: it is
-        // listed whether or not anything from it has been saved.
-        let tunein = |s: &serde_json::Value| s.get("id").and_then(|x| x.as_i64()) == Some(model::TUNEIN);
-        if h.generation == "S1" && !in_use.iter().any(tunein) {
-            in_use.extend(hh.and_then(|x| x.get("available")).and_then(|v| v.as_array()).and_then(|a| a.iter().find(|s| tunein(s))).cloned());
-        }
+        let in_use = self.services_at(&h.id).map(search::listed).unwrap_or_default();
         let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
-        let sid = |v: &serde_json::Value| v.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
         let mut services: Vec<(i64, String, String, String, String)> = in_use
             .iter()
             .map(|s| {
-                let id = sid(s);
+                let id = search::service_id(s);
                 let title = if id == 254 && h.generation == "S1" { t(Key::RadioTuneIn).to_owned() } else { text(s, "name") };
-                let several = in_use.iter().filter(|o| sid(o) == id).count() > 1;
-                let account = s.get("account_id").map(|a| a.as_str().map(str::to_owned).unwrap_or_else(|| if a.is_null() { String::new() } else { a.to_string() })).unwrap_or_default();
-                (id, title, if several { text(s, "nickname") } else { String::new() }, account, text(s, "icon"))
+                let several = in_use.iter().filter(|o| search::service_id(o) == id).count() > 1;
+                let named = text(s, "nickname");
+                let named = if several || (whose && named != text(s, "name")) { named } else { String::new() };
+                (id, title, named, account_of_service(s), text(s, "icon"))
             })
             .collect();
         services.sort_by(|a, b| (a.0 != 254).cmp(&(b.0 != 254)).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())).then(a.2.cmp(&b.2)));
@@ -7109,6 +7028,14 @@ impl App {
         self.state.households.iter().find(|h| h.id == household)?.zone_uuids.iter().find(|u| self.zone(u).is_some()).cloned()
     }
 
+    /// Ask which services the systems have.
+    fn services_read(&mut self) {
+        let token = self.next_id;
+        self.next_id += 1;
+        self.services_token = Some(token);
+        self.requests.push(Request::Get { token, path: "/api/services".to_owned() });
+    }
+
     fn library_read(&mut self, household: &str) {
         let Some(zone) = self.household_zone(household) else { return };
         let token = self.next_id;
@@ -7242,28 +7169,45 @@ impl App {
         listed.into_iter().find(|s| s.get("name").and_then(|v| v.as_str()) == Some(name))?.get("id")?.as_i64()
     }
 
-    /// The accounts a system has with a service.
-    fn accounts_held(&self, household: &str, sid: i64) -> Vec<String> {
-        self.services
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|h| h.get("household").and_then(|v| v.as_str()) == Some(household))
-            .filter_map(|h| h.get("in_use").and_then(|v| v.as_array()))
-            .flatten()
-            .filter(|s| s.get("id").and_then(|v| v.as_i64()) == Some(sid))
-            .map(account_of_service)
-            .collect()
+    /// What the backend listed of a system's services.
+    fn services_at(&self, household: &str) -> Option<&serde_json::Value> {
+        self.services.as_array()?.iter().find(|h| h.get("household").and_then(|v| v.as_str()) == Some(household))
     }
 
-    /// The account a service is browsed as on a system: the one chosen in
-    /// Music where the system has it, or its only one (Sonora's
-    /// liveAccount).
+    /// A system's entries for one service, one an account.
+    fn services_held(&self, household: &str, sid: i64) -> Vec<&serde_json::Value> {
+        self.services_at(household).map(search::listed).unwrap_or_default().into_iter().filter(|s| search::service_id(s) == sid).collect()
+    }
+
+    /// The accounts a system has with a service.
+    fn accounts_held(&self, household: &str, sid: i64) -> Vec<String> {
+        self.services_held(household, sid).into_iter().map(account_of_service).collect()
+    }
+
+    /// The account a service is asked as on a system, where nothing says
+    /// whose it is to be.
     fn account_here(&self, household: &str, sid: i64) -> String {
-        match self.accounts_held(household, sid).as_slice() {
-            [only] => only.clone(),
-            _ => self.service_account.get(&sid).cloned().unwrap_or_default(),
+        match self.services_held(household, sid).as_slice() {
+            // Not listed yet.
+            [] => self.account_chosen(household, sid).cloned().unwrap_or_default(),
+            same => self.account_among(household, same),
         }
+    }
+
+    /// The account a page of a service is read as, as CR300's pages have
+    /// theirs: that of the page it is opened from, where that is of the same
+    /// service and the system has it.
+    fn page_account(&self, kind: &Kind) -> String {
+        let Some(sid) = kind.service() else { return String::new() };
+        let room = self.browse_room();
+        let system = self.system_of(&room).unwrap_or("");
+        let under = self.stack.iter().rev().find_map(|s| match s {
+            Screen::List(l) if l.kind == Kind::Info => self.info.as_ref().filter(|i| i.sid == sid).map(|i| i.account.as_str()),
+            Screen::List(l) if l.kind.service() == Some(sid) => Some(l.account.as_str()),
+            _ => None,
+        });
+        let held = self.accounts_held(system, sid);
+        under.filter(|a| held.is_empty() || held.iter().any(|h| h == a)).map_or_else(|| self.account_here(system, sid), str::to_owned)
     }
 
     /// The rows of My Services or Available Services (Sonora's
@@ -7741,17 +7685,7 @@ impl App {
         let zone = self.browse_room();
         let info = match &item {
             Some(item) => {
-                let browsing = match self.stack.iter().rev().find_map(|s| match s {
-                    Screen::List(l) => match &l.kind {
-                        Kind::Service { sid, .. } => Some(*sid),
-                        Kind::SearchResults { sid, .. } => *sid,
-                        _ => None,
-                    },
-                    _ => None,
-                }) {
-                    Some(sid) => Some(sid),
-                    None => None,
-                };
+                let browsing = self.stack.iter().rev().find_map(|s| if let Screen::List(l) = s { l.kind.service() } else { None });
                 Info::of_item(item, browsing)
             }
             // The player's own track is an item of its list, or the source
@@ -7775,7 +7709,7 @@ impl App {
         let mut info = info;
         info.playing = item.is_none();
         info.account = self.info_account(&info);
-        let of = if info.account.is_empty() { String::new() } else { format!("&account={}", encode(&info.account)) };
+        let of = search::as_account(&info.account);
         let z = encode(&zone);
         let mut asks: Vec<(InfoPart, String)> = vec![(InfoPart::Favorites, format!("/api/favorites?zone={z}"))];
         if info.sid == 254 {
@@ -7873,7 +7807,7 @@ impl App {
                 let id = value.get("item_id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 merge(&mut info.extended, value);
                 if !id.is_empty() && info.provider_id.is_empty() && info.sid != 0 {
-                    let of = if info.account.is_empty() { String::new() } else { format!("&account={}", encode(&info.account)) };
+                    let of = search::as_account(&info.account);
                     info.provider_id = id.clone();
                     late.push((InfoPart::Extended, format!("/api/services/{}/extended?item={}&zone={zone}{of}", info.sid, encode(&id))));
                     late.push((InfoPart::Meta, format!("/api/services/{}/item?item={}&zone={zone}{of}", info.sid, encode(&id))));
@@ -8095,7 +8029,7 @@ impl App {
                 if id.is_empty() || info.sid == 0 {
                     return;
                 }
-                self.info_get(InfoPart::StartRadio, format!("/api/services/{}/item?item={}&zone={}", info.sid, encode(&id), encode(&zone)));
+                self.info_get(InfoPart::StartRadio, format!("/api/services/{}/item?item={}&zone={}{}", info.sid, encode(&id), encode(&zone), search::as_account(&info.account)));
             }
             InfoAct::ServiceFavorite(on, label) => {
                 // The service's own id for it, never the row's: a queue row's
@@ -8199,13 +8133,12 @@ impl App {
 
     /// The row that takes a service that has closed down off the system being
     /// browsed, if that has it. It opens the question My Services asks.
-    fn remove_ended(&self, sid: i64) -> Option<Entry> {
+    fn remove_ended(&self, sid: i64, account: &str) -> Option<Entry> {
         let room = self.browse_room();
         let household = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room))?.id.clone();
-        let account = self.account_here(&household, sid);
-        let service = self.service(&household, sid, &account, true)?;
+        let service = self.service(&household, sid, account, true)?;
         let is = |k: &str| service.get(k).and_then(|v| v.as_bool()) == Some(true);
-        (is("ended") && is("on_system")).then(|| Entry::opens(self.t(Key::RemoveFromSonos), Kind::ServiceRemove(household, sid, account)))
+        (is("ended") && is("on_system")).then(|| Entry::opens(self.t(Key::RemoveFromSonos), Kind::ServiceRemove(household, sid, account.to_owned())))
     }
 
     /// Close the pages of services no longer on their system, as when one
@@ -8214,44 +8147,36 @@ impl App {
     fn close_gone_services(&mut self) {
         let room = self.browse_room();
         let here = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)).map(|h| h.id.clone()).unwrap_or_default();
-        let services = &self.services;
         let has = |household: &str, sid: i64| {
-            let system = services.as_array().into_iter().flatten().find(|h| h.get("household").and_then(|v| v.as_str()) == Some(household));
+            let listed = self.services_at(household).map(search::listed).unwrap_or_default();
             // A system that lists none has not said yet.
-            let in_use = system.and_then(|h| h.get("in_use")).and_then(|v| v.as_array()).filter(|l| !l.is_empty());
-            in_use.is_none_or(|l| l.iter().any(|s| s.get("id").and_then(|v| v.as_i64()) == Some(sid)))
+            listed.is_empty() || listed.into_iter().any(|s| search::service_id(s) == sid)
         };
-        self.stack.retain(|screen| match screen {
-            Screen::List(l) => match &l.kind {
-                Kind::Service { sid, .. } | Kind::SearchBy(Some(sid)) | Kind::SearchResults { sid: Some(sid), .. } => has(&here, *sid),
-                Kind::ServiceMenu(household, sid, _) | Kind::ServiceRemove(household, sid, _) => has(household, *sid),
+        let stay: Vec<bool> = self
+            .stack
+            .iter()
+            .map(|screen| match screen {
+                Screen::List(l) => match &l.kind {
+                    Kind::ServiceMenu(household, sid, _) | Kind::ServiceRemove(household, sid, _) => has(household, *sid),
+                    kind => kind.service().is_none_or(|sid| has(&here, sid)),
+                },
                 _ => true,
-            },
-            _ => true,
-        });
-    }
-
-    /// What was searched: the category picked, or all of the source.
-    fn searched(&self, sid: Option<i64>, category: &str) -> String {
-        let rows = self.stack.iter().filter_map(|s| if let Screen::List(l) = s { Some(&l.entries) } else { None }).flatten();
-        let picked = rows.into_iter().find_map(|row| match &row.action {
-            Action::SearchIn { sid: of, category: id, label } if *of == sid && id == category => Some(label.clone()),
-            _ => None,
-        });
-        picked.unwrap_or_else(|| sid.map_or_else(|| self.t(Key::MusicLibraryShort).to_owned(), |sid| self.service_name(sid)))
+            })
+            .collect();
+        let mut stay = stay.into_iter();
+        self.stack.retain(|_| stay.next() == Some(true));
     }
 
     /// A service's page that Sonora cannot read without its own login: the
-    /// words for the page's left, and the row that sets the service up.
-    fn needs_link(&mut self, page: u64, sid: i64) -> Option<Entry> {
+    /// words for the page's left, and the row that sets the service up, for
+    /// the account the page is read as. Naming none would put another on the
+    /// speakers.
+    fn needs_link(&mut self, page: u64, sid: i64, account: String) -> Option<Entry> {
         let room = self.browse_room();
         let household = self.state.households.iter().find(|h| h.zone_uuids.iter().any(|u| *u == room)).map(|h| (h.id.clone(), h.generation.clone()))?;
         let name = self.service_name(sid);
         let generation = if household.1.is_empty() { "S1".to_owned() } else { household.1.clone() };
         self.link_needed.insert(page, strings::fill(self.t(Key::NeedsLinkBody), &[("service", &name), ("gen", &generation)]));
-        // Signing in to the account the page is read as, or the service's
-        // only one: naming none would put another account on the speakers.
-        let account = self.account_here(&household.0, sid);
         Some(self.sign_in_row(household.0, sid, account, &name))
     }
 
@@ -8357,26 +8282,18 @@ impl App {
             None if !info.track_uri.is_empty() => &info.track_uri,
             None => &info.uri,
         };
-        let raw = crate::info::account_of(uri).to_owned();
-        let system = self.system_of(&self.browse_room()).unwrap_or("").to_owned();
-        let same: Vec<&serde_json::Value> = self
-            .services
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|h| h.get("household").and_then(|v| v.as_str()) == Some(system.as_str()))
-            .flat_map(|h| h.get("in_use").and_then(|v| v.as_array()).into_iter().flatten())
-            .filter(|s| s.get("id").and_then(|v| v.as_i64()) == Some(info.sid))
-            .collect();
-        let id = account_of_service;
-        if raw.is_empty() || same.is_empty() || same.iter().any(|s| id(s) == raw) {
-            return raw;
-        }
-        if let Some(chosen) = self.service_account.get(&info.sid).filter(|c| same.iter().any(|s| id(s) == **c)) {
-            return chosen.clone();
-        }
-        let held = |s: &&&serde_json::Value| ["sonora_token", "sonora_linked"].iter().any(|k| s.get(k).and_then(|v| v.as_bool()).unwrap_or(false));
-        same.iter().find(held).or(same.first()).map(|s| id(s)).unwrap_or_default()
+        self.account_of_item(info.sid, uri)
+    }
+
+    /// The account of its service that something came from, by its address:
+    /// the one it names, unless the system being browsed no longer has that.
+    /// Empty where it names none.
+    fn account_of_item(&self, sid: i64, uri: &str) -> String {
+        let named = crate::info::account_of(uri);
+        let room = self.browse_room();
+        let system = self.system_of(&room).unwrap_or("");
+        let held = self.accounts_held(system, sid);
+        if named.is_empty() || held.is_empty() || held.iter().any(|a| a == named) { named.to_owned() } else { self.account_here(system, sid) }
     }
 
     /// The rows of the alarm editor's pages.
@@ -8462,7 +8379,7 @@ impl App {
                     rows.push(Entry::opens(t(Key::MusicLibraryShort), Kind::LibraryRoot));
                 }
                 if let Some(h) = &h {
-                    rows.extend(self.services_in_use(h).into_iter().map(|mut r| {
+                    rows.extend(self.services_in_use(h, true).into_iter().map(|mut r| {
                         r.glyph = None;
                         r
                     }));
@@ -8759,6 +8676,12 @@ impl App {
     // ---- input ----
 
     fn push(&mut self, kind: Kind, title: String, subject: Option<Box<Item>>) {
+        let account = self.page_account(&kind);
+        self.push_as(kind, title, subject, account);
+    }
+
+    /// Open a page, read as `account` where it is a service's.
+    fn push_as(&mut self, kind: Kind, title: String, subject: Option<Box<Item>>, account: String) {
         let title = self.system_title(&kind).unwrap_or(title);
         // A list that opens is not being edited, whatever was left on.
         if self.lib_edit.as_ref() == Some(&kind) {
@@ -8768,7 +8691,7 @@ impl App {
         if kind == Kind::Lyrics && self.settings.lyrics_agreed && matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu) {
             self.cover_fly = Some((true, 0.0));
         }
-        let mut list = self.new_list(kind, title);
+        let mut list = self.new_list(kind, title, account);
         if subject.is_some() {
             list.subject = subject;
             list.entries = self.static_entries(&list);
@@ -8787,11 +8710,7 @@ impl App {
         // Music is made from the system's services, its library and its
         // updates: each is asked for again as it opens.
         if list.kind == Kind::Music {
-            let token = self.next_id;
-            self.next_id += 1;
-            self.services_token = Some(token);
-            self.requests.push(Request::Get { token, path: "/api/services".to_owned() });
-            self.browse_system = None;
+            self.services_read();
             let room = self.browse_room();
             let systems: Vec<String> = if self.is_local() {
                 self.systems_in_order().into_iter().map(|h| h.id.clone()).collect()
@@ -8802,6 +8721,14 @@ impl App {
                 self.library_read(&h);
             }
             self.ask_speaker_updates(true);
+        }
+        // So is what an alarm can play, of the system its room is on.
+        if list.kind == Kind::AlarmMusic {
+            self.services_read();
+            let system = self.alarm_form.as_ref().and_then(|form| self.system_of(&form.room)).map(str::to_owned);
+            if let Some(system) = system {
+                self.library_read(&system);
+            }
         }
         // Now Playing's list shows the room's sleep timer, read as it
         // opens, as Sonora's useSleepTimer reads it.
@@ -8901,7 +8828,8 @@ impl App {
             self.info_text = None;
             list.loading = true;
             let zone = encode(&self.browse_room());
-            let path = format!("/api/services/{sid}/text?item={}&type={}&zone={zone}", encode(item), encode(kind));
+            let of = search::as_account(self.info.as_ref().map_or("", |i| &i.account));
+            let path = format!("/api/services/{sid}/text?item={}&type={}&zone={zone}{of}", encode(item), encode(kind));
             self.info_get(InfoPart::Text, path);
         }
         if list.kind == Kind::Styles {
@@ -9068,6 +8996,10 @@ impl App {
 
     fn input_here(&mut self, input: Input) {
         self.dirty = true;
+        // Back on the Music menu, or away from it, no system is chosen.
+        if !self.stack.iter().rev().skip(1).any(|s| matches!(s, Screen::List(l) if l.kind == Kind::Music)) {
+            self.browse_system = None;
+        }
         // Locked, the keys answer nothing; the power key held unlocks.
         if self.locked {
             if input == Input::PowerHeld {
@@ -9236,22 +9168,12 @@ impl App {
                             return;
                         }
                         match self.search_target.clone() {
-                            Some((sid, category)) if !term.is_empty() => {
+                            Some((sid, category, _)) if !term.is_empty() => {
                                 // The keyboard stays under the results, so
-                                // Back returns to the words. The page is the
-                                // service's search, as CR300 heads it.
+                                // Back returns to the words.
                                 self.stack.push(Screen::Entry(entry));
-                                let service = sid.and_then(|sid| {
-                                    self.stack.iter().find_map(|s| match s {
-                                        Screen::List(l) if matches!(&l.kind, Kind::Service { sid: id, item } if *id == sid && item == "root") => Some(l.title.clone()),
-                                        _ => None,
-                                    })
-                                });
-                                let title = match service {
-                                    Some(name) => strings::fill(self.t(Key::SearchService), &[("service", &name)]),
-                                    None => term.clone(),
-                                };
-                                self.push(Kind::SearchResults { sid, category, term: term.clone() }, title, None);
+                                let title = self.search_title(sid);
+                                self.push(Kind::SearchResults { sid, category, term }, title, None);
                             }
                             _ => self.stack.push(Screen::Entry(entry)),
                         }
@@ -9668,7 +9590,12 @@ impl App {
                         // (Sonora's favoriteTarget).
                         let album = item.metadata.contains("<upnp:class>object.container.album") || item.description.to_lowercase().contains("album");
                         let page = Item { id: item.browse_id.clone(), kind: String::new(), item_type: if album { "album" } else { "playlist" }.to_owned(), is_container: true, ..(*item).clone() };
-                        return self.push(Kind::Service { sid, item: item.browse_id.clone() }, item.title.clone(), Some(Box::new(page)));
+                        // It is read as the account it was saved from.
+                        let mut account = self.account_of_item(sid, &item.uri);
+                        if account.is_empty() {
+                            account = self.account_here(self.system_of(&self.browse_room()).unwrap_or(""), sid);
+                        }
+                        return self.push_as(Kind::Service { sid, item: item.browse_id.clone() }, item.title.clone(), Some(Box::new(page)), account);
                     }
                 }
                 // A station or program plays where it is pressed; only a
@@ -9788,14 +9715,7 @@ impl App {
                 self.search_all = true;
                 self.stack.push(Screen::Entry(entry));
             }
-            Action::SearchIn { sid, category, label } => {
-                self.search_all = false;
-                let prompt = strings::fill(self.t(Key::SearchFor), &[("category", &label)]);
-                let mut entry = EntryScreen::new(self.t(Key::Search).to_owned(), prompt, self.t(Key::Search), self.t(Key::Space), 100);
-                entry.purpose = Purpose::Search;
-                self.search_target = Some((sid, category));
-                self.stack.push(Screen::Entry(entry));
-            }
+            Action::SearchIn { sid, category, label } => self.ask_for_words(sid, category, label),
             Action::OpenInfo(item) => self.open_info(item.map(|i| *i)),
             Action::OpenClock => self.stack.push(Screen::Clock),
             Action::LibraryPatch { household, body, back } => {
@@ -10152,8 +10072,8 @@ impl App {
                 self.stack.push(Screen::Entry(entry));
             }
             Action::OpenService { sid, account, title } => {
-                self.service_account.insert(sid, account);
-                self.push(Kind::Service { sid, item: "root".into() }, title, None);
+                self.choose_account(sid, &account);
+                self.push_as(Kind::Service { sid, item: "root".into() }, title, None, account);
             }
             Action::ToNow => {
                 self.pop();
@@ -10753,10 +10673,7 @@ impl App {
                 self.services_wait = (self.services_wait * 2.0).min(SERVICES_LONGEST_WAIT);
             }
             self.services_age = 0.0;
-            let token = self.next_id;
-            self.next_id += 1;
-            self.services_token = Some(token);
-            self.requests.push(Request::Get { token, path: "/api/services".to_owned() });
+            self.services_read();
         }
         // The volume bar rises while it is shown and sinks once it is not.
         let want = if self.volume_shown > 0.0 { 1.0 } else { 0.0 };
