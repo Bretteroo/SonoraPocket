@@ -620,6 +620,28 @@ impl App {
         self.local_remember();
     }
 
+    /// What was to follow a track that has ended doesn't come. Once nothing
+    /// of that track is to be heard any more, the room stops.
+    fn local_left_off(&mut self) {
+        let silent = self.local.as_ref().is_some_and(|l| !l.held && !l.playing);
+        if silent && self.zone(LOCAL_UUID).is_some_and(|z| z.transport.is_playing) {
+            self.local_stopped();
+        }
+    }
+
+    /// The host has played the last of a track that it kept to go under the
+    /// next one. The room plays on only if that is still to come.
+    pub fn local_played_out(&mut self) {
+        let Some(local) = &mut self.local else { return };
+        if local.held || local.fm().is_some() {
+            return;
+        }
+        local.playing = false;
+        if !local.tokens.values().any(|ask| matches!(ask, Ask::Stream | Ask::Opening | Ask::Rebuilt)) {
+            self.local_left_off();
+        }
+    }
+
     /// Keep what the room has with the settings, for the next start.
     fn local_remember(&mut self) {
         let memory = self.local.as_ref().filter(|l| !l.url.is_empty()).and_then(|local| {
@@ -1123,6 +1145,7 @@ impl App {
                 return self.local_stopped();
             }
             let (item, home) = fresh.unwrap_or_else(|| (local.asked.clone(), local.home.clone()));
+            self.local_left_off();
             return self.local_turned_down(&answer, &item.uri, &home);
         }
         // An album or a playlist answers with its list, and a jump in it
@@ -1666,6 +1689,7 @@ impl App {
                 local.saving.clear();
             }
             let (uri, home) = (local.list_from.uri.clone(), local.list_room().to_owned());
+            self.local_left_off();
             return self.local_turned_down(&answer, &uri, &home);
         }
         local.session = answer.session;
@@ -1682,6 +1706,7 @@ impl App {
         let (uri, home) = if list && !local.list_from.uri.is_empty() { (&local.list_from.uri, local.list_room()) } else { (&local.asked.uri, local.home.as_str()) };
         if uri.is_empty() {
             let detail = self.t(Key::PlayerCannotPlay).to_owned();
+            self.local_left_off();
             return self.local_refused(detail);
         }
         let mut path = format!("/api/stream?uri={}&zone={}", encode(uri), encode(home));
@@ -2727,6 +2752,73 @@ mod tests {
         assert!(app.local_reply(sent[0].0, &Err("timed out".into())));
         assert!(asked(&mut app).is_empty());
         assert_eq!(app.local_queue_rows().len(), 3);
+    }
+
+    #[test]
+    fn a_list_whose_next_track_is_refused_stops_where_it_was() {
+        let mut app = app();
+        listed_album(&mut app, 3);
+        app.take_requests();
+        app.take_local_out();
+        app.local_ended(false);
+        let sent = asked(&mut app);
+        assert_eq!(sent[0].1, "/api/stream/jump?session=s1&index=2");
+        assert!(app.local_reply(sent[0].0, &Ok(r#"{"url":"","reason":"service-refused","service":"Tidewater Music","session":"s1"}"#.to_owned())));
+        assert!(matches!(app.top(), Screen::List(l) if matches!(l.kind, Kind::LocalRefused(_))));
+        let state = |app: &App| app.zone(LOCAL_UUID).unwrap().transport.state.clone();
+        assert_eq!(app.zone(LOCAL_UUID).unwrap().transport.title, "T1");
+        assert_eq!(state(&app), "PAUSED_PLAYBACK");
+        assert_eq!(app.take_local_out(), vec![LocalOut::Stop]);
+        // Play begins the track that ended again.
+        app.local_command("transport/play", "");
+        assert_eq!(asked(&mut app)[0].1, "/api/stream/jump?session=s1&index=1");
+
+        // With crossfade the next one is asked for while the last seconds
+        // of this one play: they are heard, and then the room stops.
+        let mut app = self::app();
+        listed_album(&mut app, 3);
+        app.take_requests();
+        app.local_ended(false);
+        let sent = asked(&mut app);
+        app.local_progress(170.0, 180.0, true);
+        assert!(app.local_reply(sent[0].0, &Ok(r#"{"url":"","reason":"protected","service":"Tidewater Music","session":"s1"}"#.to_owned())));
+        assert_eq!(state(&app), "PLAYING");
+        app.local_progress(179.0, 180.0, true);
+        app.local_played_out();
+        assert_eq!(state(&app), "PAUSED_PLAYBACK");
+
+        // One that is slow to come is waited for.
+        let mut app = self::app();
+        listed_album(&mut app, 3);
+        app.take_requests();
+        app.local_ended(false);
+        let sent = asked(&mut app);
+        app.local_progress(179.0, 180.0, true);
+        app.take_local_out();
+        app.local_played_out();
+        assert_eq!(state(&app), "PLAYING");
+        assert!(app.local_reply(sent[0].0, &Ok(r#"{"url":"http://example.invalid/2.mp3","index":2,"session":"s1"}"#.to_owned())));
+        assert_eq!(app.take_local_out(), vec![LocalOut::Follow("http://example.invalid/2.mp3".into())]);
+        assert_eq!(state(&app), "PLAYING");
+        // It says nothing of a track that is playing.
+        app.local_played_out();
+        assert_eq!(state(&app), "PLAYING");
+    }
+
+    #[test]
+    fn the_tuner_plays_on_as_a_source_is_refused() {
+        let mut app = app();
+        app.set_tuner();
+        app.set_headphones(Some(true));
+        app.fm_play(98_500);
+        app.take_requests();
+        app.take_local_out();
+        app.local_command("source", r#"{"uri":"x-rincon-cpcontainer:1006a?sid=9","title":"Night Train"}"#);
+        answer(&mut app, r#"{"url":"","reason":"service-refused","service":"Tidewater Music"}"#);
+        app.local_played_out();
+        let zone = app.zone(LOCAL_UUID).unwrap();
+        assert_eq!(zone.transport.state, "PLAYING");
+        assert!(!app.take_local_out().contains(&LocalOut::Stop));
     }
 
     #[test]

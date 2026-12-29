@@ -959,10 +959,17 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 player.apply(out);
             }
-            player.settle();
+            if player.settle() {
+                app.local_played_out();
+            }
             if let Some(failed) = player.take_end() {
                 eprintln!("player: ended{}", if failed { ", unplayed" } else { "" });
                 app.local_ended(failed);
+                // With crossfade its last seconds are still playing.
+                if player.playing() {
+                    last_report = now;
+                    app.local_progress(player.position(), player.length(), true);
+                }
             } else if player.playing() && now - last_report >= Duration::from_millis(500) {
                 last_report = now;
                 app.local_progress(player.position(), player.length(), true);

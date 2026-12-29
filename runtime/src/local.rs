@@ -238,19 +238,22 @@ impl Player {
         let mut shared = self.shared.lock().unwrap();
         let end = shared.end.take()?;
         // A track ended early for crossfade still has its tail and what is
-        // held to play: it stays loaded until they have.
-        if shared.tail.is_none() {
+        // held to play: it stays loaded until they have. The tail may be on
+        // its way out already.
+        if shared.tail.is_none() && self.sound.len() == 0 {
             self.loaded = false;
         }
         Some(end)
     }
 
     /// Called often: a player left only with a tail playing out stops
-    /// once it has.
-    pub fn settle(&mut self) {
-        if self.loaded && self.sound.len() == 0 && self.shared.lock().unwrap().tail.is_none() && self.done.load(Ordering::SeqCst) {
+    /// once it has, and says so.
+    pub fn settle(&mut self) -> bool {
+        let over = self.loaded && self.sound.len() == 0 && self.shared.lock().unwrap().tail.is_none() && self.done.load(Ordering::SeqCst);
+        if over {
             self.loaded = false;
         }
+        over
     }
 
     /// `follow`: the track before ended by itself, so what is left of it
@@ -879,10 +882,10 @@ mod tests {
         assert!(frames(48_000.0 / RATE as f64 * 0.995) > even);
     }
 
-    /// Ten seconds of WAV at 44.1 kHz whose level is a thousand times the
+    /// Seconds of WAV at 44.1 kHz whose level is a thousand times the
     /// second it is in, so a frame tells where in the file it came from.
-    fn counted_wav() -> Vec<u8> {
-        let frames = 44_100 * 10;
+    fn counted_wav(seconds: usize) -> Vec<u8> {
+        let frames = 44_100 * seconds;
         let mut wav = Vec::new();
         let data = frames * 4;
         wav.extend_from_slice(b"RIFF");
@@ -972,7 +975,7 @@ mod tests {
     fn a_move_within_a_track_plays_from_the_place_asked_for() {
         let seconds = |frames: usize| frames as f32 / RATE as f32;
         for ranges in [true, false] {
-            let url = serve(counted_wav(), ranges, None);
+            let url = serve(counted_wav(10), ranges, None);
             let (heard, _) = played(&url, Some(7.0));
 
             assert!(heard.first().is_some_and(|f| (f[0] - 7000).abs() <= 2), "{:?}, ranges {ranges}", heard.first());
@@ -982,7 +985,7 @@ mod tests {
 
     #[test]
     fn a_track_whose_connection_gives_out_is_taken_up_where_it_stopped() {
-        let wav = counted_wav();
+        let wav = counted_wav(10);
         let url = serve(wav.clone(), true, Some(wav.len() * 3 / 10));
         let (heard, _) = played(&url, None);
         let seconds = heard.len() as f32 / RATE as f32;
@@ -991,6 +994,31 @@ mod tests {
         let mut levels: Vec<i16> = heard.iter().map(|f| (f32::from(f[0]) / 1000.0).round() as i16).collect();
         levels.dedup();
         assert_eq!(levels, (0..10).collect::<Vec<i16>>());
+    }
+
+    #[test]
+    fn a_track_with_nothing_after_it_is_heard_to_its_end_and_that_is_said_once() {
+        let mut player = Player::new("http://unused.invalid", None);
+        player.apply(LocalOut::Crossfade(true));
+        player.apply(LocalOut::Play(serve(counted_wav(30), true, None)));
+        let (mut heard, mut ended) = (0, None);
+        let started = std::time::Instant::now();
+        while !player.settle() {
+            assert!(started.elapsed() < Duration::from_secs(30), "it never ended");
+            if let Some(failed) = player.take_end() {
+                assert!(!failed && ended.is_none() && player.playing(), "its last seconds are still to be heard");
+                ended = Some(heard);
+            }
+            let frames = player.sound.take_frames_for_test(RATE as usize / 4);
+            if frames.is_empty() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            heard += frames.len();
+        }
+        let seconds = |frames: usize| frames as f32 / RATE as f32;
+        assert!(ended.is_some_and(|at| seconds(at) < 20.0), "{ended:?}");
+        assert!((seconds(heard) - 30.0).abs() < 0.1, "{} s heard of 30", seconds(heard));
+        assert!(!player.playing() && !player.settle() && player.take_end().is_none());
     }
 
     /// For a check by hand: the address in `SONORA_PLAY_URL` (an HLS
