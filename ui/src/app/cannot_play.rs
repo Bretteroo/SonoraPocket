@@ -59,7 +59,15 @@ impl App {
         let reason = reason(&e.status).map_or(e.status.as_str(), |key| self.t(key));
         // The machine is named only when reaching it was the trouble.
         let reach = !e.host.is_empty() && matches!(e.status.as_str(), "ERROR_CANT_CONNECT" | "ERROR_NOT_FOUND");
-        let key = if reach { Key::CannotPlayStream } else { Key::CannotPlayDetail };
+        let key = if e.title.is_empty() {
+            // A speaker does not always say what would not play: of a station
+            // at an address where nobody answers it gives the fault alone.
+            Key::CannotPlayUntitled
+        } else if reach {
+            Key::CannotPlayStream
+        } else {
+            Key::CannotPlayDetail
+        };
         strings::fill(self.t(key), &[("room", &e.room), ("item", &e.title), ("service", &e.service), ("host", &e.host), ("reason", reason)]).trim().to_owned()
     }
 }
@@ -135,6 +143,16 @@ mod tests {
     }
 
     #[test]
+    fn a_fault_that_names_nothing_leaves_no_gap_where_the_name_goes() {
+        let app = app_in("en-US");
+        let untitled = |status: &str| app.cannot_play(&PlaybackError { title: String::new(), ..fault(status) });
+        for (status, key) in WITH_REASON {
+            assert_eq!(untitled(status), format!("Den could not play it. {}", app.t(key)));
+        }
+        assert_eq!(untitled("ERROR_NEW_KIND"), "Den could not play it. ERROR_NEW_KIND");
+    }
+
+    #[test]
     fn the_other_faults_are_told_with_the_room_and_the_reason() {
         let app = app_in("en-US");
         for (status, key) in WITH_REASON {
@@ -162,9 +180,12 @@ mod tests {
                     host: "streams-west.tidewater.example".into(),
                     ..fault(status)
                 };
-                let words = app.cannot_play(&long);
-                let shown = crate::view::message_lines(&mut fonts, &words, text).concat();
-                assert_eq!(shown.replace(' ', ""), words.replace(' ', ""), "{locale}");
+                let untitled = PlaybackError { title: String::new(), ..long.clone() };
+                for words in [app.cannot_play(&long), app.cannot_play(&untitled)] {
+                    let shown = crate::view::message_lines(&mut fonts, &words, text).concat();
+                    assert_eq!(shown.replace(' ', ""), words.replace(' ', ""), "{locale}");
+                    assert!(!words.contains(['{', '}']) && !words.contains("  "), "{locale}: {words}");
+                }
             }
         }
     }

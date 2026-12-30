@@ -666,6 +666,7 @@ OtherAccount = services.otherAccount
 SpeakersRefused = services.speakersRefused
 CannotPlayTitle = notice.cannotPlay.title
 CannotPlayDetail = notice.cannotPlay.detail
+CannotPlayUntitled = notice.cannotPlay.untitled
 CannotPlayStream = notice.cannotPlay.stream
 CannotPlayFormat = notice.cannotPlay.format
 CannotPlayConnect = notice.cannotPlay.connect
