@@ -448,8 +448,7 @@ pub(crate) enum Standing {
     Unknown,
 }
 
-/// A style in a settings file: its id. A number, from before styles had
-/// ids, is still read.
+mod cannot_play;
 mod doom_page;
 mod fm_radio;
 mod home_ring;
@@ -468,6 +467,8 @@ mod sending;
 mod usage;
 pub use usage::{Day, Usage};
 
+/// A style in a settings file: its id. A number, from before styles had
+/// ids, is still read.
 mod style_id {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -5948,29 +5949,6 @@ impl App {
             (describe.unwrap_or(Key::NoticeError), detail)
         };
         self.show_notice(self.t(title).to_owned(), text);
-    }
-
-    /// A speaker's playback failure in words, as Sonora puts it.
-    fn cannot_play(&self, e: &model::PlaybackError) -> String {
-        if !e.service_text.is_empty() {
-            return e.service_text.clone();
-        }
-        let reason = match e.status.as_str() {
-            s if s.ends_with("_STREAM_LIMIT") => Some(Key::CannotPlayStreamLimit),
-            "ERROR_UNSUPPORTED_FORMAT" => Some(Key::CannotPlayFormat),
-            "ERROR_CANT_CONNECT" => Some(Key::CannotPlayConnect),
-            "ERROR_CANNOT_PLAY" => Some(Key::CannotPlayRefused),
-            "ERROR_NOT_FOUND" => Some(Key::CannotPlayMissing),
-            "ERROR_NO_PERMISSION" => Some(Key::CannotPlayPermission),
-            "ERROR_CORRUPT_FILE" => Some(Key::CannotPlayCorrupt),
-            "ERROR_NO_PLAYABLE_CONTENT" => Some(Key::CannotPlayEmpty),
-            _ => None,
-        };
-        let reason = reason.map(|k| self.t(k).to_owned()).unwrap_or_else(|| e.status.clone());
-        // The machine is named only when reaching it was the trouble.
-        let reach = !e.host.is_empty() && matches!(e.status.as_str(), "ERROR_CANT_CONNECT" | "ERROR_NOT_FOUND");
-        let key = if reach { Key::CannotPlayStream } else { Key::CannotPlayDetail };
-        strings::fill(self.t(key), &[("room", &e.room), ("item", &e.title), ("service", &e.service), ("host", &e.host), ("reason", &reason)]).trim().to_owned()
     }
 
     /// The message shown goes, over 200 ms.
