@@ -23,6 +23,10 @@ const PLAYLIST_MOST: u64 = 1 << 20;
 const PIECE_MOST: u64 = 32 << 20;
 /// Times a piece is asked for before it is passed over.
 const PIECE_TRIES: usize = 2;
+/// How long a live playlist may give nothing to play before the station has
+/// failed, as one sent in one piece has that sends nothing. Pieces come once
+/// in their own length, so a playlist of long ones has twice that.
+const STILL_FOR: f32 = if cfg!(test) { 1.0 } else { 20.0 };
 
 /// Whether an answer is an HLS playlist, by its type or its name.
 pub(crate) fn is_playlist(mime: &str, path: &str) -> bool {
@@ -365,6 +369,8 @@ pub(crate) struct Hls {
     live: bool,
     target: f32,
     read_at: Instant,
+    /// Since when there has been nothing to give.
+    waits: Option<Instant>,
     pieces: Pieces,
     buf: Vec<u8>,
     at: usize,
@@ -406,7 +412,7 @@ impl Hls {
         let mut queue: VecDeque<Piece> = media.pieces[first..].iter().cloned().collect();
         let next = queue.back().map_or(0, |p| p.seq + 1);
         let opening = queue.pop_front().ok_or("an empty playlist")?;
-        let mut hls = Hls { agent, playlist: base, queue, next, live, target: media.target.max(1.0), read_at: Instant::now(), pieces: Pieces::Packed, buf: Vec::new(), at: 0, alive };
+        let mut hls = Hls { agent, playlist: base, queue, next, live, target: media.target.max(1.0), read_at: Instant::now(), waits: None, pieces: Pieces::Packed, buf: Vec::new(), at: 0, alive };
         // The first piece says what the audio is.
         let bytes = hls.fetch(&opening.url, opening.range)?;
         let (pieces, kind) = sniff(&bytes, media.init.is_some()).ok_or("pieces of no audio it can read")?;
@@ -502,6 +508,7 @@ impl Read for Hls {
             if self.at < self.buf.len() {
                 let n = out.len().min(self.buf.len() - self.at);
                 out[..n].copy_from_slice(&self.buf[self.at..self.at + n]);
+                self.waits = None;
                 self.at += n;
                 if self.at == self.buf.len() {
                     self.buf.clear();
@@ -511,6 +518,10 @@ impl Read for Hls {
             }
             if !self.alive.get() {
                 return Ok(0);
+            }
+            let waits = self.waits.get_or_insert_with(Instant::now).elapsed();
+            if self.live && waits.as_secs_f32() > STILL_FOR.max(self.target * 2.0) {
+                return Err(std::io::Error::other("nothing new in a live playlist"));
             }
             if let Some(piece) = self.queue.pop_front() {
                 match self.fetch(&piece.url, piece.range) {
@@ -530,7 +541,7 @@ impl Read for Hls {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -648,6 +659,51 @@ mod tests {
         assert!(matches!(sniff(&piece, false), Some((Pieces::Mp4, Some(Kind::Mp4)))));
         assert_eq!(fragment(&piece), [boxed(b"moof", b"m"), boxed(b"mdat", b"audio")].concat());
         assert_eq!(&with_file_type(boxed(b"moov", b""))[4..8], b"ftyp");
+    }
+
+    /// A second of silence, as MP3.
+    fn quiet() -> Vec<u8> {
+        let mut frame = vec![0; 417];
+        frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
+        frame.repeat(38)
+    }
+
+    /// A station on this computer: its playlist names two pieces of a second
+    /// at first, and one more each time it is read, until there are `most`.
+    pub(crate) fn station(most: usize) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/live.m3u8", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let mut named = 1;
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let Some(Ok(asked)) = lines.next() else { continue };
+                while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+                let body = if asked.contains("live.m3u8") {
+                    named = (named + 1).min(most);
+                    let pieces: String = (0..named).map(|n| format!("#EXTINF:1,\n{n}.mp3\n")).collect();
+                    format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n{pieces}").into_bytes()
+                } else {
+                    quiet()
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(&body));
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn a_live_playlist_that_stands_still_has_failed() {
+        let url = station(3);
+        let agent = ureq::AgentBuilder::new().build();
+        let response = agent.get(&url).call().unwrap();
+        let (mut hls, ..) = Hls::open(agent, &url, response, 0.0, Alive::always()).unwrap();
+        let mut bytes = Vec::new();
+        assert!(hls.read_to_end(&mut bytes).is_err());
+        assert_eq!(bytes.len(), 3 * quiet().len(), "each piece that it had");
     }
 
     /// Played from a real playlist, for a check by hand: the address in

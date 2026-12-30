@@ -565,8 +565,9 @@ fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBoo
     };
     // A stream that does not say its length (an MP3 with no header for it)
     // is measured as a browser measures it: its size over the rate its
-    // first seconds come at. Once, so that the length does not shift.
-    let mut measure = size.filter(|_| !stated && from <= 0.0 && opens_at <= 0.0).map(|size| (size, 0u64, 0f64));
+    // first seconds come at. Once, so that the length does not shift. A
+    // playlist's size says nothing of its audio's.
+    let mut measure = size.filter(|_| !stated && !joined && from <= 0.0).map(|size| (size, 0u64, 0f64));
     eprintln!("player: {} at {} Hz{}", if mime.is_empty() { "audio" } else { &mime }, params.sample_rate.unwrap_or(0), if from > 0.0 { format!(", from {from:.1} s") } else { String::new() });
     // Gapless: the decoder drops the padding an encoder put at either end.
     let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(true)).map_err(|e| e.to_string())?;
@@ -1067,27 +1068,39 @@ mod tests {
         assert_eq!(levels, (0..10).collect::<Vec<i16>>());
     }
 
+    /// How what is at `url` ends, and how many seconds of it are heard.
+    fn how(url: &str) -> (End, f32) {
+        let mut player = Player::new("http://unused.invalid", None);
+        player.apply(LocalOut::Play(url.to_owned()));
+        let started = std::time::Instant::now();
+        let mut heard = 0;
+        loop {
+            assert!(started.elapsed() < Duration::from_secs(30), "it never ended");
+            if let Some(end) = player.take_end() {
+                return (end, heard as f32 / RATE as f32);
+            }
+            let frames = player.sound.take_frames_for_test(RATE as usize / 4);
+            if frames.is_empty() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            heard += frames.len();
+        }
+    }
+
     #[test]
     fn a_track_that_gives_out_for_good_has_not_come_to_its_end() {
-        let how = |url: &str| {
-            let mut player = Player::new("http://unused.invalid", None);
-            player.apply(LocalOut::Play(url.to_owned()));
-            let started = std::time::Instant::now();
-            loop {
-                assert!(started.elapsed() < Duration::from_secs(30), "it never ended");
-                if let Some(end) = player.take_end() {
-                    return end;
-                }
-                if player.sound.take_frames_for_test(RATE as usize / 4).is_empty() {
-                    thread::sleep(Duration::from_millis(5));
-                }
-            }
-        };
-        assert_eq!(how(&serve(counted_wav(2), true, None)), End::Over);
-        assert_eq!(how(&breaking(&counted_wav(6))), End::Broke);
+        assert_eq!(how(&serve(counted_wav(2), true, None)).0, End::Over);
+        assert_eq!(how(&breaking(&counted_wav(6))).0, End::Broke);
         let (listener, url) = asked_for();
         drop(listener);
-        assert_eq!(how(&url), End::Unplayed);
+        assert_eq!(how(&url), (End::Unplayed, 0.0));
+    }
+
+    #[test]
+    fn a_live_station_with_nothing_new_is_let_go_and_not_begun_again() {
+        let (end, seconds) = how(&crate::hls::tests::station(4));
+        assert_eq!(end, End::Broke);
+        assert!((seconds - 4.0).abs() < 0.2, "{seconds} s heard of 4");
     }
 
     #[test]

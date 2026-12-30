@@ -6,6 +6,8 @@
 
 use super::*;
 
+mod lost;
+
 /// The room, and the backend it asks. A question waits in `sent` until it is
 /// answered, and those answered may come in any order.
 struct Room {
