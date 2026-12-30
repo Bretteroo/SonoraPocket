@@ -155,6 +155,7 @@ SYSTEM_APP_START="..."
 
 - `scripts/setup-host.sh x1` fetches the toolchain `TOOLCHAIN_URL` names and copies the player's graphics libraries for linking.
 - `scripts/dev-run.sh x1 ARGS` builds, copies the program over, and runs it once in place of the system's own app, which it starts again afterward.
+- `scripts/measure-styles.sh x1` has the player measure how much of its battery each style that moves uses, and writes `devices/x1/battery-use.txt`, from which the page of styles shows it. It takes about 45 minutes for all of them. `CORE_DRAW` in `device.env` has to be there first: measure what the player draws from its battery with a still style, and again with one core kept busy (`yes > /dev/null &`), and divide the difference by the first. Without the file, that page says nothing about the battery.
 - `scripts/install.sh x1` puts a release from `dist/` on the player. `--boot` and `--unboot` call the `player_boot` and `player_unboot` functions in `device.env`: making Sonora Pocket the app the player starts is the one part every system does its own way. Ask your user before running either.
 - `scripts/push-wifi.sh x1` sends each new build over Wi-Fi through the player's own updater, after `--setup` once.
 

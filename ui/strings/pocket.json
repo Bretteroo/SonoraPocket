@@ -133,7 +133,11 @@
     "pocket.frameRate": "Maximum Frame Rate",
     "pocket.sayFrameRate": "How many times a second the screen is drawn. At lower rates the battery lasts longer, and motion is less smooth.",
     "pocket.batteryPercent": "Battery Percentage",
-    "pocket.sayBatteryPercent": "Shows how much charge is left as a number beside the battery at the top of the screen."
+    "pocket.sayBatteryPercent": "Shows how much charge is left as a number beside the battery at the top of the screen.",
+    "pocket.batteryUse": "Battery use",
+    "pocket.batteryUseLowest": "Lowest",
+    "pocket.batteryUseVeryLow": "Very low",
+    "pocket.batteryUseVeryHigh": "Very high"
   },
   "cs-CZ": {
     "pocket.thisDevice": "Toto zařízení",
@@ -269,7 +273,11 @@
     "pocket.frameRate": "Max. počet snímků",
     "pocket.sayFrameRate": "Kolikrát za sekundu se obrazovka vykreslí. Při nižších hodnotách vydrží baterie déle a pohyb je méně plynulý.",
     "pocket.batteryPercent": "Procento baterie",
-    "pocket.sayBatteryPercent": "Zobrazí zbývající nabití jako číslo vedle baterie v horní části obrazovky."
+    "pocket.sayBatteryPercent": "Zobrazí zbývající nabití jako číslo vedle baterie v horní části obrazovky.",
+    "pocket.batteryUse": "Spotřeba baterie",
+    "pocket.batteryUseLowest": "Nejnižší",
+    "pocket.batteryUseVeryLow": "Velmi nízká",
+    "pocket.batteryUseVeryHigh": "Velmi vysoká"
   },
   "da-DK": {
     "pocket.thisDevice": "Denne enhed",
@@ -405,7 +413,11 @@
     "pocket.frameRate": "Maks. billedhastighed",
     "pocket.sayFrameRate": "Hvor mange gange i sekundet skærmen tegnes. Ved lavere værdier holder batteriet længere, og bevægelser er mindre jævne.",
     "pocket.batteryPercent": "Batteriprocent",
-    "pocket.sayBatteryPercent": "Viser den resterende opladning som et tal ved siden af batteriet øverst på skærmen."
+    "pocket.sayBatteryPercent": "Viser den resterende opladning som et tal ved siden af batteriet øverst på skærmen.",
+    "pocket.batteryUse": "Batteribelastning",
+    "pocket.batteryUseLowest": "Lavest",
+    "pocket.batteryUseVeryLow": "Meget lav",
+    "pocket.batteryUseVeryHigh": "Meget høj"
   },
   "de-DE": {
     "pocket.thisDevice": "Dieses Gerät",
@@ -541,7 +553,11 @@
     "pocket.frameRate": "Maximale Bildrate",
     "pocket.sayFrameRate": "Wie oft pro Sekunde der Bildschirm gezeichnet wird. Bei niedrigeren Werten hält der Akku länger, und Bewegungen sind weniger flüssig.",
     "pocket.batteryPercent": "Akkustand in Prozent",
-    "pocket.sayBatteryPercent": "Zeigt die verbleibende Ladung als Zahl neben dem Akku oben auf dem Bildschirm."
+    "pocket.sayBatteryPercent": "Zeigt die verbleibende Ladung als Zahl neben dem Akku oben auf dem Bildschirm.",
+    "pocket.batteryUse": "Akkuverbrauch",
+    "pocket.batteryUseLowest": "Minimal",
+    "pocket.batteryUseVeryLow": "Sehr niedrig",
+    "pocket.batteryUseVeryHigh": "Sehr hoch"
   },
   "es-ES": {
     "pocket.thisDevice": "Este dispositivo",
@@ -677,7 +693,11 @@
     "pocket.frameRate": "Máximo de fotogramas",
     "pocket.sayFrameRate": "Cuántas veces por segundo se dibuja la pantalla. Con valores más bajos, la batería dura más y el movimiento es menos fluido.",
     "pocket.batteryPercent": "Porcentaje de batería",
-    "pocket.sayBatteryPercent": "Muestra la carga restante como un número junto a la batería en la parte superior de la pantalla."
+    "pocket.sayBatteryPercent": "Muestra la carga restante como un número junto a la batería en la parte superior de la pantalla.",
+    "pocket.batteryUse": "Uso de batería",
+    "pocket.batteryUseLowest": "Mínimo",
+    "pocket.batteryUseVeryLow": "Muy bajo",
+    "pocket.batteryUseVeryHigh": "Muy alto"
   },
   "fi-FI": {
     "pocket.thisDevice": "Tämä laite",
@@ -813,7 +833,11 @@
     "pocket.frameRate": "Suurin kuvataajuus",
     "pocket.sayFrameRate": "Kuinka monta kertaa sekunnissa näyttö piirretään. Pienemmillä arvoilla akku kestää pidempään, mutta liike on vähemmän sulavaa.",
     "pocket.batteryPercent": "Akun varausprosentti",
-    "pocket.sayBatteryPercent": "Näyttää jäljellä olevan varauksen lukuna akun vieressä näytön yläreunassa."
+    "pocket.sayBatteryPercent": "Näyttää jäljellä olevan varauksen lukuna akun vieressä näytön yläreunassa.",
+    "pocket.batteryUse": "Akun kulutus",
+    "pocket.batteryUseLowest": "Matalin",
+    "pocket.batteryUseVeryLow": "Hyvin matala",
+    "pocket.batteryUseVeryHigh": "Hyvin korkea"
   },
   "fr-FR": {
     "pocket.thisDevice": "Cet appareil",
@@ -949,7 +973,11 @@
     "pocket.frameRate": "Maximum d'images/s",
     "pocket.sayFrameRate": "Nombre de fois par seconde où l'écran est dessiné. À des valeurs plus basses, la batterie dure plus longtemps et les mouvements sont moins fluides.",
     "pocket.batteryPercent": "Pourcentage de batterie",
-    "pocket.sayBatteryPercent": "Affiche la charge restante sous forme de nombre à côté de la batterie, en haut de l'écran."
+    "pocket.sayBatteryPercent": "Affiche la charge restante sous forme de nombre à côté de la batterie, en haut de l'écran.",
+    "pocket.batteryUse": "Usage batterie",
+    "pocket.batteryUseLowest": "Minimal",
+    "pocket.batteryUseVeryLow": "Très faible",
+    "pocket.batteryUseVeryHigh": "Très élevé"
   },
   "hu-HU": {
     "pocket.thisDevice": "Ez az eszköz",
@@ -1085,7 +1113,11 @@
     "pocket.frameRate": "Max. képkockasebesség",
     "pocket.sayFrameRate": "Hányszor rajzolódik ki a képernyő másodpercenként. Alacsonyabb értéknél tovább bírja az akkumulátor, de a mozgás kevésbé folyamatos.",
     "pocket.batteryPercent": "Akkumulátor százaléka",
-    "pocket.sayBatteryPercent": "A hátralévő töltöttséget számként mutatja az akkumulátor mellett a képernyő tetején."
+    "pocket.sayBatteryPercent": "A hátralévő töltöttséget számként mutatja az akkumulátor mellett a képernyő tetején.",
+    "pocket.batteryUse": "Akkufogyasztás",
+    "pocket.batteryUseLowest": "Minimális",
+    "pocket.batteryUseVeryLow": "Igen alacsony",
+    "pocket.batteryUseVeryHigh": "Igen magas"
   },
   "it-IT": {
     "pocket.thisDevice": "Questo dispositivo",
@@ -1221,7 +1253,11 @@
     "pocket.frameRate": "Fotogrammi massimi",
     "pocket.sayFrameRate": "Quante volte al secondo viene disegnato lo schermo. Con valori più bassi la batteria dura di più e i movimenti sono meno fluidi.",
     "pocket.batteryPercent": "Percentuale batteria",
-    "pocket.sayBatteryPercent": "Mostra la carica residua come numero accanto alla batteria nella parte superiore dello schermo."
+    "pocket.sayBatteryPercent": "Mostra la carica residua come numero accanto alla batteria nella parte superiore dello schermo.",
+    "pocket.batteryUse": "Uso della batteria",
+    "pocket.batteryUseLowest": "Minimo",
+    "pocket.batteryUseVeryLow": "Molto basso",
+    "pocket.batteryUseVeryHigh": "Molto alto"
   },
   "ja-JP": {
     "pocket.thisDevice": "このデバイス",
@@ -1357,7 +1393,11 @@
     "pocket.frameRate": "最大フレームレート",
     "pocket.sayFrameRate": "画面を1秒間に描画する回数です。低くするとバッテリーが長持ちしますが、動きの滑らかさは下がります。",
     "pocket.batteryPercent": "バッテリー残量の表示",
-    "pocket.sayBatteryPercent": "画面上部のバッテリーの横に、残量をパーセントで表示します。"
+    "pocket.sayBatteryPercent": "画面上部のバッテリーの横に、残量をパーセントで表示します。",
+    "pocket.batteryUse": "バッテリー消費",
+    "pocket.batteryUseLowest": "最低",
+    "pocket.batteryUseVeryLow": "非常に低い",
+    "pocket.batteryUseVeryHigh": "非常に高い"
   },
   "ko-KR": {
     "pocket.thisDevice": "이 기기",
@@ -1493,7 +1533,11 @@
     "pocket.frameRate": "최대 프레임 속도",
     "pocket.sayFrameRate": "화면을 1초에 그리는 횟수입니다. 낮게 설정하면 배터리가 더 오래가지만 움직임이 덜 부드럽습니다.",
     "pocket.batteryPercent": "배터리 잔량 표시",
-    "pocket.sayBatteryPercent": "화면 상단의 배터리 옆에 남은 충전량을 숫자로 표시합니다."
+    "pocket.sayBatteryPercent": "화면 상단의 배터리 옆에 남은 충전량을 숫자로 표시합니다.",
+    "pocket.batteryUse": "배터리 사용량",
+    "pocket.batteryUseLowest": "최저",
+    "pocket.batteryUseVeryLow": "매우 낮음",
+    "pocket.batteryUseVeryHigh": "매우 높음"
   },
   "nb-NO": {
     "pocket.thisDevice": "Denne enheten",
@@ -1629,7 +1673,11 @@
     "pocket.frameRate": "Maks. bildefrekvens",
     "pocket.sayFrameRate": "Hvor mange ganger i sekundet skjermen tegnes. Ved lavere verdier varer batteriet lenger, og bevegelser er mindre jevne.",
     "pocket.batteryPercent": "Batteriprosent",
-    "pocket.sayBatteryPercent": "Viser gjenværende lading som et tall ved siden av batteriet øverst på skjermen."
+    "pocket.sayBatteryPercent": "Viser gjenværende lading som et tall ved siden av batteriet øverst på skjermen.",
+    "pocket.batteryUse": "Batteribruk",
+    "pocket.batteryUseLowest": "Lavest",
+    "pocket.batteryUseVeryLow": "Svært lav",
+    "pocket.batteryUseVeryHigh": "Svært høy"
   },
   "nl-NL": {
     "pocket.thisDevice": "Dit apparaat",
@@ -1765,7 +1813,11 @@
     "pocket.frameRate": "Max. beeldsnelheid",
     "pocket.sayFrameRate": "Hoe vaak per seconde het scherm wordt getekend. Bij lagere waarden gaat de batterij langer mee en is beweging minder vloeiend.",
     "pocket.batteryPercent": "Batterijpercentage",
-    "pocket.sayBatteryPercent": "Toont de resterende lading als getal naast de batterij boven aan het scherm."
+    "pocket.sayBatteryPercent": "Toont de resterende lading als getal naast de batterij boven aan het scherm.",
+    "pocket.batteryUse": "Batterijverbruik",
+    "pocket.batteryUseLowest": "Laagst",
+    "pocket.batteryUseVeryLow": "Zeer laag",
+    "pocket.batteryUseVeryHigh": "Zeer hoog"
   },
   "pl-PL": {
     "pocket.thisDevice": "To urządzenie",
@@ -1901,7 +1953,11 @@
     "pocket.frameRate": "Maks. liczba klatek",
     "pocket.sayFrameRate": "Ile razy na sekundę rysowany jest ekran. Przy niższych wartościach bateria działa dłużej, a ruch jest mniej płynny.",
     "pocket.batteryPercent": "Procent baterii",
-    "pocket.sayBatteryPercent": "Pokazuje pozostały poziom naładowania jako liczbę obok baterii u góry ekranu."
+    "pocket.sayBatteryPercent": "Pokazuje pozostały poziom naładowania jako liczbę obok baterii u góry ekranu.",
+    "pocket.batteryUse": "Wpływ na baterię",
+    "pocket.batteryUseLowest": "Najniższy",
+    "pocket.batteryUseVeryLow": "Bardzo niski",
+    "pocket.batteryUseVeryHigh": "Bardzo wysoki"
   },
   "pt-BR": {
     "pocket.thisDevice": "Este dispositivo",
@@ -2037,7 +2093,11 @@
     "pocket.frameRate": "Máximo de quadros",
     "pocket.sayFrameRate": "Quantas vezes por segundo a tela é desenhada. Com valores mais baixos, a bateria dura mais e o movimento fica menos suave.",
     "pocket.batteryPercent": "Porcentagem da bateria",
-    "pocket.sayBatteryPercent": "Mostra a carga restante como um número ao lado da bateria na parte superior da tela."
+    "pocket.sayBatteryPercent": "Mostra a carga restante como um número ao lado da bateria na parte superior da tela.",
+    "pocket.batteryUse": "Uso da bateria",
+    "pocket.batteryUseLowest": "Mínimo",
+    "pocket.batteryUseVeryLow": "Muito baixo",
+    "pocket.batteryUseVeryHigh": "Muito alto"
   },
   "pt-PT": {
     "pocket.thisDevice": "Este dispositivo",
@@ -2173,7 +2233,11 @@
     "pocket.frameRate": "Máximo de fotogramas",
     "pocket.sayFrameRate": "Quantas vezes por segundo o ecrã é desenhado. Com valores mais baixos, a bateria dura mais e o movimento é menos fluido.",
     "pocket.batteryPercent": "Percentagem da bateria",
-    "pocket.sayBatteryPercent": "Mostra a carga restante como um número ao lado da bateria na parte superior do ecrã."
+    "pocket.sayBatteryPercent": "Mostra a carga restante como um número ao lado da bateria na parte superior do ecrã.",
+    "pocket.batteryUse": "Uso da bateria",
+    "pocket.batteryUseLowest": "Mínimo",
+    "pocket.batteryUseVeryLow": "Muito baixo",
+    "pocket.batteryUseVeryHigh": "Muito alto"
   },
   "sv-SE": {
     "pocket.thisDevice": "Den här enheten",
@@ -2309,7 +2373,11 @@
     "pocket.frameRate": "Max. bildfrekvens",
     "pocket.sayFrameRate": "Hur många gånger i sekunden skärmen ritas. Vid lägre värden räcker batteriet längre och rörelser blir mindre mjuka.",
     "pocket.batteryPercent": "Batteriprocent",
-    "pocket.sayBatteryPercent": "Visar återstående laddning som en siffra bredvid batteriet högst upp på skärmen."
+    "pocket.sayBatteryPercent": "Visar återstående laddning som en siffra bredvid batteriet högst upp på skärmen.",
+    "pocket.batteryUse": "Batteriförbrukning",
+    "pocket.batteryUseLowest": "Lägst",
+    "pocket.batteryUseVeryLow": "Mycket låg",
+    "pocket.batteryUseVeryHigh": "Mycket hög"
   },
   "uk-UA": {
     "pocket.thisDevice": "Цей пристрій",
@@ -2445,7 +2513,11 @@
     "pocket.frameRate": "Макс. частота кадрів",
     "pocket.sayFrameRate": "Скільки разів на секунду малюється екран. За нижчих значень батарея працює довше, але рух менш плавний.",
     "pocket.batteryPercent": "Відсоток заряду",
-    "pocket.sayBatteryPercent": "Показує залишок заряду числом поруч із батареєю вгорі екрана."
+    "pocket.sayBatteryPercent": "Показує залишок заряду числом поруч із батареєю вгорі екрана.",
+    "pocket.batteryUse": "Вплив на батарею",
+    "pocket.batteryUseLowest": "Найнижчий",
+    "pocket.batteryUseVeryLow": "Дуже низький",
+    "pocket.batteryUseVeryHigh": "Дуже високий"
   },
   "zh-CN": {
     "pocket.thisDevice": "本设备",
@@ -2581,7 +2653,11 @@
     "pocket.frameRate": "最高帧率",
     "pocket.sayFrameRate": "屏幕每秒绘制的次数。数值越低，电池越耐用，但动画越不流畅。",
     "pocket.batteryPercent": "电池百分比",
-    "pocket.sayBatteryPercent": "在屏幕顶部的电池图标旁以数字显示剩余电量。"
+    "pocket.sayBatteryPercent": "在屏幕顶部的电池图标旁以数字显示剩余电量。",
+    "pocket.batteryUse": "耗电量",
+    "pocket.batteryUseLowest": "最低",
+    "pocket.batteryUseVeryLow": "很低",
+    "pocket.batteryUseVeryHigh": "很高"
   },
   "zh-TW": {
     "pocket.thisDevice": "此裝置",
@@ -2717,6 +2793,10 @@
     "pocket.frameRate": "最高畫面更新率",
     "pocket.sayFrameRate": "螢幕每秒繪製的次數。數值越低，電池越耐用，但動畫越不流暢。",
     "pocket.batteryPercent": "電池百分比",
-    "pocket.sayBatteryPercent": "在螢幕頂端的電池圖示旁以數字顯示剩餘電量。"
+    "pocket.sayBatteryPercent": "在螢幕頂端的電池圖示旁以數字顯示剩餘電量。",
+    "pocket.batteryUse": "耗電量",
+    "pocket.batteryUseLowest": "最低",
+    "pocket.batteryUseVeryLow": "很低",
+    "pocket.batteryUseVeryHigh": "很高"
   }
 }

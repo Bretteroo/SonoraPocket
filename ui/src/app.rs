@@ -334,14 +334,16 @@ fn drawing(frame_rate: u8, refresh: f32) -> f32 {
 
 /// How far apart frames of the picture are to be, in seconds: as many drawings
 /// of the screen as fit in what the picture can wait, but at least so many as
-/// `least` is refreshes. So at half the frame rate they come half as often.
-/// None while the sooner they come the better, which at the lower rates, there
-/// to save the battery, they never do.
+/// `least` is. A lower frame rate is there to save the battery: at half the
+/// rate, a picture whose frames could come no sooner has half as many, and no
+/// picture has more of them than at the highest. Nothing is said where the
+/// sooner they come the better, which at the lower rates is never so.
 pub(crate) fn motion_gap(wait: Option<f32>, least: f32, frame_rate: u8, refresh: f32) -> Option<f32> {
     let wait = if frame_rate >= 60 { wait? } else { wait.unwrap_or(0.0) };
-    let drawing = drawing(frame_rate, refresh);
-    let fewest = (least / refresh - REFRESH_SLACK).ceil().max(1.0);
-    Some((wait / drawing + REFRESH_SLACK).floor().max(fewest) * drawing)
+    let (quickest, drawing) = (drawing(60, refresh), drawing(frame_rate, refresh));
+    let fewest = (least / quickest - REFRESH_SLACK).ceil().max(1.0);
+    let apart = (wait / quickest + REFRESH_SLACK).floor().max(fewest) * quickest;
+    Some((apart / drawing - REFRESH_SLACK).ceil().max(fewest) * drawing)
 }
 
 impl Default for MotionRun {
@@ -3153,6 +3155,11 @@ impl App {
 
     pub fn t(&self, key: Key) -> &'static str {
         strings::text(self.locale(), key)
+    }
+
+    /// What the style at this place in `style::ALL` shows, in a few words.
+    pub(crate) fn style_about(&self, index: usize) -> &'static str {
+        strings::STYLES[self.locale()][index % style::ALL.len()]
     }
 
     /// The time of day, for the status line.

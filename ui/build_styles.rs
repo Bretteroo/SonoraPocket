@@ -76,7 +76,7 @@ fn save(image: &RgbImage, to: &Path) {
 
 /// `own` holds the styles that are Sonora Pocket's alone, in the same
 /// form. They come first, at the head of their lists.
-pub fn build(dir: &Path, own: &Path, out: &Path) {
+pub fn build(dir: &Path, own: &Path, out: &Path) -> Vec<String> {
     let list = dir.join("styles.json");
     println!("cargo:rerun-if-changed={}", list.display());
     let text = fs::read_to_string(&list).unwrap_or_else(|_| panic!("no styles at {}. Run: node scripts/make-styles.mjs", list.display()));
@@ -223,6 +223,7 @@ pub fn build(dir: &Path, own: &Path, out: &Path) {
         writeln!(code, "#[cfg(test)]\npub const WHEEL_{}: (f32, f32) = ({:.3}, {:.3});", name.to_uppercase(), at("WX") - left, at("WY")).unwrap();
     }
     fs::write(out.join("styles.rs"), code).unwrap();
+    styles.iter().map(|(style, _)| style["id"].as_str().unwrap().to_owned()).collect()
 }
 
 /// CR300's glyphs that the home ring draws (`glyphs.jsx`: a 24-unit grid of

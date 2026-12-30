@@ -746,6 +746,12 @@ FrameRateWords = pocket.frameRate
 SayFrameRateWords = pocket.sayFrameRate
 BatteryPercentWords = pocket.batteryPercent
 SayBatteryPercentWords = pocket.sayBatteryPercent
+# How much of the battery a style uses (with LevelLow, LevelMedium, and
+# LevelHigh between the last two).
+BatteryUse = pocket.batteryUse
+BatteryLowest = pocket.batteryUseLowest
+BatteryVeryLow = pocket.batteryUseVeryLow
+BatteryVeryHigh = pocket.batteryUseVeryHigh
 LookingWords = pocket.looking
 AppUpdateWords = pocket.appUpdate
 UpdateUnreachedWords = pocket.updateUnreached

@@ -9,6 +9,7 @@
 pub mod alarm;
 pub mod audio_format;
 pub mod app;
+mod battery_use;
 pub mod bluetooth;
 pub mod boot;
 pub mod color;

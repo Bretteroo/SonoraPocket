@@ -3,6 +3,7 @@
 //! Drawing: the status line, Now Playing, and what lies over every screen.
 
 use crate::app::{art_path, App, Screen, Standing, PREVIEW_ART, THUMB_ART};
+use crate::battery_use;
 use crate::color::Color;
 use crate::draw::{DrawList, Rect};
 use crate::drum::{Thumb, BASELINE_SHIFT};
@@ -968,6 +969,47 @@ impl App {
         }
     }
 
+    /// What there is to say of a style, in a column of this width: its name,
+    /// what it shows, its ground, ink, and highlight, a line for one whose
+    /// highlight comes from the cover, and what it takes of the battery.
+    pub(crate) fn draw_about_style(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, index: usize, (left, width): (f32, f32)) {
+        let s = &style::ALL[index % style::ALL.len()];
+        let mut y = 92.0 * 0.8 + 22.0 * 0.8;
+        let name = TextStyle { size: 22.0 * 0.8, weight: 400, color: style.ink };
+        for line in fonts.wrap(s.name, name, width, 2) {
+            fonts.draw(list, &line, left, y, name);
+            y += 22.0 * 0.8 * 1.2;
+        }
+        // What it shows, never less than two lines high, so that the colors
+        // under it stay where they are as the wheel turns.
+        y += (8.0 - 22.0) * 0.8;
+        let small = TextStyle { size: 12.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim) };
+        let step = small.size * 1.35;
+        let about = fonts.wrap_evenly(self.style_about(index), small, width, 4);
+        for (n, line) in about.iter().enumerate() {
+            fonts.draw(list, line, left, y + 14.3 + n as f32 * step, small);
+        }
+        y += about.len().max(2) as f32 * step + 10.0 * 0.8;
+        let d = 30.0 * 0.8;
+        for (n, color) in [s.ground_bottom, s.ink, s.accent].into_iter().enumerate() {
+            let x = left + n as f32 * (d + 9.0 * 0.8);
+            list.fill(Rect::new(x - 1.0, y - 1.0, d + 2.0, d + 2.0), d / 2.0 + 1.0, style.ink.alpha(0.3));
+            list.fill(Rect::new(x, y, d, d), d / 2.0, color);
+        }
+        y += d;
+        if s.accent_from_cover {
+            y += 16.0 * 0.8 + 10.0;
+            for line in fonts.wrap(self.t(Key::StyleCover), small, width, 4) {
+                fonts.draw(list, &line, left, y, small);
+                y += small.size * 1.32;
+            }
+            y -= small.size;
+        }
+        if let Some(level) = battery_use::level(self.device(), s, self.settings().frame_rate) {
+            battery_use::draw(list, fonts, style, |key| self.t(key), level, (left, y));
+        }
+    }
+
     /// The column at a list's left: the page's own panel, or the row on
     /// the line, its picture large with its name and what is under it in
     /// full (CR300's preview). A row with no picture leaves it clear.
@@ -1032,31 +1074,9 @@ impl App {
                 }
                 return;
             }
-            // A style: its name, its ground, ink and highlight, and a line
-            // for one whose highlight comes from the cover.
             Kind::StyleGroup(_) => {
-                let Some(index) = screen.focused().and_then(|e| e.chip) else { return };
-                let s = &style::ALL[index % style::ALL.len()];
-                let mut y = 92.0 * 0.8 + 22.0 * 0.8;
-                let name = TextStyle { size: 22.0 * 0.8, weight: 400, color: style.ink };
-                for line in fonts.wrap(s.name, name, width, 2) {
-                    fonts.draw(list, &line, left, y, name);
-                    y += 22.0 * 0.8 * 1.2;
-                }
-                y += 16.0 * 0.8 - 6.0;
-                let d = 30.0 * 0.8;
-                for (n, color) in [s.ground_bottom, s.ink, s.accent].into_iter().enumerate() {
-                    let x = left + n as f32 * (d + 9.0 * 0.8);
-                    list.fill(Rect::new(x - 1.0, y - 1.0, d + 2.0, d + 2.0), d / 2.0 + 1.0, style.ink.alpha(0.3));
-                    list.fill(Rect::new(x, y, d, d), d / 2.0, color);
-                }
-                if s.accent_from_cover {
-                    let mut y = y + d + 16.0 * 0.8 + 10.0;
-                    let note = TextStyle { size: 12.5 * SIDE_TEXT, ..dim };
-                    for line in fonts.wrap(self.t(Key::StyleCover), note, width, 4) {
-                        fonts.draw(list, &line, left, y, note);
-                        y += 12.5 * SIDE_TEXT * 1.32;
-                    }
+                if let Some(index) = screen.focused().and_then(|e| e.chip) {
+                    self.draw_about_style(list, fonts, style, index, (left, width));
                 }
                 return;
             }

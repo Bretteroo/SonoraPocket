@@ -2,9 +2,9 @@
 
 //! The player the interface is drawn for: what it is called and how large
 //! its screen is. Each player Sonora Pocket runs on has a folder under
-//! `devices/`; the profiles here are read from each one's `device.env`
-//! when this crate is built, and everything that is not drawing is in the
-//! player's own crate there.
+//! `devices/`; the profiles here are read from each one's `device.env` and
+//! `battery-use.txt` when this crate is built, and everything that is not
+//! drawing is in the player's own crate there.
 //!
 //! The layout is worked out from the screen's width and height, and was
 //! made for 480 by 360. A screen much smaller or of another shape may
@@ -21,6 +21,10 @@ pub struct Profile {
     /// The screen, in pixels, as the interface sees it (landscape or not).
     pub width: u32,
     pub height: u32,
+    /// How much sooner its battery is empty with each style that moves than
+    /// with one that stands still, in percent, at a Maximum Frame Rate of 60,
+    /// 30, and 15. Nothing for a player it has not been measured on.
+    pub battery_use: &'static [(&'static str, [u8; 3])],
 }
 
 // Every player this build knows: `pub const ALL: &[Profile]`.
@@ -29,7 +33,7 @@ include!(concat!(env!("OUT_DIR"), "/profiles.rs"));
 /// A made-up player for the tests, with the screen the layout was made
 /// for.
 #[cfg(test)]
-pub(crate) const TEST: Profile = Profile { id: "test", name: "Test player", width: 480, height: 360 };
+pub(crate) const TEST: Profile = Profile { id: "test", name: "Test player", width: 480, height: 360, battery_use: &[] };
 
 /// A player by its id.
 pub fn by_id(id: &str) -> Option<Profile> {

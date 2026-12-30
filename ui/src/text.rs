@@ -110,6 +110,9 @@ impl GlyphKey {
 const SHADES: [(&[f32], u32); 2] = [(&[2.0, 3.0, 6.0], 7), (&[2.0, 3.0, 6.0, 10.0, 18.0], 20)];
 /// How large things are here against CR300's.
 const AGAINST: f32 = 0.8;
+/// The font that marks are kept under, which are drawn as letters are but are
+/// none (`Fonts::draw_mark`).
+pub(crate) const MARKS: u8 = u8::MAX;
 
 /// A glyph's coverage, one byte per pixel.
 pub struct GlyphBitmap {
@@ -192,6 +195,9 @@ pub struct Fonts {
     /// the weight, in one number.
     steps: Quickly<u64, Step>,
     layouts: HashMap<(String, u16, u16), Rc<Layout>>,
+    /// The last text shared out among lines (`wrap_evenly`), which its page
+    /// asks for at every frame: the text, what else was asked, and the lines.
+    even: Option<(String, [f32; 4], Vec<String>)>,
 }
 
 /// True for text that cannot be laid out one character after another,
@@ -365,7 +371,7 @@ impl Fonts {
             .iter()
             .map(|data| Fallback { font: FontArc::try_from_slice(data).expect("a bundled font parses"), shaper: rustybuzz::Face::from_slice(data, 0) })
             .collect();
-        Fonts { faces: HashMap::new(), fallbacks, cache: HashMap::default(), steps: HashMap::default(), layouts: HashMap::new() }
+        Fonts { faces: HashMap::new(), fallbacks, cache: HashMap::default(), steps: HashMap::default(), layouts: HashMap::new(), even: None }
     }
 
     /// Add a font to try for characters the bundled one lacks. Returns
@@ -729,6 +735,42 @@ impl Fonts {
     /// A line of `wrap`'s that ends at `pen`, cut short if that is too far.
     fn whole(&mut self, line: String, pen: Pen, style: TextStyle, max: f32) -> String {
         if pen.x <= max { line } else { self.fit(&line, style, max).into_owned() }
+    }
+
+    /// The same, but with the words shared out as evenly as they can be among
+    /// the lines it takes (CSS's `text-wrap: balance`).
+    pub fn wrap_evenly(&mut self, text: &str, style: TextStyle, max: f32, lines: usize) -> Vec<String> {
+        let asked = [style.size, f32::from(style.weight), max, lines as f32];
+        if let Some((_, _, even)) = self.even.as_ref().filter(|(was, with, _)| was == text && *with == asked) {
+            return even.clone();
+        }
+        let mut even = self.wrap(text, style, max, lines);
+        let count = even.len();
+        // The narrowest column that takes no more lines, to a pixel, and has
+        // room for every word.
+        let mut narrow = pieces(text).iter().map(|(_, word)| self.width(word, style)).fold(0.0, f32::max);
+        let mut wide = max;
+        while count > 1 && wide - narrow > 1.0 {
+            let width = (narrow + wide) / 2.0;
+            let tried = self.wrap(text, style, width, count + 1);
+            if tried.len() > count {
+                narrow = width;
+            } else {
+                (even, wide) = (tried, width);
+            }
+        }
+        self.even = Some((text.to_owned(), asked, even.clone()));
+        even
+    }
+
+    /// Draw a mark of the interface's own, which takes any color, and the
+    /// shade that letters stand in, as a letter does: the one numbered `mark`,
+    /// with the corner of its picture at a place in whole pixels. `made` makes
+    /// the picture when there is none yet.
+    pub(crate) fn draw_mark(&mut self, list: &mut DrawList, mark: u16, (x, y): (i32, i32), color: Color, made: impl FnOnce() -> GlyphBitmap) {
+        let key = GlyphKey { font: MARKS, glyph: mark, size_steps: 0, weight: 0, shade: 0 };
+        self.cache.entry(key).or_insert_with(|| Cached { left: 0, top: 0, bitmap: Some(made()) });
+        list.cmds.push(Cmd::Glyph { x, y, key, color });
     }
 
     /// Draw one line with its left edge at `x` and its baseline at

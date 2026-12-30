@@ -15,6 +15,7 @@
 #                 run waits for it to leave (SYSTEM_APP_PIDFILE)
 #   BOOTS_POCKET  a command that succeeds when Sonora Pocket is the app
 #                 the player starts (POCKET_IN_FRONT)
+#   SONORA_BIN    what to run in place of the app, if anything
 D=$ROOT
 [ -z "$STOP" ] || $STOP
 sleep 1
@@ -29,5 +30,8 @@ if ! sh -c "$BOOTS_POCKET"; then
     [ -n "$pid" ] && grep -q backend "/proc/$pid/cmdline" 2>/dev/null && kill "$pid"
     rm -f "$D/state/backend"
 fi
-[ -z "$START" ] || $START
+# What was set for this run is not for the app that starts now.
+start=$START
+unset ROOT STOP START PIDFILE BOOTS_POCKET SONORA_BIN
+[ -z "$start" ] || $start
 echo "the system's own app is started again"

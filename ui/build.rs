@@ -187,7 +187,8 @@ fn theme_catalogs(path: &Path) -> BTreeMap<String, Catalog> {
 }
 
 /// Every player's profile, from the `device.env` in each folder under
-/// `devices/`: its id, its name and its screen.
+/// `devices/`: its id, its name and its screen; and from `battery-use.txt`
+/// beside it, where there is one, what the styles take of its battery.
 fn profiles(devices: &Path, out: &Path) {
     println!("cargo:rerun-if-changed={}", devices.display());
     let mut found = Vec::new();
@@ -200,12 +201,21 @@ fn profiles(devices: &Path, out: &Path) {
         };
         let need = |key: &str| value(key).unwrap_or_else(|| panic!("{} has no {key}", file.display()));
         let number = |key: &str| need(key).parse::<u32>().unwrap_or_else(|_| panic!("{key} in {} is not a number", file.display()));
-        found.push((need("DEVICE"), need("NAME"), number("SCREEN_WIDTH"), number("SCREEN_HEIGHT")));
+        let file = entry.path().join("battery-use.txt");
+        let mut used = String::new();
+        for line in fs::read_to_string(&file).unwrap_or_default().lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+            // (The last word is for the test that holds them against the pictures.)
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let figures: Vec<u8> = words.iter().skip(1).take(3).filter_map(|figure| figure.parse().ok()).collect();
+            assert!(words.len() == 5 && figures.len() == 3, "{}: {line}", file.display());
+            used += &format!("({:?}, {figures:?}), ", words[0]);
+        }
+        found.push((need("DEVICE"), need("NAME"), number("SCREEN_WIDTH"), number("SCREEN_HEIGHT"), used));
     }
     found.sort();
     let mut code = String::from("pub const ALL: &[Profile] = &[\n");
-    for (id, name, width, height) in &found {
-        code += &format!("    Profile {{ id: {id:?}, name: {name:?}, width: {width}, height: {height} }},\n");
+    for (id, name, width, height, used) in &found {
+        code += &format!("    Profile {{ id: {id:?}, name: {name:?}, width: {width}, height: {height}, battery_use: &[{used}] }},\n");
     }
     code += "];\n";
     fs::write(out.join("profiles.rs"), code).unwrap();
@@ -214,7 +224,7 @@ fn profiles(devices: &Path, out: &Path) {
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     profiles(&manifest.join("../devices"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
-    styles::build(&manifest.join("styles"), &manifest.join("pocket-styles"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
+    let styles = styles::build(&manifest.join("styles"), &manifest.join("pocket-styles"), &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::wordmark(&manifest, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     styles::fm_cover(&manifest, &PathBuf::from(env::var("OUT_DIR").unwrap()));
     let keys_file = manifest.join("strings/keys.txt");
@@ -340,23 +350,28 @@ fn main() {
         writeln!(code, "    {name},").unwrap();
     }
     writeln!(code, "}}").unwrap();
-    writeln!(code, "static TEXT: [[&str; {}]; {}] = [", names.len(), tags.len()).unwrap();
-    for tag in &tags {
-        // Brazilian Portuguese falls back to European Portuguese; every
-        // chain ends at the reference.
-        let chain: Vec<&Catalog> = [Some(tag.as_str()), (tag == "pt-BR").then_some("pt-PT"), Some("en-US")]
-            .into_iter()
-            .flatten()
-            .filter_map(|t| catalogs.get(t))
-            .collect();
-        writeln!(code, "    [").unwrap();
-        for key in &keys {
-            let text = chain.iter().find_map(|c| c.get(key)).unwrap();
-            writeln!(code, "        {text:?},").unwrap();
+    let mut table = |head: &str, keys: &[String]| {
+        writeln!(code, "{head}: [[&str; {}]; {}] = [", keys.len(), tags.len()).unwrap();
+        for tag in &tags {
+            // Brazilian Portuguese falls back to European Portuguese; every
+            // chain ends at the reference.
+            let chain: Vec<&Catalog> = [Some(tag.as_str()), (tag == "pt-BR").then_some("pt-PT"), Some("en-US")]
+                .into_iter()
+                .flatten()
+                .filter_map(|t| catalogs.get(t))
+                .collect();
+            writeln!(code, "    [").unwrap();
+            for key in keys {
+                let text = chain.iter().find_map(|c| c.get(key)).unwrap_or_else(|| panic!("no catalog has {key}"));
+                writeln!(code, "        {text:?},").unwrap();
+            }
+            writeln!(code, "    ],").unwrap();
         }
-        writeln!(code, "    ],").unwrap();
-    }
-    writeln!(code, "];").unwrap();
+        writeln!(code, "];").unwrap();
+    };
+    table("static TEXT", &keys);
+    let about: Vec<String> = styles.iter().map(|id| format!("c3.style.about.{id}")).collect();
+    table("/// What each style shows, in a few words, in the order of `style::ALL`.\npub static STYLES", &about);
 
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("strings.rs");
     fs::write(out, code).unwrap();
