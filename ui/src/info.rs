@@ -191,9 +191,77 @@ impl Info {
         said.starts_with("episode.")
     }
 
+    /// An artist, a playlist, or another collection, which is no song.
+    pub fn folder(&self) -> bool {
+        self.item.as_ref().is_some_and(|item| self.meta.get("is_container").and_then(Value::as_bool).unwrap_or(item.is_container))
+    }
+
+    /// Its name. One opened from another's page may come without, and has
+    /// it from its service then.
+    pub fn name(&self) -> String {
+        if self.title.is_empty() { self.meta_text("title") } else { self.title.clone() }
+    }
+
+    /// What a station is saved as: a room's says its own name apart from the
+    /// song on it.
+    pub fn station_name(&self) -> String {
+        if self.item.is_none() && !self.container_title.is_empty() { self.container_title.clone() } else { self.title.clone() }
+    }
+
+    /// The address and the metadata it is put in a playlist with. An item
+    /// opened from another's page (Album Info) comes without them, and its
+    /// service's word on it brings them; one that can't be played has none.
+    pub fn address(&self) -> (String, String) {
+        match &self.item {
+            Some(item) if item.uri.is_empty() => (self.meta_text("uri"), self.meta_text("metadata")),
+            Some(item) => (item.uri.clone(), item.metadata.clone()),
+            None => (self.track_uri.clone(), String::new()),
+        }
+    }
+
+    /// The same for a favorite, which an artist can be as well.
+    pub fn favorite_address(&self) -> (String, String) {
+        let Some(item) = &self.item else { return (self.uri.clone(), self.metadata.clone()) };
+        let or = |a: String, b: String| if a.is_empty() { b } else { a };
+        let (uri, metadata) = self.address();
+        let kept = |key: &str, own: &String| or(self.meta_text(key), own.clone());
+        (or(uri, kept("favorite_uri", &item.favorite_uri)), or(metadata, kept("favorite_metadata", &item.favorite_metadata)))
+    }
+
+    /// The picture that is saved with it.
+    pub fn held_art(&self) -> String {
+        match &self.item {
+            Some(item) if item.uri.is_empty() => self.meta_text("art"),
+            _ => self.art.clone(),
+        }
+    }
+
+    /// The picture at the head of its page: its own or, where it names none,
+    /// the one its service gives for it.
+    pub fn picture(&self) -> String {
+        if self.art.is_empty() { self.meta_text("art") } else { self.art.clone() }
+    }
+
+    /// The album, as the page of its songs has to know it to play the whole
+    /// of it.
+    pub fn album_page(&self) -> Option<Item> {
+        let item = self.item.as_ref().filter(|item| !item.id.is_empty())?;
+        let or = |key: &str, own: &String| Some(self.meta_text(key)).filter(|said| !said.is_empty()).unwrap_or_else(|| own.clone());
+        Some(Item {
+            title: or("title", &item.title),
+            uri: or("uri", &item.uri),
+            metadata: or("metadata", &item.metadata),
+            artist: or("artist", &item.artist),
+            art: self.picture(),
+            item_type: "album".to_owned(),
+            is_container: true,
+            ..item.clone()
+        })
+    }
+
     /// The favorite this already is, if it is one.
     pub fn favorite(&self) -> Option<&Item> {
-        let key = favorite_key(&self.uri);
+        let key = favorite_key(&self.favorite_address().0);
         if key.is_empty() {
             return None;
         }

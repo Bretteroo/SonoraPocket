@@ -14,6 +14,7 @@ use crate::sample;
 use crate::text::Fonts;
 use crate::strings::Key;
 
+mod info;
 mod messages;
 mod pages;
 mod parity;
@@ -3143,10 +3144,13 @@ fn a_sounding_alarm_brings_up_the_clock_in_its_room_once() {
     assert_eq!(app.settings().room, room, "the clock is of the room the alarm sounds in");
     assert!(app.take_host_actions().contains(&HostAction::Wake), "the screen is lit");
 
-    // Left, it does not come back while the same alarm goes on sounding, and
-    // the room the wheel is on at Home is in hand again.
+    // Left, it does not come back while the same alarm goes on sounding. The
+    // room it sounds in stays in hand, and Home's wheel is on that one.
     keys(&mut app, &[Input::Back]);
-    assert_eq!(app.settings().room, held);
+    assert!(app.settings().room == room && room != held);
+    assert!(list(&app).focused().is_some_and(|e| e.action == Action::Room(room.clone())), "Home's wheel went along");
+    app.tick(1.0);
+    assert!(app.settings().room == room, "and hands no other room over");
     app.event(Event::Zone(Box::new(zone.clone())));
     assert!(!matches!(app.top(), Screen::Clock));
     assert!(app.take_host_actions().is_empty());

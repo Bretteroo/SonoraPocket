@@ -169,7 +169,7 @@ impl App {
                         if prose.is_empty() {
                             self.draw_side(list, fonts, style, screen);
                         }
-                        self.draw_under_title(list, fonts, style, &screen.kind);
+                        self.draw_under_title(list, fonts, style, screen);
                         if screen.kind == Kind::Queue {
                             self.draw_queue_from(list, fonts, style);
                         }
@@ -952,22 +952,23 @@ impl App {
         fonts.draw(list, &line, x, mid + look.size * BASELINE_SHIFT, look);
     }
 
-    /// The column at a list's left: the page's own panel, or the row on
-    /// the line, its picture large with its name and what is under it in
-    /// full (CR300's preview). A row with no picture leaves it clear.
-    fn draw_under_title(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, kind: &Kind) {
-        let words = self.under_title(kind);
+    /// The line under a page's title, where it has one (`App::under_title`).
+    fn draw_under_title(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, screen: &crate::list::ListScreen) {
+        let words = self.under_title(screen);
         if words.is_empty() {
             return;
         }
         let text = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(style.dim) };
         // Info & Options has its cover close below.
-        let lines = if *kind == Kind::Info { 1 } else { 2 };
+        let lines = if screen.kind == Kind::Info { 1 } else { 2 };
         for (n, line) in fonts.wrap(&words, text, SIDE_LIST_AT - 14.0, lines).iter().enumerate() {
             fonts.draw(list, line, 14.0, STATUS_H + crate::list::HEADING_H + 6.0 + n as f32 * 15.0, text);
         }
     }
 
+    /// The column at a list's left: the page's own panel, or the row on
+    /// the line, its picture large with its name and what is under it in
+    /// full (CR300's preview). A row with no picture leaves it clear.
     fn draw_side(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, screen: &crate::list::ListScreen) {
         let (left, width) = (21.0, SIDE_LIST_AT - 21.0 - 12.0);
         let dim = TextStyle { size: 14.5 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim) };
@@ -1191,7 +1192,7 @@ impl App {
                 // The lyrics page's column stands higher, under a heading
                 // with no lines of its own.
                 let top = if screen.kind == Kind::Lyrics { lyrics_cover().y } else { 128.0 * 0.8 - 26.0 };
-                let art = if screen.kind == Kind::Info { self.info_art() } else { self.cover() };
+                let art = if screen.kind == Kind::Info { self.info_art(screen) } else { self.cover() };
                 // Opening from Now Playing's menu, the cover comes from
                 // its place there.
                 let at = match (screen.kind == Kind::Lyrics, self.cover_fly) {
@@ -1208,7 +1209,7 @@ impl App {
                     y = self.draw_lyrics_rows(list, fonts, style, left, top + side + 8.0, width) + 2.0 + 12.5 * SIDE_TEXT;
                 }
                 let lines: Vec<(String, String)> = if screen.kind == Kind::Info {
-                    self.info_leaders()
+                    self.info_leaders(screen)
                 } else {
                     // The song and what follows it have rows of their own
                     // (`draw_lyrics_rows`).

@@ -213,17 +213,15 @@ impl App {
     /// The picture Info & Options shows: the item's own or, where it names
     /// none, the one its service gives for it. None on the page about what
     /// plays, which has the cover.
-    pub(super) fn info_picture(&self) -> Option<String> {
-        let info = self.info.as_ref().filter(|info| !info.playing)?;
-        let given = info.meta.get("art").and_then(|art| art.as_str()).unwrap_or("");
-        let art = if info.art.is_empty() { given } else { info.art.as_str() };
-        (!art.is_empty()).then(|| art_path(art, PREVIEW_ART))
+    pub(super) fn info_picture(&self, list: &ListScreen) -> Option<String> {
+        let art = list.info.as_ref().filter(|info| !info.playing)?.picture();
+        (!art.is_empty()).then(|| art_path(&art, PREVIEW_ART))
     }
 
     /// The same as it is drawn, or that cover.
-    pub(crate) fn info_art(&self) -> Cover {
-        match &self.info {
-            Some(info) if !info.playing => Cover { now: self.info_picture().map_or(Arrival::Failed, |path| self.arrival(&path)), before: None },
+    pub(crate) fn info_art(&self, list: &ListScreen) -> Cover {
+        match &list.info {
+            Some(info) if !info.playing => Cover { now: self.info_picture(list).map_or(Arrival::Failed, |path| self.arrival(&path)), before: None },
             _ => self.cover(),
         }
     }

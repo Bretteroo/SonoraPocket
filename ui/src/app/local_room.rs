@@ -12,11 +12,13 @@
 //! back as a list and a session, and the session is how the next track, a
 //! jump in the list, and the list's edits are asked for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use super::*;
+
+mod turns;
 
 /// The room's id, which no speaker has.
 pub const LOCAL_UUID: &str = "SONORA_POCKET_PLAYER";
@@ -28,6 +30,11 @@ const PASSED_ON: &str = "/api/stream/audio/";
 /// often after that, in seconds of playing.
 const TITLE_FIRST: f32 = 3.0;
 const TITLE_EVERY: f32 = 10.0;
+/// The most turns of a list the backend takes at once.
+const TURNS_MOST: usize = 4000;
+/// This many tracks in a row that the host can make nothing of, and the room
+/// goes on to no other.
+const FAILURES_MOST: usize = 10;
 /// This many empty answers in a row and the stream is taken to name nothing.
 const TITLE_MISSES: u8 = 3;
 /// What stands for the address of something remembered from before the app
@@ -79,7 +86,9 @@ pub enum LocalOut {
 enum Ask {
     /// An answer that names something to play.
     Stream,
-    /// An answer that is the list and where the room is in it.
+    /// A list begun by "Add to Queue", and where the room is in it.
+    Begun,
+    /// An edit's answer: the list as it now is.
     List,
     /// A rating's answer.
     Rate,
@@ -95,6 +104,8 @@ enum Ask {
     Opening,
     /// A track put into the list to be played there (`Local::placing`).
     Placed,
+    /// Something the backend is only told.
+    Told,
 }
 
 /// Something asked of the session. The backend forgets its sessions when
@@ -102,14 +113,26 @@ enum Ask {
 /// is taken once more on a session made for it.
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
-    /// Play the list's track at this place, from 0.
+    /// Play the list's track at this place, from 0: one picked by hand,
+    /// which plays or is said not to.
     Jump(usize),
+    /// Play the first of the tracks at these places that can be played here.
+    Turns(Vec<usize>),
     /// A station's next track.
     Next,
     /// An edit of the list: the body it is posted with.
     Edit(String),
     /// The list saved as a playlist of this name.
     Save(String),
+}
+
+/// A step out now, and what there is to know of it once it is answered.
+#[derive(Clone, Debug)]
+struct Asked {
+    step: Step,
+    why: Onward,
+    /// It has failed once, on a session the backend no longer had.
+    again: bool,
 }
 
 /// A track as it is kept with the settings.
@@ -211,6 +234,27 @@ struct Track {
     bitrate: serde_json::Value,
 }
 
+/// A track of a list that can't be played here, and why.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Unplayed {
+    title: String,
+    reason: String,
+    service: String,
+}
+
+/// Why the room goes on to another track.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Onward {
+    /// The one before came to its end. What is still to be heard of it is
+    /// kept.
+    Ended,
+    /// It would not play.
+    Failed,
+    /// A key was pressed. With nothing to come, what plays goes on.
+    Pressed,
+}
+
 /// What `/api/stream` and the session's calls answer.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -218,6 +262,10 @@ struct Answer {
     url: String,
     reason: String,
     service: String,
+    /// The name of a track of the list that is refused.
+    title: String,
+    /// The tracks of the list gone past on the way to this one.
+    passed: Vec<Unplayed>,
     /// The service the track is from, by its number.
     sid: Option<i64>,
     /// Whose account the track is, where the service has more than one.
@@ -267,6 +315,12 @@ pub(crate) struct Local {
     /// Where in `queue` the room is, from 0; none while what plays is not
     /// a track of it.
     index: Option<usize>,
+    /// The track playing has been taken out of the list, and this is the
+    /// place of the one that had its turn after it.
+    after: Option<usize>,
+    /// The track playing, where `queue` doesn't have it: it has been taken
+    /// out, or the list was too long to be kept.
+    apart: Option<Item>,
     /// What plays is a track of the list.
     in_list: bool,
     /// The source the list came from, asked again at one of its tracks
@@ -288,9 +342,14 @@ pub(crate) struct Local {
     rest: Vec<String>,
     /// Seconds into what plays, as last reported.
     position: f32,
-    /// A station's next track asked for by a press of Next: with none to
-    /// come, the song playing plays on.
-    next_pressed: bool,
+    /// Nothing that was to follow can be played here, and the last seconds
+    /// of the track before are still heard: it is asked again after them.
+    asks_again: bool,
+    /// The services that have refused a track of what plays, each told of
+    /// once.
+    refusing: HashSet<String>,
+    /// Tracks in a row the host could make nothing of.
+    failures: usize,
     /// A shuffled list's first answer, held while a track at random is
     /// asked for in its place: the question, the answer, and the source.
     opening: Option<(u64, Answer, Item, String)>,
@@ -325,9 +384,9 @@ pub(crate) struct Local {
     /// something to play.
     fresh: Option<(u64, Item, String, bool)>,
     /// The session's steps out now, each to take again if it fails.
-    steps: HashMap<u64, Step>,
+    steps: HashMap<u64, Asked>,
     /// The step to take once the session is made again.
-    then: Option<Step>,
+    then: Option<Asked>,
     /// A list too long to have been kept: the service's id for the track
     /// it was at, to begin there when its source is asked for again.
     start: String,
@@ -340,8 +399,6 @@ pub(crate) struct Local {
     seed: u64,
     /// When the sleep timer stops the room, in the app's UTC seconds.
     sleep_at: Option<i64>,
-    /// The track asked for comes after one that ended by itself.
-    following: bool,
     /// What the host was last told about crossing the end of what plays.
     crossing: bool,
     /// Seconds of playing until the stream's title is asked for again, or
@@ -371,93 +428,24 @@ impl Local {
         crate::fm::khz_of(&self.asked.uri)
     }
 
-    fn shuffled(&self) -> bool {
-        self.mode.starts_with("SHUFFLE")
-    }
-
     /// The speaker the list was browsed through.
     fn list_room(&self) -> &str {
         if self.list_home.is_empty() { &self.home } else { &self.list_home }
     }
 
+    /// Answers about what was there before are no longer wanted.
+    fn drop_answers(&mut self) {
+        self.tokens.retain(|_, ask| !matches!(ask, Ask::Stream | Ask::Opening | Ask::Placed));
+        self.steps.clear();
+        self.then = None;
+        self.fresh = None;
+        self.opening = None;
+        self.placing = None;
+    }
+
     /// The room plays through its list, or holds one and nothing else.
     fn via_list(&self) -> bool {
         !self.queue.is_empty() && (self.in_list || self.url.is_empty())
-    }
-
-    /// A track picked by hand takes the next turn of the shuffled order,
-    /// and the tracks not yet played keep theirs (Sonora's pull).
-    fn pull(&mut self, index: usize) {
-        if !self.shuffled() || (self.in_list && self.index == Some(index)) {
-            return;
-        }
-        if self.order.len() != self.queue.len() {
-            self.reshuffle();
-        }
-        let Some(was) = self.order.iter().position(|i| *i == index) else { return };
-        let here = self.index.filter(|_| self.in_list).and_then(|at| self.order.iter().position(|i| *i == at));
-        self.order.remove(was);
-        let to = match here {
-            None => 0,
-            Some(here) if was < here => here,
-            Some(here) => here + 1,
-        };
-        self.order.insert(to.min(self.order.len()), index);
-    }
-
-    /// A number drawn from the room's own sequence, below `n`.
-    fn draw(&mut self, n: usize) -> usize {
-        let mut x = self.seed | 1;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.seed = x;
-        (x % n.max(1) as u64) as usize
-    }
-
-    /// 0 off, 1 the whole list, 2 one track, as `Transport::repeat`.
-    fn repeat(&self) -> u8 {
-        match self.mode.as_str() {
-            "REPEAT_ALL" | "SHUFFLE" => 1,
-            "REPEAT_ONE" | "SHUFFLE_REPEAT_ONE" => 2,
-            _ => 0,
-        }
-    }
-
-    /// Draw a new order for the list, the track playing first.
-    fn reshuffle(&mut self) {
-        let mut rest: Vec<usize> = (0..self.queue.len()).filter(|i| Some(*i) != self.index).collect();
-        // Fisher-Yates with xorshift: no two draws need be alike, only
-        // unpredictable enough to listen to.
-        let mut x = self.seed | 1;
-        for i in (1..rest.len()).rev() {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            rest.swap(i, (x % (i as u64 + 1)) as usize);
-        }
-        self.seed = x;
-        self.order = self.index.filter(|i| *i < self.queue.len()).into_iter().chain(rest).collect();
-    }
-
-    /// The track `by` places along (1 the next, -1 the one before) in the
-    /// order the list plays in, or none at its end. `asked` is a key press:
-    /// repeat one then moves on as it does on a speaker.
-    fn step(&self, by: i32, asked: bool) -> Option<usize> {
-        let count = self.queue.len();
-        let index = self.index?;
-        if count == 0 {
-            return None;
-        }
-        if self.repeat() == 2 && !asked {
-            return Some(index);
-        }
-        let order: Vec<usize> = if self.shuffled() && self.order.len() == count { self.order.clone() } else { (0..count).collect() };
-        let at = order.iter().position(|i| *i == index)? as i32 + by;
-        if (0..count as i32).contains(&at) {
-            return Some(order[at as usize]);
-        }
-        (self.repeat() != 0).then(|| order[at.rem_euclid(count as i32) as usize])
     }
 }
 
@@ -554,6 +542,9 @@ impl App {
         let now = self.now_utc;
         let Some(local) = &mut self.local else { return };
         local.playing = playing;
+        if position > 0.0 {
+            local.failures = 0;
+        }
         if local.sleep_at.is_some_and(|at| now >= at) {
             local.sleep_at = None;
             return self.local_stopped();
@@ -589,22 +580,17 @@ impl App {
         // A station's song put back after a start that will no longer
         // play: the station's next one plays instead, and nothing is said.
         let retaken = std::mem::take(&mut local.retaken);
-        if failed && retaken {
-            if !self.local_next(true) {
-                self.local_stopped();
+        if failed && !retaken {
+            local.failures += 1;
+            if local.in_list {
+                let title = self.zone(LOCAL_UUID).map(|z| z.transport.title.clone()).unwrap_or_default();
+                self.local_unplayed(&Unplayed { title, ..Unplayed::default() }, true);
+            } else {
+                let detail = self.t(Key::PlayerCannotPlay).to_owned();
+                self.local_refused(detail);
             }
-            return;
         }
-        if failed {
-            let detail = self.t(Key::PlayerCannotPlay).to_owned();
-            self.local_refused(detail);
-        }
-        if self.local_next(false) {
-            // What is left of the track that ended is kept for this one.
-            if let Some(local) = &mut self.local {
-                local.following = !failed;
-            }
-        } else {
+        if !self.local_next(if failed { Onward::Failed } else { Onward::Ended }) {
             self.local_stopped();
         }
     }
@@ -637,14 +623,17 @@ impl App {
             return;
         }
         local.playing = false;
-        if !local.tokens.values().any(|ask| matches!(ask, Ask::Stream | Ask::Opening | Ask::Rebuilt)) {
+        if local.tokens.values().any(|ask| matches!(ask, Ask::Stream | Ask::Opening | Ask::Rebuilt)) {
+            return;
+        }
+        if !(std::mem::take(&mut local.asks_again) && self.local_next(Onward::Ended)) {
             self.local_left_off();
         }
     }
 
     /// Keep what the room has with the settings, for the next start.
     fn local_remember(&mut self) {
-        let memory = self.local.as_ref().filter(|l| !l.url.is_empty()).and_then(|local| {
+        let memory = self.local.as_ref().filter(|l| !l.url.is_empty() || !l.queue.is_empty()).and_then(|local| {
             let t = &self.zone(LOCAL_UUID)?.transport;
             let whole = local.queue.len() <= REMEMBERED_MOST;
             Some(LocalMemory {
@@ -696,10 +685,13 @@ impl App {
         // Taken up, if it is soon enough, once the household is known.
         local.resume = memory.resume;
         local.mode = memory.mode;
+        // Of a list that has not been played, there is only the list.
+        let waits = !local.in_list && local.asked.uri.is_empty() && memory.now.uri.is_empty() && memory.now.title.is_empty();
+        local.url = if waits { String::new() } else { REMEMBERED.to_owned() };
         local.sid = memory.now.sid;
+        local.apart = (local.in_list && local.index.is_none()).then(|| Item { id: memory.now.uri.clone(), uri: String::new(), ..memory.now.item(0) });
         local.item_id = memory.now.uri;
         local.account = memory.now.sn;
-        local.url = REMEMBERED.to_owned();
         local.playing = false;
         local.held = false;
         if local.shuffled() {
@@ -871,11 +863,11 @@ impl App {
         let crossfade = self.settings.local_crossfade;
         // The tuner goes on to the station above or below.
         let fm = local.fm().is_some();
-        let can_next = station || fm || local.step(1, true).is_some();
+        let can_next = station || fm || local.goes_on();
         // The end of what plays is crossed where the room plays through
         // its list, the track is not repeated on itself, and there is a
         // track to go to (Sonora's own room).
-        let crossing = crossfade && local.in_list && count > 0 && local.rest.is_empty() && local.repeat() != 2 && local.step(1, false).is_some();
+        let crossing = crossfade && local.in_list && count > 0 && local.rest.is_empty() && local.repeat() != 2 && local.goes_on();
         let told = local.crossing;
         let back_in_list = via_list && index.is_some_and(|i| i > 0);
         if crossing != told {
@@ -958,11 +950,6 @@ impl App {
         self.next_id += 1;
         if let Some(local) = &mut self.local {
             local.tokens.insert(token, ask);
-            // A track asked for is the owner's choice unless the one
-            // before it ended by itself (`local_ended` says so after).
-            if ask == Ask::Stream {
-                local.following = false;
-            }
         }
         self.requests.push(Request::Get { token, path });
     }
@@ -980,7 +967,7 @@ impl App {
     /// before the room has what it was given to play or to queue.
     pub(super) fn local_asked(&self, from: u64) -> Vec<u64> {
         let tokens = self.local.iter().flat_map(|l| &l.tokens);
-        tokens.filter(|(token, ask)| **token >= from && matches!(ask, Ask::Stream | Ask::List | Ask::Rebuilt | Ask::Opening | Ask::Placed)).map(|(token, _)| *token).collect()
+        tokens.filter(|(token, ask)| **token >= from && matches!(ask, Ask::Stream | Ask::Begun | Ask::List | Ask::Rebuilt | Ask::Opening | Ask::Placed)).map(|(token, _)| *token).collect()
     }
 
     /// Whether this answer is the room's, which it then takes.
@@ -1003,8 +990,8 @@ impl App {
         // A step of the session that failed: the session may be gone (the
         // backend started again, or let it go), so it is made again and
         // the step taken once more.
-        if let (Err(_), Some(step)) = (result, step) {
-            self.local_reopen(step);
+        if let (Err(_), Some(asked)) = (result, step.as_ref().filter(|asked| !asked.again)) {
+            self.local_reopen(asked.clone());
             return true;
         }
         let answer: Answer = match result {
@@ -1018,7 +1005,10 @@ impl App {
                         return true;
                     }
                 }
-                self.local_take(answer, fresh.map(|(_, item, home, _)| (item, home)));
+                match step {
+                    Some(Asked { step: Step::Turns(_) | Step::Next, why, .. }) if answer.url.is_empty() => self.local_none_next(&answer, why),
+                    step => self.local_take(answer, fresh.map(|(_, item, home, _)| (item, home)), step.is_some_and(|asked| asked.why == Onward::Ended)),
+                }
             }
             Ask::Opening => {
                 let Some(local) = self.local.as_mut() else { return true };
@@ -1026,12 +1016,13 @@ impl App {
                 // The list and its session are the first answer's; where the
                 // track at random will not play, the first answer's does.
                 let answer = if answer.url.is_empty() { first } else { Answer { queue: first.queue.clone(), session: first.session.clone(), ..answer } };
-                self.local_take(answer, Some((item, home)));
+                self.local_take(answer, Some((item, home)), false);
             }
             Ask::Placed => self.local_placed(token, answer),
-            Ask::List => {
+            Ask::Told => {}
+            Ask::Begun | Ask::List => {
                 let song = self.own_song(token);
-                self.local_list(answer, &song);
+                self.local_list(answer, &song, ask == Ask::Begun);
             }
             Ask::Rebuilt => self.local_rebuilt(answer),
             Ask::Format => self.local_format(token, result),
@@ -1041,7 +1032,7 @@ impl App {
             }
             Ask::Rate => {
                 if answer.skip {
-                    self.local_next(true);
+                    self.local_next(Onward::Pressed);
                 }
             }
             Ask::Saved => {
@@ -1084,7 +1075,7 @@ impl App {
         let household = self.system_of(home).unwrap_or_default().to_owned();
         let sid = self.service_named(&household, &answer.service).filter(|_| answer.reason == "needs-link");
         let Some(sid) = sid else {
-            let detail = self.refusal(answer);
+            let detail = self.refusal(&answer.reason, &answer.service);
             return self.local_refused(detail);
         };
         // A service that signs nobody in from here plays on speakers only.
@@ -1098,27 +1089,63 @@ impl App {
         self.local_cannot_play(Kind::LocalNeedsLink { service: answer.service.clone(), household, sid, account });
     }
 
-    fn refusal(&self, answer: &Answer) -> String {
-        let key = match answer.reason.as_str() {
+    /// A track of the list that the room goes on past, or stops at, is told
+    /// of by name, as one a speaker can't play is: nobody has just picked it.
+    /// A service that refuses does so for every track of its own, and is told
+    /// of once for as long as the list goes on past them (Sonora's
+    /// sayUnplayed).
+    fn local_unplayed(&mut self, track: &Unplayed, going: bool) {
+        let Some(local) = &mut self.local else { return };
+        if going && track.reason == "service-refused" && !local.refusing.insert(track.service.clone()) {
+            return;
+        }
+        let reason = self.refusal(&track.reason, &track.service);
+        if track.title.is_empty() {
+            return self.show_notice(self.t(Key::LocalCannotPlay).to_owned(), reason);
+        }
+        let words = strings::fill(self.t(Key::CannotPlayDetail), &[("room", self.t(Key::LocalName)), ("item", &track.title), ("reason", &reason)]);
+        self.show_notice(self.t(Key::CannotPlayTitle).to_owned(), words);
+    }
+
+    /// Nothing that was to come next can be played here. What is heard goes
+    /// on: the track Next was pressed on, as a speaker's does at the end of
+    /// its queue, or the last seconds of one that has ended, after which it
+    /// is asked for again. Otherwise the room stops, and why is said.
+    fn local_none_next(&mut self, answer: &Answer, why: Onward) {
+        let Some(local) = &mut self.local else { return };
+        local.resuming = None;
+        if why != Onward::Pressed && local.playing && !local.held {
+            local.asks_again = true;
+            return;
+        }
+        self.local_left_off();
+        if answer.reason != "ended" {
+            self.local_unplayed(&Unplayed { title: answer.title.clone(), reason: answer.reason.clone(), service: answer.service.clone() }, false);
+        }
+    }
+
+    fn refusal(&self, reason: &str, service: &str) -> String {
+        let key = match reason {
             "needs-speaker" => Key::LocalNeedsSpeaker,
             "needs-queue" => Key::LocalNeedsQueue,
             "needs-link" => Key::LocalNeedsLink,
             "service-refused" => Key::LocalServiceRefused,
             "protected" => Key::LocalProtected,
+            "gone" => Key::CannotPlayMissing,
             _ => Key::PlayerCannotPlay,
         };
-        strings::fill(self.t(key), &[("service", &answer.service)])
+        strings::fill(self.t(key), &[("service", service)])
     }
 
     /// An answer that names a track or a station to play.
     /// `fresh` is the source it answers, where the owner chose one: only
     /// now does it take the place of what the room had, so a source that
-    /// is refused leaves the room as it was.
-    fn local_take(&mut self, mut answer: Answer, fresh: Option<(Item, String)>) {
+    /// is refused leaves the room as it was. `follow` is said of a track
+    /// that comes after one that ended by itself.
+    fn local_take(&mut self, mut answer: Answer, fresh: Option<(Item, String)>, follow: bool) {
         let (shown, shown_length) = self.zone(LOCAL_UUID).map(|z| (z.transport.title.clone(), model::parse_time(&z.transport.track_duration).unwrap_or(0.0))).unwrap_or_default();
         let opened = fresh.is_some();
         let Some(local) = &mut self.local else { return };
-        let pressed = std::mem::take(&mut local.next_pressed);
         // Taken up after a start: a station started again serves a new
         // song, and the one that was playing is put back in its place, the
         // station carrying on after it (Sonora's retake).
@@ -1134,16 +1161,6 @@ impl App {
             }
         }
         if answer.url.is_empty() {
-            // Next pressed on a station with nothing after this song: the
-            // song plays on, as a speaker's does at the end of its queue.
-            if pressed && local.held && local.playing {
-                return;
-            }
-            // A station with no more tracks: asking again would only be
-            // told the same.
-            if answer.reason == "ended" {
-                return self.local_stopped();
-            }
             let (item, home) = fresh.unwrap_or_else(|| (local.asked.clone(), local.home.clone()));
             self.local_left_off();
             return self.local_turned_down(&answer, &item.uri, &home);
@@ -1157,22 +1174,18 @@ impl App {
             // speaker's queue is after radio.
             if answer.queue.is_some() {
                 local.session.clear();
-                local.queue.clear();
+                local.relist(Vec::new(), None, None);
                 local.order.clear();
-                local.index = None;
                 local.list_from = item.clone();
                 local.list_home = home.clone();
             }
+            local.refusing.clear();
+            local.failures = 0;
             local.asked = item;
             local.home = home;
             local.station = false;
             local.radio_session.clear();
-            // Answers about what was there before are no longer wanted.
-            local.tokens.retain(|_, ask| !matches!(ask, Ask::Stream | Ask::Opening | Ask::Placed));
-            local.steps.clear();
-            local.then = None;
-            local.opening = None;
-            local.placing = None;
+            local.drop_answers();
         } else if listed && !local.in_list {
             // Back in the list from beside it: the list's own source, and
             // the system it is from.
@@ -1186,24 +1199,21 @@ impl App {
             if !answer.session.is_empty() {
                 local.session = answer.session.clone();
             }
-            if let Some(queue) = answer.queue.clone() {
-                let fresh = queue.len() != local.queue.len();
-                local.queue = queue;
-                if fresh && local.shuffled() {
-                    local.index = answer.index.and_then(|i| usize::try_from(i).ok());
-                    local.reshuffle();
-                }
+            let index = answer.index.and_then(|i| usize::try_from(i).ok());
+            if let Some(queue) = answer.queue.take() {
+                local.relist(queue, index, None);
             }
-            if let Some(i) = answer.index {
-                local.index = usize::try_from(i).ok();
+            if index.is_some() {
+                (local.index, local.after) = (index, None);
             }
+            local.apart = None;
             // The list's own Next, not a station's.
             local.in_list = true;
             local.station = false;
             local.radio_session.clear();
         } else {
             local.in_list = false;
-            local.index = None;
+            (local.index, local.after) = (None, None);
             if !answer.session.is_empty() {
                 local.station = true;
                 local.radio_session = answer.session.clone();
@@ -1214,6 +1224,7 @@ impl App {
         local.rest = answer.urls.iter().skip(at).filter(|u| !u.is_empty()).cloned().collect();
         local.url = answer.url.clone();
         local.playing = true;
+        local.asks_again = false;
         // A stream with no length that comes through the backend may name
         // what is on, as a speaker reads it from the stream itself.
         let track_length = answer.track.as_ref().map_or(0.0, |t| seconds(&t.duration));
@@ -1222,7 +1233,6 @@ impl App {
         local.title_token = None;
         local.title_misses = 0;
         local.show = answer.track.as_ref().map(|t| t.show.clone()).unwrap_or_default();
-        let follow = std::mem::take(&mut local.following);
         local.out.push(if follow { LocalOut::Follow(answer.url.clone()) } else { LocalOut::Play(answer.url.clone()) });
         let asked = local.asked.clone();
         let listed = local.index.and_then(|i| local.queue.get(i)).cloned();
@@ -1310,6 +1320,10 @@ impl App {
         self.local_remember();
         self.local_read_format(read, length, others);
         self.refresh(|_| false);
+        // Songs before this one could not be played.
+        if let Some(track) = answer.passed.first() {
+            self.local_unplayed(track, true);
+        }
     }
 
     /// A list begun with shuffle on opens on any of its tracks, not always
@@ -1364,14 +1378,7 @@ impl App {
         };
         // The first of what was added: an album adds all its tracks.
         let at = if at_end { before } else { answer.index.map_or(0, |i| (i + 1).max(0) as usize) };
-        local.queue = queue;
-        if local.in_list {
-            local.index = answer.index.filter(|_| answer.playing != Some(false)).and_then(|i| usize::try_from(i).ok());
-        }
-        if local.shuffled() {
-            local.reshuffle();
-            local.pull(at);
-        }
+        local.edited(queue, answer.index, answer.playing);
         self.local_mark(None);
         self.refresh(|k| *k == Kind::Queue);
         self.local_jump(at);
@@ -1497,7 +1504,8 @@ impl App {
         if local.url.is_empty() || local.fm().is_some() {
             return None;
         }
-        local.index.and_then(|i| local.queue.get(i)).cloned().or_else(|| Some(local.asked.clone()).filter(|i| !i.uri.is_empty()))
+        let row = local.index.and_then(|i| local.queue.get(i)).or(local.apart.as_ref());
+        row.filter(|_| local.in_list).or(Some(&local.asked).filter(|i| !i.uri.is_empty())).cloned()
     }
 
     /// The song after this one in the order the list plays, for Now
@@ -1507,7 +1515,7 @@ impl App {
         if local.station || local.url.is_empty() {
             return None;
         }
-        let item = local.queue.get(local.step(1, false).filter(|i| Some(*i) != local.index).or_else(|| local.step(1, true))?)?;
+        let item = local.queue.get(local.next_place()?)?;
         let words: Vec<&str> = [model::words(&item.title), model::words(&item.artist)].into_iter().filter(|s| !s.is_empty()).collect();
         (!words.is_empty()).then(|| words.join(" \u{b7} "))
     }
@@ -1550,7 +1558,7 @@ impl App {
             return;
         }
         let body = serde_json::json!({ "action": "move", "start": from, "count": 1, "insert_before": before }).to_string();
-        self.local_do(Step::Edit(body), false);
+        self.local_step(Step::Edit(body));
     }
 
     /// The list saved as a Sonos playlist, written through a speaker of the
@@ -1561,75 +1569,78 @@ impl App {
             return false;
         }
         local.saving = title.to_owned();
-        self.local_do(Step::Save(title.to_owned()), false);
+        self.local_step(Step::Save(title.to_owned()));
         true
     }
 
     /// An answer that is the list and where the room is in it. `song` is what
-    /// was to be added to it, if anything was.
-    fn local_list(&mut self, answer: Answer, song: &str) {
+    /// was to be added to it, if anything was, and `begun` says that this
+    /// began it.
+    fn local_list(&mut self, answer: Answer, song: &str, begun: bool) {
         let Some(local) = &mut self.local else { return };
         if !answer.reason.is_empty() && answer.queue.is_none() {
             let home = local.adding.clone();
             return self.local_turned_down(&answer, song, &home);
         }
-        let had = !local.queue.is_empty();
         if !answer.session.is_empty() {
             local.session = answer.session.clone();
         }
-        if let Some(queue) = answer.queue {
-            local.queue = queue;
-        }
-        // The backend's place is the list's last track played: the one
-        // playing, unless a station or a lone track plays beside the list.
-        // A list begun by "Add to Queue" is headed by the track playing.
-        if !had {
+        // A list begun by "Add to Queue" is headed by the track playing, if
+        // one was. With nothing playing it waits for Play, as a speaker's
+        // queue does.
+        if begun {
             local.in_list = answer.playing == Some(true) && !local.url.is_empty();
             if local.in_list {
                 local.list_from = Item::default();
             }
         }
-        if local.in_list || local.url.is_empty() {
-            if let Some(i) = answer.index {
-                local.index = usize::try_from(i).ok();
-            }
+        if let Some(queue) = answer.queue {
+            local.edited(queue, answer.index, answer.playing);
         }
-        if local.shuffled() && local.order.len() != local.queue.len() {
-            local.reshuffle();
-        }
-        let start = local.url.is_empty() && !local.queue.is_empty();
         self.local_mark(None);
         self.local_remember();
         self.refresh(|k| *k == Kind::Queue);
-        // A list begun with nothing playing starts at its first track.
-        if start {
-            self.local_jump(0);
-        }
     }
 
-    /// Play the list's track at `index`, from 0.
+    /// Play the list's track at `index`, from 0, picked by hand: it takes the
+    /// next turn of a shuffle.
     fn local_jump(&mut self, index: usize) {
-        self.local_do(Step::Jump(index), false);
+        if let Some(local) = &mut self.local {
+            local.pull(index);
+        }
+        self.local_step(Step::Jump(index));
+    }
+
+    /// Ask a step of the session that a key was pressed for.
+    fn local_step(&mut self, step: Step) {
+        if let Some(local) = &mut self.local {
+            local.failures = 0;
+        }
+        self.local_do(Asked { step, why: Onward::Pressed, again: false });
     }
 
     /// Ask a step of the session. With no session (the app has started
     /// again and the room only remembers its list) one is made first.
-    /// `again` is the second try, after which there is no other.
-    fn local_do(&mut self, step: Step, again: bool) {
-        let Some(local) = &self.local else { return };
+    fn local_do(&mut self, asked: Asked) {
+        let Some(local) = &mut self.local else { return };
         // A station's next track is asked of the station's own session.
-        let held = if step == Step::Next { &local.radio_session } else { &local.session };
+        let held = if asked.step == Step::Next { &local.radio_session } else { &local.session };
         if held.is_empty() {
-            if !again {
-                self.local_reopen(step);
+            if !asked.again {
+                self.local_reopen(asked);
             }
             return;
         }
         let session = encode(held);
         let home = local.list_room().to_owned();
+        local.asks_again = false;
         let token = self.next_id;
-        match &step {
+        match &asked.step {
             Step::Jump(index) => self.local_ask(format!("/api/stream/jump?session={session}&index={index}"), Ask::Stream),
+            Step::Turns(turns) => {
+                let body = serde_json::json!({ "turns": &turns[..turns.len().min(TURNS_MOST)] }).to_string();
+                self.local_post(format!("/api/stream/{session}/turn"), body, Ask::Stream);
+            }
             Step::Next => self.local_ask(format!("/api/stream/next?session={session}"), Ask::Stream),
             Step::Edit(body) => self.local_post(format!("/api/stream/{session}/queue"), body.clone(), Ask::List),
             Step::Save(title) => {
@@ -1637,10 +1648,8 @@ impl App {
                 self.local_post(format!("/api/stream/{session}/save"), body, Ask::Saved);
             }
         }
-        if !again {
-            if let Some(local) = &mut self.local {
-                local.steps.insert(token, step);
-            }
+        if let Some(local) = &mut self.local {
+            local.steps.insert(token, asked);
         }
     }
 
@@ -1649,17 +1658,17 @@ impl App {
     /// sees it, and `step` taken on the session that makes. With no list
     /// here (a station, or a list too long to have been kept) the source is
     /// asked for again.
-    fn local_reopen(&mut self, step: Step) {
+    fn local_reopen(&mut self, asked: Asked) {
         let Some(local) = &mut self.local else { return };
         // A station's session gone: the station from its start.
-        if step == Step::Next {
+        if asked.step == Step::Next {
             local.radio_session.clear();
             return self.local_source_again(false);
         }
         local.session.clear();
         if local.queue.is_empty() {
-            return match step {
-                Step::Jump(_) | Step::Next => self.local_source_again(true),
+            return match asked.step {
+                Step::Jump(_) | Step::Turns(_) | Step::Next => self.local_source_again(true),
                 // What is added to an empty list begins a new one.
                 Step::Edit(body) => {
                     let edit: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
@@ -1676,16 +1685,16 @@ impl App {
         let rows: Vec<serde_json::Value> = local.queue.iter().map(|i| serde_json::json!({ "uri": i.uri, "sid": i.service_id.unwrap_or(0), "sn": i.sn, "title": i.title, "artist": i.artist, "album": i.album, "art": i.art, "duration": i.duration })).collect();
         let index = local.index.map_or(-1, |i| i as i64);
         let body = serde_json::json!({ "rows": rows, "zone": local.list_room(), "source": local.list_from.uri, "index": index }).to_string();
-        local.then = Some(step);
+        local.then = Some(Asked { again: true, ..asked });
         self.local_post("/api/stream/rebuild".to_owned(), body, Ask::Rebuilt);
     }
 
     /// The session made again, or why not.
     fn local_rebuilt(&mut self, answer: Answer) {
         let Some(local) = &mut self.local else { return };
-        let step = local.then.take();
+        let then = local.then.take();
         if answer.session.is_empty() {
-            if matches!(step, Some(Step::Save(_))) {
+            if matches!(then, Some(Asked { step: Step::Save(_), .. })) {
                 local.saving.clear();
             }
             let (uri, home) = (local.list_from.uri.clone(), local.list_room().to_owned());
@@ -1693,8 +1702,8 @@ impl App {
             return self.local_turned_down(&answer, &uri, &home);
         }
         local.session = answer.session;
-        if let Some(step) = step {
-            self.local_do(step, true);
+        if let Some(asked) = then {
+            self.local_do(asked);
         }
     }
 
@@ -1717,38 +1726,42 @@ impl App {
     }
 
     /// Play pressed with nothing in the host to take up: what the room
-    /// remembers is asked for again. A list at the track it shows (a
-    /// shuffled one it has not begun at its first turn), a station at its
-    /// next track, anything else from its source.
+    /// remembers is asked for again. A list at the track it shows, or, where
+    /// it has not begun, at its first turn; a station at its next track; and
+    /// anything else from its source.
     fn local_again(&mut self) {
-        let Some(local) = &self.local else { return };
+        let Some(local) = &mut self.local else { return };
         if local.via_list() {
-            let first = if local.shuffled() { local.order.first().copied() } else { None };
-            let index = local.index.or(first).filter(|i| *i < local.queue.len()).unwrap_or(0);
-            self.local_jump(index);
+            match local.index.filter(|i| *i < local.queue.len()) {
+                Some(at) => self.local_step(Step::Jump(at)),
+                None => {
+                    let turns = Some(local.next_turns(true)).filter(|turns| !turns.is_empty()).unwrap_or_else(|| local.turns());
+                    self.local_step(Step::Turns(turns));
+                }
+            }
         } else if local.station && !local.radio_session.is_empty() {
-            self.local_do(Step::Next, false);
+            self.local_step(Step::Next);
         } else {
             let list = local.in_list;
             self.local_source_again(list);
         }
     }
 
-    /// On to the next track, if there is one to go to: in the shuffled
-    /// order while shuffled, round again with repeat, and the same track
-    /// again with repeat one when it ends by itself (Next still moves on).
-    fn local_next(&mut self, asked: bool) -> bool {
+    /// On to the next track, if there is one to go to. The list's modes say
+    /// which that is, and which come after it for where it can't be played.
+    fn local_next(&mut self, why: Onward) -> bool {
         let Some(local) = &mut self.local else { return false };
-        if let Some(i) = local.step(1, asked) {
-            self.local_jump(i);
-            return true;
+        if why == Onward::Failed && local.failures >= FAILURES_MOST {
+            return false;
         }
-        if local.station {
-            local.next_pressed = asked;
-            self.local_do(Step::Next, false);
-            return true;
-        }
-        false
+        let turns = local.next_turns(why != Onward::Ended);
+        let step = match turns.is_empty() {
+            false => Step::Turns(turns),
+            true if local.station => Step::Next,
+            true => return false,
+        };
+        self.local_do(Asked { step, why, again: false });
+        true
     }
 
     /// A command for the room in hand, when that is the player itself.
@@ -1768,7 +1781,7 @@ impl App {
             }
         }
         match verb {
-            "transport/play" if !local.url.is_empty() => {
+            "transport/play" if !local.url.is_empty() || !local.queue.is_empty() => {
                 let live = !local.in_list && !local.station && !timed;
                 let stale = live && local.paused_at.is_some_and(|at| now - at >= LIVE_PAUSE);
                 if local.held && !stale {
@@ -1799,18 +1812,16 @@ impl App {
                 self.local_mark(None);
             }
             "transport/next" => {
-                self.local_next(true);
+                self.local_next(Onward::Pressed);
             }
             // As a player means it: within a list, the track before while
             // this one has barely begun; otherwise back to this one's top.
             "transport/previous" => {
                 let listed = local.in_list && local.index.is_some_and(|i| i < local.queue.len());
                 if listed && local.position < PREVIOUS_WITHIN {
-                    let index = local.index.unwrap_or(0);
-                    let order: Vec<usize> = if local.shuffled() && local.order.len() == local.queue.len() { local.order.clone() } else { (0..local.queue.len()).collect() };
-                    let before = order.iter().position(|i| *i == index).filter(|at| *at > 0).map(|at| order[at - 1]);
-                    if let Some(i) = before {
-                        return self.local_jump(i);
+                    let turns = local.previous_turns();
+                    if !turns.is_empty() {
+                        return self.local_step(Step::Turns(turns));
                     }
                 }
                 if local.held {
@@ -1839,8 +1850,6 @@ impl App {
             }
             "seek" => {
                 if let Some(n) = value.get("track").and_then(|v| v.as_u64()).filter(|n| *n > 0) {
-                    // Picked by hand, it takes the next turn of a shuffle.
-                    local.pull(n as usize - 1);
                     return self.local_jump(n as usize - 1);
                 }
                 // A place in the track: only where it has a length, and the
@@ -1930,26 +1939,21 @@ impl App {
         let uri = crate::fm::uri(khz);
         local.asked = Item { uri: uri.clone(), title: title.clone(), ..Item::default() };
         // The tuner plays beside the list, as a station does.
-        local.index = None;
+        (local.index, local.after) = (None, None);
         local.in_list = false;
         local.station = false;
         local.radio_session.clear();
         local.rest.clear();
         local.start.clear();
-        // Answers about what was there before are no longer wanted.
-        local.fresh = None;
-        local.opening = None;
-        local.placing = None;
-        local.tokens.retain(|_, ask| !matches!(ask, Ask::Stream | Ask::Title | Ask::Opening | Ask::Placed));
-        local.steps.clear();
-        local.then = None;
+        local.drop_answers();
+        local.tokens.retain(|_, ask| *ask != Ask::Title);
         // Never taken up where it was: Play tunes again, since the tuner
         // may have been switched off since (the player slept).
         local.held = false;
         local.paused_at = None;
         local.url = uri.clone();
         local.playing = true;
-        local.following = false;
+        local.asks_again = false;
         local.title_due = None;
         local.title_token = None;
         local.show.clear();
@@ -2041,7 +2045,7 @@ impl App {
         let now = if lone { local.asked.uri.clone() } else { String::new() };
         let body = serde_json::json!({ "uri": uri, "zone": home, "now_uri": now, "now_zone": local.home }).to_string();
         local.list_home = home.to_owned();
-        self.local_post("/api/stream/queue".to_owned(), body, Ask::List);
+        self.local_post("/api/stream/queue".to_owned(), body, Ask::Begun);
     }
 
     /// Something chosen to play, or to add to the room's list.
@@ -2065,7 +2069,7 @@ impl App {
             // session is made again first.
             if !local.queue.is_empty() || !local.session.is_empty() {
                 let body = serde_json::json!({ "action": "add", "uri": uri, "zone": home, "next": next }).to_string();
-                return self.local_do(Step::Edit(body), false);
+                return self.local_step(Step::Edit(body));
             }
             return self.local_begin_list(&uri, &home);
         }
@@ -2123,10 +2127,12 @@ impl App {
         match remove {
             Some(n) => {
                 let body = serde_json::json!({ "action": "remove", "index": n.saturating_sub(1) }).to_string();
-                self.local_do(Step::Edit(body), false);
+                self.local_step(Step::Edit(body));
             }
             None => {
-                // The room stops and holds nothing, whatever played.
+                // The room stops and holds nothing, whatever played or was
+                // about to. The backend is told, for the session it keeps.
+                local.drop_answers();
                 local.out.push(LocalOut::Stop);
                 local.url.clear();
                 local.playing = false;
@@ -2136,14 +2142,13 @@ impl App {
                 local.radio_session.clear();
                 local.rest.clear();
                 local.list_from = Item::default();
-                if local.session.is_empty() {
-                    // No session to tell: the list is emptied here.
-                    local.queue.clear();
-                    local.order.clear();
-                    local.index = None;
-                } else {
-                    self.local_do(Step::Edit(serde_json::json!({ "action": "clear" }).to_string()), false);
+                local.relist(Vec::new(), None, None);
+                let session = std::mem::take(&mut local.session);
+                if !session.is_empty() {
+                    let body = serde_json::json!({ "action": "clear" }).to_string();
+                    self.local_post(format!("/api/stream/{}/queue", encode(&session)), body, Ask::Told);
                 }
+                self.refresh(|k| *k == Kind::Queue);
             }
         }
         self.local_mark(Some(0.0));
@@ -2437,9 +2442,16 @@ mod tests {
         app.take_local_out();
     }
 
+    /// The turns a step was posted with.
+    fn turns(body: &str) -> Vec<usize> {
+        serde_json::from_value(serde_json::from_str::<serde_json::Value>(body).unwrap()["turns"].clone()).unwrap()
+    }
+
+    /// The place of the list that is asked for, before any that come after it.
     fn jumped(app: &mut App) -> Option<usize> {
         app.take_requests().into_iter().find_map(|r| match r {
             Request::Get { path, .. } => path.split("index=").nth(1).and_then(|n| n.parse().ok()),
+            Request::PostFor { path, body, .. } if path.ends_with("/turn") => turns(&body).first().copied(),
             _ => None,
         })
     }
@@ -2508,13 +2520,10 @@ mod tests {
         // it; one the owner chose does not. The last has nothing after it.
         assert!(app.take_requests().is_empty(), "nothing goes to a speaker");
         let next = |app: &mut App, to: usize, body: &str| {
-            let (token, path) = app.take_requests().into_iter().find_map(|r| match r {
-                Request::Get { path, .. } if path.starts_with("/api/stream/format") => None,
-                Request::Get { token, path } => Some((token, path)),
-                _ => None,
-            }).expect("the track is asked for");
-            assert!(path.ends_with(&format!("index={to}")), "{path}");
-            assert!(app.local_reply(token, &Ok(body.to_owned())));
+            let sent = asked(app);
+            let (token, path, posted) = sent.first().expect("the track is asked for");
+            assert_eq!((path.as_str(), turns(posted)), ("/api/stream/s1/turn", vec![to]));
+            assert!(app.local_reply(*token, &Ok(body.to_owned())));
         };
         app.local_ended(false);
         next(&mut app, 1, r#"{"url":"/api/stream/audio/k2","index":1}"#);
@@ -2726,17 +2735,17 @@ mod tests {
         app.take_requests();
         app.local_ended(false);
         let sent = asked(&mut app);
-        assert_eq!(sent[0].1, "/api/stream/jump?session=s1&index=2");
+        assert_eq!((sent[0].1.as_str(), turns(&sent[0].2)), ("/api/stream/s1/turn", vec![2]));
         assert!(app.local_reply(sent[0].0, &Err("that album is no longer playing here".into())));
         let sent = asked(&mut app);
         assert_eq!(sent[0].1, "/api/stream/rebuild");
         assert!(app.local_reply(sent[0].0, &Ok(r#"{"session":"s2","index":1,"queue":[]}"#.to_owned())));
         let sent = asked(&mut app);
-        assert_eq!(sent[0].1, "/api/stream/jump?session=s2&index=2");
+        assert_eq!((sent[0].1.as_str(), turns(&sent[0].2)), ("/api/stream/s2/turn", vec![2]));
         // A second failure is told, and not tried a third time.
         assert!(app.local_reply(sent[0].0, &Err("no".into())));
         assert!(asked(&mut app).is_empty());
-        assert!(matches!(app.top(), Screen::List(l) if matches!(l.kind, Kind::LocalRefused(_))));
+        assert_eq!(app.toast_title, "This device can't play that");
         // What it had is still there, and Play tries again.
         assert_eq!(app.local_queue_rows().len(), 3);
         assert_eq!(app.controlled().unwrap().transport.title, "T1");
@@ -2754,18 +2763,91 @@ mod tests {
         assert_eq!(app.local_queue_rows().len(), 3);
     }
 
+    fn state(app: &App) -> String {
+        app.zone(LOCAL_UUID).unwrap().transport.state.clone()
+    }
+
+    /// The notice up, and none of it left.
+    fn told(app: &mut App) -> (String, String) {
+        let said = (app.toast_title.clone(), app.toast.clone());
+        app.put_toast_away();
+        app.toast_title.clear();
+        said
+    }
+
+    const REFUSED: &str = r#"{"url":"","reason":"service-refused","service":"Tidewater Music","title":"High Tide","session":"s1"}"#;
+
+    fn refusal_of(song: &str) -> (String, String) {
+        ("That would not play".to_owned(), format!("This device could not play {song}. Tidewater Music does not allow Sonora to stream this outside of the Sonos ecosystem. Try streaming it directly to a Sonos player."))
+    }
+
     #[test]
-    fn a_list_whose_next_track_is_refused_stops_where_it_was() {
+    fn what_comes_next_is_asked_for_with_the_turns_after_it() {
+        let mut app = app();
+        listed_album(&mut app, 5);
+        let went = |app: &mut App| {
+            let sent = asked(app);
+            assert_eq!(sent[0].1, "/api/stream/s1/turn");
+            turns(&sent[0].2)
+        };
+        asked(&mut app);
+        app.local_ended(false);
+        assert_eq!(went(&mut app), [2, 3, 4]);
+        app.local_command("transport/next", "");
+        assert_eq!(went(&mut app), [2, 3, 4]);
+        app.local_command("playmode", r#"{"mode":"REPEAT_ALL"}"#);
+        app.local_ended(false);
+        assert_eq!(went(&mut app), [2, 3, 4, 0, 1], "round from the start");
+        app.local_command("playmode", r#"{"mode":"REPEAT_ONE"}"#);
+        app.local_ended(false);
+        assert_eq!(went(&mut app), [1]);
+        app.local_command("transport/next", "");
+        assert_eq!(went(&mut app), [2, 3, 4]);
+        // The other way, the nearest first.
+        app.local.as_mut().unwrap().index = Some(3);
+        app.local_progress(1.0, 100.0, true);
+        app.local_command("transport/previous", "");
+        assert_eq!(went(&mut app), [2, 1, 0]);
+        // A row picked by hand is that row and no other.
+        app.local_command("seek", r#"{"track":5}"#);
+        assert_eq!(asked(&mut app)[0].1, "/api/stream/jump?session=s1&index=4");
+    }
+
+    #[test]
+    fn tracks_gone_past_are_told_of_by_name_and_a_service_that_refuses_once() {
+        let mut app = app();
+        listed_album(&mut app, 9);
+        let comes = |app: &mut App, index: usize, passed: &str| {
+            asked(app);
+            app.local_ended(false);
+            let sent = asked(app);
+            assert!(app.local_reply(sent[0].0, &Ok(format!(r#"{{"url":"/api/stream/audio/{index}","session":"s1","index":{index},"passed":[{passed}]}}"#))));
+            assert_eq!(app.zone(LOCAL_UUID).unwrap().transport.track_number, index as u32 + 1);
+            told(app)
+        };
+        let refused = |song: &str| format!(r#"{{"title":"{song}","reason":"service-refused","service":"Tidewater Music"}}"#);
+        // The first of several stands for them.
+        assert_eq!(comes(&mut app, 3, &format!("{},{}", refused("High Tide"), refused("Low Water"))), refusal_of("High Tide"));
+        assert_eq!(comes(&mut app, 5, &refused("Slack Water")), Default::default(), "that service has been told of");
+        assert_eq!(comes(&mut app, 7, r#"{"title":"Neap","reason":"gone","service":"Tidewater Music"}"#).1, "This device could not play Neap. It is no longer there.");
+        assert_eq!(comes(&mut app, 8, ""), Default::default());
+        // Music chosen anew is told of anew, a list's first songs as well.
+        app.local_command("source", r#"{"uri":"x-rincon-cpcontainer:other?sid=9","title":"Other"}"#);
+        answer(&mut app, &format!(r#"{{"url":"/api/stream/audio/z","session":"s2","index":1,"queue":[{{"title":"High Tide"}},{{"title":"Ebb"}}],"passed":[{}]}}"#, refused("High Tide")));
+        assert_eq!(told(&mut app), refusal_of("High Tide"));
+        assert_eq!(app.zone(LOCAL_UUID).unwrap().transport.title, "Ebb");
+    }
+
+    #[test]
+    fn with_nothing_left_that_plays_the_room_says_why_and_stops() {
         let mut app = app();
         listed_album(&mut app, 3);
         app.take_requests();
         app.take_local_out();
         app.local_ended(false);
         let sent = asked(&mut app);
-        assert_eq!(sent[0].1, "/api/stream/jump?session=s1&index=2");
-        assert!(app.local_reply(sent[0].0, &Ok(r#"{"url":"","reason":"service-refused","service":"Tidewater Music","session":"s1"}"#.to_owned())));
-        assert!(matches!(app.top(), Screen::List(l) if matches!(l.kind, Kind::LocalRefused(_))));
-        let state = |app: &App| app.zone(LOCAL_UUID).unwrap().transport.state.clone();
+        assert!(app.local_reply(sent[0].0, &Ok(REFUSED.to_owned())));
+        assert_eq!(told(&mut app), refusal_of("High Tide"));
         assert_eq!(app.zone(LOCAL_UUID).unwrap().transport.title, "T1");
         assert_eq!(state(&app), "PAUSED_PLAYBACK");
         assert_eq!(app.take_local_out(), vec![LocalOut::Stop]);
@@ -2773,36 +2855,184 @@ mod tests {
         app.local_command("transport/play", "");
         assert_eq!(asked(&mut app)[0].1, "/api/stream/jump?session=s1&index=1");
 
-        // With crossfade the next one is asked for while the last seconds
-        // of this one play: they are heard, and then the room stops.
+        // Next pressed on a track leaves it playing.
         let mut app = self::app();
         listed_album(&mut app, 3);
         app.take_requests();
-        app.local_ended(false);
+        app.local_command("transport/next", "");
         let sent = asked(&mut app);
-        app.local_progress(170.0, 180.0, true);
-        assert!(app.local_reply(sent[0].0, &Ok(r#"{"url":"","reason":"protected","service":"Tidewater Music","session":"s1"}"#.to_owned())));
-        assert_eq!(state(&app), "PLAYING");
-        app.local_progress(179.0, 180.0, true);
+        assert!(app.local_reply(sent[0].0, &Ok(REFUSED.to_owned())));
+        assert_eq!(told(&mut app), refusal_of("High Tide"));
+        assert_eq!((state(&app).as_str(), app.take_local_out()), ("PLAYING", vec![]));
         app.local_played_out();
-        assert_eq!(state(&app), "PAUSED_PLAYBACK");
+        assert_eq!(state(&app), "PLAYING", "it says nothing of a track that is playing");
+        // A row picked by hand has its page.
+        app.local_command("seek", r#"{"track":3}"#);
+        let sent = asked(&mut app);
+        assert!(app.local_reply(sent[0].0, &Ok(REFUSED.to_owned())));
+        assert!(matches!(app.top(), Screen::List(l) if matches!(l.kind, Kind::LocalRefused(_))));
+        assert_eq!((state(&app).as_str(), app.take_local_out()), ("PLAYING", vec![]));
+    }
+
+    #[test]
+    fn what_comes_after_a_crossfade_is_asked_for_again_once_nothing_is_heard() {
+        // The next one is asked for while the last seconds of this one play.
+        // They are heard, and nothing is said over them.
+        let begun = || {
+            let mut app = app();
+            listed_album(&mut app, 3);
+            app.take_requests();
+            app.local_ended(false);
+            let sent = asked(&mut app);
+            app.local_progress(170.0, 180.0, true);
+            app.take_local_out();
+            (app, sent[0].0)
+        };
+        let (mut app, token) = begun();
+        assert!(app.local_reply(token, &Ok(REFUSED.to_owned())));
+        assert_eq!((state(&app).as_str(), told(&mut app)), ("PLAYING", Default::default()));
+        app.local_progress(179.0, 180.0, true);
+        assert!(asked(&mut app).is_empty());
+        app.local_played_out();
+        let sent = asked(&mut app);
+        assert_eq!((sent[0].1.as_str(), turns(&sent[0].2)), ("/api/stream/s1/turn", vec![2]));
+        assert!(app.local_reply(sent[0].0, &Ok(REFUSED.to_owned())));
+        assert_eq!((state(&app).as_str(), told(&mut app)), ("PAUSED_PLAYBACK", refusal_of("High Tide")));
+        app.local_played_out();
+        assert!(asked(&mut app).is_empty(), "twice is enough");
 
         // One that is slow to come is waited for.
-        let mut app = self::app();
-        listed_album(&mut app, 3);
-        app.take_requests();
-        app.local_ended(false);
-        let sent = asked(&mut app);
-        app.local_progress(179.0, 180.0, true);
-        app.take_local_out();
+        let (mut app, token) = begun();
         app.local_played_out();
         assert_eq!(state(&app), "PLAYING");
-        assert!(app.local_reply(sent[0].0, &Ok(r#"{"url":"http://example.invalid/2.mp3","index":2,"session":"s1"}"#.to_owned())));
+        assert!(app.local_reply(token, &Ok(r#"{"url":"http://example.invalid/2.mp3","index":2,"session":"s1"}"#.to_owned())));
         assert_eq!(app.take_local_out(), vec![LocalOut::Follow("http://example.invalid/2.mp3".into())]);
         assert_eq!(state(&app), "PLAYING");
-        // It says nothing of a track that is playing.
-        app.local_played_out();
-        assert_eq!(state(&app), "PLAYING");
+    }
+
+    #[test]
+    fn next_does_nothing_at_the_end_of_a_list_that_ends() {
+        for (mode, ends) in [("NORMAL", true), ("REPEAT_ONE", true), ("SHUFFLE_NOREPEAT", true), ("SHUFFLE_REPEAT_ONE", true), ("REPEAT_ALL", false), ("SHUFFLE", false)] {
+            let mut app = app();
+            listed_album(&mut app, 3);
+            app.local_command("playmode", &format!(r#"{{"mode":"{mode}"}}"#));
+            let local = app.local.as_mut().unwrap();
+            local.index = local.turns().last().copied();
+            app.local_mark(None);
+            assert_eq!(app.controlled().unwrap().transport.can_go_next(), !ends, "{mode}");
+            app.local.as_mut().unwrap().index = Some(app.local.as_ref().unwrap().turns()[1]);
+            app.local_mark(None);
+            assert!(app.controlled().unwrap().transport.can_go_next(), "{mode}, with one more to come");
+        }
+    }
+
+    #[test]
+    fn a_track_the_player_can_make_nothing_of_is_gone_past_too() {
+        let mut app = app();
+        listed_album(&mut app, 3);
+        app.local_command("playmode", r#"{"mode":"REPEAT_ALL"}"#);
+        asked(&mut app);
+        for nth in 1..FAILURES_MOST {
+            app.local_ended(true);
+            assert!(told(&mut app).1.starts_with("This device could not play T"));
+            let sent = asked(&mut app);
+            let next = turns(&sent[0].2)[0];
+            assert!(app.local_reply(sent[0].0, &Ok(format!(r#"{{"url":"/api/stream/audio/{nth}","session":"s1","index":{next}}}"#))));
+            asked(&mut app);
+        }
+        // Not without end: where so many fail, so will the rest.
+        app.take_local_out();
+        app.local_ended(true);
+        assert!(asked(&mut app).is_empty());
+        assert_eq!((state(&app).as_str(), app.take_local_out()), ("PAUSED_PLAYBACK", vec![LocalOut::Stop]));
+        // One heard in between begins the count again.
+        app.local.as_mut().unwrap().failures = FAILURES_MOST - 1;
+        app.local_progress(5.0, 100.0, true);
+        app.local_ended(true);
+        assert_eq!(asked(&mut app)[0].1, "/api/stream/s1/turn");
+    }
+
+    #[test]
+    fn a_track_taken_out_of_the_list_as_it_plays_gives_way_to_what_followed_it() {
+        let taken_out = |mode: &str, place: usize| {
+            let mut app = app();
+            listed_album(&mut app, 4);
+            app.local_command("playmode", &format!(r#"{{"mode":"{mode}"}}"#));
+            app.local.as_mut().unwrap().index = Some(place);
+            let after = app.local.as_mut().unwrap().next_turns(true).first().map(|next| format!("T{next}"));
+            asked(&mut app);
+            app.local_edit(Some(place as u32 + 1));
+            let sent = asked(&mut app);
+            let rows: Vec<String> = (0..4).filter(|i| *i != place).map(|i| format!(r#"{{"title":"T{i}","uri":"tr:{i}","sid":9}}"#)).collect();
+            assert!(app.local_reply(sent[0].0, &Ok(format!(r#"{{"queue":[{}],"index":{},"playing":false}}"#, rows.join(","), place as i32 - 1))));
+            let t = &app.zone(LOCAL_UUID).unwrap().transport;
+            assert_eq!((t.track_number, t.queue_length, t.is_playing), (0, 3, true), "no row is the one playing");
+            let said = app.local_next_words();
+            app.local_ended(false);
+            let next = asked(&mut app).first().map(|sent| turns(&sent.2));
+            let title = next.as_ref().map(|turns| app.local.as_ref().unwrap().queue[turns[0]].title.clone());
+            (after, title, said.map(|said| said.split(' ').next().unwrap().to_owned()), next, state(&app))
+        };
+        for place in 0..3 {
+            let (after, title, said, turns, _) = taken_out("NORMAL", place);
+            assert_eq!((&title, &said), (&after, &after), "{place}");
+            assert_eq!(turns.unwrap(), (place..3).collect::<Vec<_>>());
+        }
+        let (_, title, _, _, state) = taken_out("NORMAL", 3);
+        assert_eq!((title, state.as_str()), (None, "PAUSED_PLAYBACK"), "it was the last");
+        assert_eq!(taken_out("REPEAT_ALL", 3).3.unwrap(), [0, 1, 2], "round from the start");
+        for place in 0..4 {
+            let (after, title, ..) = taken_out("SHUFFLE_NOREPEAT", place);
+            assert_eq!(title, after, "{place}");
+        }
+    }
+
+    #[test]
+    fn info_stays_with_the_song_playing_once_it_is_out_of_the_list() {
+        let mut app = app();
+        listed_album(&mut app, 3);
+        asked(&mut app);
+        assert_eq!(app.local_item().unwrap().uri, "tr:1");
+        app.local_edit(Some(2));
+        let sent = asked(&mut app);
+        let left = r#"{"queue":[{"title":"T0","uri":"tr:0","sid":9},{"title":"T2","uri":"tr:2","sid":9}],"index":0,"playing":false}"#;
+        assert!(app.local_reply(sent[0].0, &Ok(left.to_owned())));
+        let item = app.local_item().unwrap();
+        assert_eq!((item.title.as_str(), item.uri.as_str(), item.sn.as_str()), ("T1", "tr:1", "4"), "and not the album it came with");
+        // Started again, there is only what its service calls it.
+        let item = restarted(&app).local_item().unwrap();
+        assert_eq!((item.title.as_str(), item.uri.as_str(), item.id.as_str(), item.service_id, item.sn.as_str()), ("T1", "", "tr:1", Some(9), "4"));
+        // With the next song, it is about that one.
+        app.local_ended(false);
+        let sent = asked(&mut app);
+        assert!(app.local_reply(sent[0].0, &Ok(r#"{"url":"/api/stream/audio/b","session":"s1","index":1,"track":{"title":"T2","id":"tr:2"}}"#.to_owned())));
+        assert_eq!(app.local_item().unwrap().uri, "tr:2");
+        // A station beside the list is itself.
+        app.local_command("source", r#"{"uri":"x-sonosapi-stream:s1?sid=9","title":"Harbor FM"}"#);
+        answer(&mut app, r#"{"url":"/api/stream/audio/c","track":{"title":"Harbor FM"}}"#);
+        assert_eq!(app.local_item().unwrap().title, "Harbor FM");
+    }
+
+    #[test]
+    fn music_added_to_an_empty_room_waits_for_play_and_is_there_after_a_restart() {
+        let mut app = app();
+        app.local_command("source", r#"{"uri":"x-sonos-http:tr%3a1.mp3?sid=9","title":"One","enqueue":true}"#);
+        answer(&mut app, r#"{"session":"s1","queue":[{"title":"One","uri":"tr:1","sid":9},{"title":"Two","uri":"tr:2","sid":9}],"index":-1,"playing":false}"#);
+        assert!(app.take_local_out().is_empty() && asked(&mut app).is_empty());
+        let t = &app.controlled().unwrap().transport;
+        assert_eq!((t.state.as_str(), t.queue_length, t.track_number, t.next_press()), ("STOPPED", 2, 0, Some("play")));
+        let mut app = restarted(&app);
+        let t = &app.controlled().unwrap().transport;
+        assert_eq!((t.state.as_str(), t.queue_length, t.track_number, t.next_press()), ("STOPPED", 2, 0, Some("play")));
+        assert_eq!(app.now_lines(t)[0], app.t(Key::NoMusicNow));
+        app.local_command("transport/play", "");
+        let sent = asked(&mut app);
+        assert_eq!(sent[0].1, "/api/stream/rebuild");
+        assert!(app.local_reply(sent[0].0, &Ok(r#"{"session":"s2","index":-1,"queue":[]}"#.to_owned())));
+        let sent = asked(&mut app);
+        assert_eq!((sent[0].1.as_str(), turns(&sent[0].2)), ("/api/stream/s2/turn", vec![0, 1]));
+        assert!(app.local_reply(sent[0].0, &Ok(r#"{"url":"/api/stream/audio/k1","session":"s2","index":0}"#.to_owned())));
+        assert_eq!((state(&app).as_str(), app.zone(LOCAL_UUID).unwrap().transport.title.as_str()), ("PLAYING", "One"));
     }
 
     #[test]
@@ -2903,7 +3133,7 @@ mod tests {
         assert_eq!(app.settings().local_last, before);
         // And the album goes on to its next track when this one ends.
         app.local_ended(false);
-        assert_eq!(asked(&mut app)[0].1, "/api/stream/jump?session=s1&index=2");
+        assert_eq!(turns(&asked(&mut app)[0].2), [2]);
         // A source that plays takes its place; the list waits beside it.
         app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/live","title":"Harbor FM"}"#);
         let sent = asked(&mut app);
@@ -2938,7 +3168,8 @@ mod tests {
         assert!(t.can_shuffle && t.media_uri.starts_with("x-rincon-queue:"));
         // The list's Next again, round with repeat, not the station's.
         app.local_command("transport/next", "");
-        assert_eq!(asked(&mut app)[0].1, "/api/stream/jump?session=s1&index=0");
+        let sent = asked(&mut app);
+        assert_eq!((sent[0].1.as_str(), turns(&sent[0].2)), ("/api/stream/s1/turn", vec![0, 1, 2]));
         // Remembered beside the station, Play after a start is the station.
         app.local_command("source", r#"{"uri":"x-sonosapi-radio:s1?sid=9","title":"Morning Mix"}"#);
         answer(&mut app, r#"{"url":"/api/stream/audio/k2","session":"r10","track":{"title":"Song B","duration":200}}"#);

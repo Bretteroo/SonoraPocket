@@ -104,7 +104,7 @@ fn info_on_study(change: impl Fn(&mut crate::model::Transport), keep: &[&str]) -
     (app, kept)
 }
 
-fn post_for(app: &mut App) -> Vec<(u64, String, serde_json::Value)> {
+pub(super) fn post_for(app: &mut App) -> Vec<(u64, String, serde_json::Value)> {
     app.take_requests()
         .into_iter()
         .filter_map(|r| match r {
@@ -186,7 +186,7 @@ fn a_line_under_the_title_names_the_service_or_the_song() {
         t.track_uri = t.media_uri.clone();
     };
     let (mut app, kept) = info_on_study(song, &["user-playlists"]);
-    assert_eq!(app.under_title(&Kind::Info), "Tidewater Music");
+    assert_eq!(app.under_title(list(&app)), "Tidewater Music");
     assert_eq!(letters_under_the_title(&mut app), "TidewaterMusic".len());
     // Where there are two accounts, the row says whose playlist it is.
     let account = |id: &str, name: &str| serde_json::json!({ "id": 9, "name": "Tidewater Music", "account_id": id, "nickname": name });
@@ -194,12 +194,12 @@ fn a_line_under_the_title_names_the_service_or_the_song() {
     app.event(Event::Reply { token: kept[0].0, result: Ok(r#"{"available": true, "items": []}"#.into()) });
     focus(&mut app, "Add Song to Tidewater Music (Pat) Playlist");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(app.under_title(&list(&app).kind), "Window Seat");
+    assert_eq!(app.under_title(list(&app)), "Window Seat");
     assert_eq!(letters_under_the_title(&mut app), "WindowSeat".len());
     keys(&mut app, &[Input::Back]);
     focus(&mut app, "Add Song to Sonos Playlist");
     keys(&mut app, &[Input::Select]);
-    assert_eq!(app.under_title(&list(&app).kind), "Window Seat");
+    assert_eq!(app.under_title(list(&app)), "Window Seat");
 }
 
 #[test]

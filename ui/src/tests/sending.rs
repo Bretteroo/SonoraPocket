@@ -134,15 +134,14 @@ fn songs_go_into_this_devices_list_one_after_another() {
     assert_eq!(asked(&mut app), None);
     assert_eq!(rows(&app), ["1", "2", "3"]);
 
-    // With nothing there before, what is added begins to play.
+    // With nothing there before, what is added waits for Play.
     let mut app = this_device(&["3"]);
     open_playlist(&mut app);
     press(&mut app, "Add to Queue");
     answer(&mut app, "/api/stream/queue", "1", list_of(&[1], -1, false));
-    answer(&mut app, "/api/stream/jump", "", serde_json::json!({ "url": "http://192.0.2.7/1.mp3", "index": 0, "track": { "title": "Song 1" } }));
-    answer(&mut app, "/api/stream/s1/queue", "2", list_of(&[1, 2], 0, true));
+    answer(&mut app, "/api/stream/s1/queue", "2", list_of(&[1, 2], -1, false));
     assert_eq!(toast(&app), "", "it is not all there yet");
-    answer(&mut app, "/api/stream/s1/queue", "3", list_of(&[1, 2, 3], 0, true));
+    answer(&mut app, "/api/stream/s1/queue", "3", list_of(&[1, 2, 3], -1, false));
     assert_eq!(toast(&app), "Added Harbor Evenings to the queue");
     assert_eq!(rows(&app), ["1", "2", "3"]);
 }

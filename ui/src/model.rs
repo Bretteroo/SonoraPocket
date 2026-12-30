@@ -297,9 +297,11 @@ impl Transport {
     }
 
     /// The last song of the room's own queue plays, in an order that ends
-    /// there, and the speaker says there is no next one.
+    /// there, and the speaker says there is no next one. Which one is the
+    /// last of a shuffled queue only this device knows, of its own.
     fn at_queue_end(&self) -> bool {
-        !self.can_next && self.on_queue() && self.queue_length > 0 && self.track_number >= self.queue_length && matches!(self.play_mode.as_str(), "" | "NORMAL" | "REPEAT_ONE")
+        let last = self.track_number >= self.queue_length && matches!(self.play_mode.as_str(), "" | "NORMAL" | "REPEAT_ONE");
+        !self.can_next && self.on_queue() && self.queue_length > 0 && (last || self.media_uri.contains(crate::app::LOCAL_UUID))
     }
 
     pub fn can_go_previous(&self) -> bool {
@@ -362,6 +364,11 @@ pub struct Item {
     pub artist: String,
     pub album: String,
     pub metadata: String,
+    /// The same for a favorite of what can't be played (an artist).
+    #[serde(deserialize_with = "or_default")]
+    pub favorite_uri: String,
+    #[serde(deserialize_with = "or_default")]
+    pub favorite_metadata: String,
     // Rows from a music service name these differently.
     pub item_type: String,
     pub can_play: Option<bool>,

@@ -1217,6 +1217,8 @@ pub struct ListScreen {
     pub waited: f32,
     /// The item an item menu is about.
     pub subject: Option<Box<Item>>,
+    /// What a page of Info & Options is about, and what has been heard of it.
+    pub info: Option<Box<crate::info::Info>>,
     /// On a page of words alone: the first line shown, and from the last
     /// drawing, how many lines there are and how many fit.
     pub scroll: usize,
@@ -1255,6 +1257,7 @@ impl ListScreen {
             failed: false,
             waited: -1.0,
             subject: None,
+            info: None,
             scroll: 0,
             lines: std::cell::Cell::new((0, 0)),
             wrapped: Default::default(),

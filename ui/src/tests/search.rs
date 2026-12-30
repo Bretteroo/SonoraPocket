@@ -25,13 +25,13 @@ fn only(in_use: &[Value]) -> Value {
 
 /// Two accounts with one service, and no login of Sonora's own for either:
 /// asked as neither, the backend says that it isn't linked.
-fn two_accounts() -> Value {
+pub(super) fn two_accounts() -> Value {
     only(&[service(9, "Tidewater Music", "3", true), service(9, "Tidewater Music", "7", true)])
 }
 
 /// Answer what is asked for, the lists of services with `services`, until
 /// nothing more is, and give back what is asked of one service.
-fn reads(app: &mut App, services: &Value) -> Vec<(u64, String)> {
+pub(super) fn reads(app: &mut App, services: &Value) -> Vec<(u64, String)> {
     let mut asked = Vec::new();
     loop {
         let requests = app.take_requests();
@@ -51,12 +51,12 @@ fn reads(app: &mut App, services: &Value) -> Vec<(u64, String)> {
     }
 }
 
-fn answer(app: &mut App, token: u64, body: &str) {
+pub(super) fn answer(app: &mut App, token: u64, body: &str) {
     app.event(Event::Reply { token, result: Ok(body.to_owned()) });
 }
 
 /// From Home on the room in hand to its Music, with these services.
-fn music(app: &mut App, services: &Value) {
+pub(super) fn music(app: &mut App, services: &Value) {
     keys(app, &[Input::Select]);
     if !matches!(app.top(), Screen::List(l) if l.kind == Kind::NowMenu) {
         keys(app, &[Input::Select]);
@@ -68,7 +68,7 @@ fn music(app: &mut App, services: &Value) {
 
 /// Turn to the row that says this under its title, or has it for a title,
 /// and press it. What that asks of a service is given back.
-fn press(app: &mut App, row: &str, services: &Value) -> Vec<(u64, String)> {
+pub(super) fn press(app: &mut App, row: &str, services: &Value) -> Vec<(u64, String)> {
     let at = list(app).entries.iter().position(|e| e.title == row || e.detail == row).unwrap_or_else(|| panic!("no row {row} in {:?}", titles(app)));
     while list(app).drum.focus() != at {
         let way = if list(app).drum.focus() < at { Input::WheelClockwise } else { Input::WheelCounterclockwise };
