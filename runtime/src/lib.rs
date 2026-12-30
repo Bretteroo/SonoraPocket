@@ -962,10 +962,14 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             if player.settle() {
                 app.local_played_out();
             }
-            if let Some(failed) = player.take_end() {
-                eprintln!("player: ended{}", if failed { ", unplayed" } else { "" });
-                app.local_ended(failed);
-                // With crossfade its last seconds are still playing.
+            if let Some(end) = player.take_end() {
+                // With crossfade its last seconds are still to be heard.
+                let lasts = player.lasts();
+                eprintln!("player: {end:?}{}", if lasts { ", but for its last seconds" } else { "" });
+                if end == local::End::Broke {
+                    app.local_broke();
+                }
+                if lasts { app.local_ending() } else { app.local_ended(end == local::End::Unplayed) }
                 if player.playing() {
                     last_report = now;
                     app.local_progress(player.position(), player.length(), true);
@@ -973,6 +977,8 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
             } else if player.playing() && now - last_report >= Duration::from_millis(500) {
                 last_report = now;
                 app.local_progress(player.position(), player.length(), true);
+            } else if !player.playing() && player.lasts() {
+                app.local_waits(player.length());
             }
         }
         // Where the sound goes: a change moves what plays at once.

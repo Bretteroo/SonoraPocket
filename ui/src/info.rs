@@ -14,6 +14,8 @@ use crate::model::{Item, Transport};
 pub struct Info {
     /// A browsed row; None for what plays in the room in hand.
     pub item: Option<Item>,
+    /// The speaker that all about it is asked through, whose system it is on.
+    pub zone: String,
     /// About what plays: its picture is the cover.
     pub playing: bool,
     /// What the page reads from: the item's own lines, or the transport's.
@@ -29,6 +31,9 @@ pub struct Info {
     pub track_uri: String,
     pub sid: i64,
     pub provider_id: String,
+    /// The service as the Info page this one was opened from names it, or
+    /// empty.
+    pub service: String,
     /// The account of the service it came from, or empty.
     pub account: String,
     /// A station rather than songs: its lines and rows are a station's.
@@ -52,7 +57,7 @@ pub struct Info {
     pub show_id: String,
     pub show_name: String,
     /// The service keeps playlists of the account's own (Add Song to
-    /// <service> Playlist).
+    /// <service> Playlist, and the same for an album or a playlist).
     pub user_playlists: bool,
 }
 
@@ -150,7 +155,13 @@ impl Info {
 
     pub fn of_transport(t: &Transport) -> Info {
         let station = t.source != "queue" && !t.media_uri.starts_with("x-sonos-vli:");
-        let uri = if t.media_uri.is_empty() { t.track_uri.clone() } else { t.media_uri.clone() };
+        // What plays from the queue is a song, known by its own address and
+        // not by the queue's.
+        let uri = if t.source == "queue" || t.media_uri.is_empty() { t.track_uri.clone() } else { t.media_uri.clone() };
+        let sid = match sid_of(&t.media_uri) {
+            0 => t.service_id.unwrap_or(0),
+            sid => sid,
+        };
         Info {
             item: None,
             title: t.title.clone(),
@@ -160,7 +171,7 @@ impl Info {
             art: t.album_art_uri.clone(),
             uri,
             track_uri: t.track_uri.clone(),
-            sid: sid_of(&t.media_uri),
+            sid,
             provider_id: provider_id(&t.track_uri),
             station,
             track_on_station: station && (!t.artist.is_empty() || !t.album.is_empty()) && !t.title.is_empty() && t.title != t.container_title,
@@ -194,6 +205,21 @@ impl Info {
     /// An artist, a playlist, or another collection, which is no song.
     pub fn folder(&self) -> bool {
         self.item.as_ref().is_some_and(|item| self.meta.get("is_container").and_then(Value::as_bool).unwrap_or(item.is_container))
+    }
+
+    /// An album or the like that goes into no playlist from here: it was
+    /// opened from a song (Album Info), so it came with no address of its own,
+    /// and on S2 such a page has neither of the rows for that.
+    pub fn linked(&self) -> bool {
+        self.folder() && self.item.as_ref().is_some_and(|item| item.uri.is_empty()) && self.meta.get("playlists_from_link").and_then(Value::as_bool) == Some(false)
+    }
+
+    /// Whether it can go into a playlist of its service's own. A song can,
+    /// and once the service has said that it is an album or a playlist, so
+    /// can the whole of that.
+    pub fn listed(&self) -> bool {
+        let song = !self.station && !self.episode() && !self.folder() && !matches!(self.kind().as_str(), "album" | "artist" | "playlist" | "audiobook");
+        song || (matches!(self.meta_text("item_type").as_str(), "album" | "playlist") && !self.address().0.is_empty() && !self.linked())
     }
 
     /// Its name. One opened from another's page may come without, and has

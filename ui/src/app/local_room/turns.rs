@@ -139,13 +139,14 @@ impl Local {
     }
 
     /// A track picked by hand takes the next turn of the shuffled order, and
-    /// the tracks not yet played keep theirs.
+    /// the tracks not yet played keep theirs, one that was still on its way
+    /// included.
     pub(super) fn pull(&mut self, index: usize) {
-        if !self.drawn() || self.place() == Some(index) {
+        if !self.drawn() || self.index == Some(index) {
             return;
         }
         let Some(was) = self.order.iter().position(|i| *i == index) else { return };
-        let to = self.coming().unwrap_or(0);
+        let to = self.turn_after(self.index).unwrap_or(0);
         self.order.remove(was);
         self.order.insert(if was < to { to - 1 } else { to }, index);
     }

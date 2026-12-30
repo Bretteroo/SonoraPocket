@@ -191,6 +191,11 @@ impl Stream {
         frames.drain(..over);
     }
 
+    /// The next `n` frames, or as many as there are, go by unheard.
+    pub fn skip(&self, n: usize) {
+        self.take(n);
+    }
+
     /// Drop what is held and count from nothing again.
     pub fn clear(&self) {
         self.frames.lock().unwrap().clear();

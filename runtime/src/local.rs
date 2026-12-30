@@ -14,7 +14,9 @@
 //! at even power. A next track that comes after the tail has begun follows
 //! it with no cut; with no next track the tail plays out as it is. A track
 //! no longer than twice the overlap is not crossed, and a pause or a track
-//! the owner chose ends an overlap at once. All as Sonora's own room does.
+//! the owner chose ends an overlap at once. A pause before the next track is
+//! here keeps the tail, which is still the playing track's own. All as
+//! Sonora's own room does.
 //!
 //! A move within a track fetches it again from the place asked for, by a
 //! range request where the server takes one. A track that stops well short
@@ -56,6 +58,17 @@ const SHORT_BY: f64 = 5.0;
 /// How many times running a track is fetched again before it is let go.
 const TAKE_UP_MOST: u32 = 2;
 
+/// How a track ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// There is no more of it.
+    Over,
+    /// It gave out partway, and could not be taken up again.
+    Broke,
+    /// Nothing of it could be played.
+    Unplayed,
+}
+
 #[derive(Default)]
 struct Shared {
     /// Seconds, when the audio says.
@@ -63,13 +76,15 @@ struct Shared {
     /// The length is worked out from the stream's first seconds, and may
     /// be some way off.
     estimated: bool,
-    /// The track is over: true if it never played.
-    end: Option<bool>,
+    /// The track is over, and how it came to be.
+    end: Option<End>,
     /// The last seconds of a track that ended with crossfade on, for the
     /// next track to fade under its start.
     tail: Option<Vec<[i16; 2]>>,
-    /// Where on the stream's count the playing track's audio began, and
-    /// the place in the track it began at, in seconds.
+    /// The playing track's audio has begun to come, and where on the
+    /// stream's count it did, and the place in the track it began at, in
+    /// seconds.
+    begun: bool,
     base: u64,
     start: f32,
     /// A track said it had ended early, for crossfade, and what it holds
@@ -120,6 +135,8 @@ pub struct Player {
     shared: Arc<Mutex<Shared>>,
     loaded: bool,
     paused: bool,
+    /// The track before was still to be heard as this one was asked for.
+    follows: bool,
     /// The track's thread has nothing more to give.
     done: Arc<AtomicBool>,
     /// The address of the track held, for a move within it.
@@ -141,6 +158,7 @@ impl Player {
             shared: Arc::default(),
             loaded: false,
             paused: false,
+            follows: false,
             done: Arc::new(AtomicBool::new(true)),
             url: String::new(),
             radio,
@@ -169,21 +187,25 @@ impl Player {
                     self.generation.fetch_add(1, Ordering::SeqCst);
                     self.sound.clear();
                 }
-                // An overlap ends at once: the tail is let go.
-                let mut shared = self.shared.lock().unwrap();
-                shared.tail = None;
-                shared.cut = true;
+                // An overlap ends at once, and what is left of the track
+                // before goes unheard.
+                if std::mem::take(&mut self.follows) {
+                    let mut shared = self.shared.lock().unwrap();
+                    shared.tail = None;
+                    shared.cut = true;
+                    let before = if shared.begun { shared.base.saturating_sub(self.sound.taken()) as usize } else { self.sound.len() };
+                    self.sound.skip(before);
+                }
             }
             LocalOut::Resume => self.paused = false,
+            // Silent at once, the last seconds of a track that has said its
+            // end included.
             LocalOut::Stop => {
                 self.generation.fetch_add(1, Ordering::SeqCst);
-                self.tuned = false;
-                // The end of a list with crossfade on: what is held plays
-                // out (`settle`).
-                if !self.shared.lock().unwrap().ending {
-                    self.sound.clear();
-                    self.loaded = false;
-                }
+                (self.tuned, self.follows, self.loaded) = (false, false, false);
+                let mut shared = self.shared.lock().unwrap();
+                (shared.tail, shared.end, shared.ending) = (None, None, false);
+                self.sound.clear();
             }
             LocalOut::Gain(gain) => self.sound.set_gain(gain),
             LocalOut::Crossfade(on) => self.shared.lock().unwrap().cross = on,
@@ -198,10 +220,11 @@ impl Player {
     /// The tuner at `khz`, in place of whatever played.
     fn tune(&mut self, khz: u32) {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.sound.clear();
+        self.follows = false;
         {
             let mut shared = self.shared.lock().unwrap();
             *shared = Shared { cross: shared.cross, ..Shared::default() };
+            self.sound.clear();
         }
         // Never done: the tuner has no end for `settle` to find.
         self.done = Arc::new(AtomicBool::new(false));
@@ -232,9 +255,9 @@ impl Player {
         self.shared.lock().unwrap().length
     }
 
-    /// Once, when the track has ended: whether it failed before any of it
-    /// was heard.
-    pub fn take_end(&mut self) -> Option<bool> {
+    /// Once, when the track has ended: how it did. Its last seconds may
+    /// still be to come (`lasts`).
+    pub fn take_end(&mut self) -> Option<End> {
         let mut shared = self.shared.lock().unwrap();
         let end = shared.end.take()?;
         // A track ended early for crossfade still has its tail and what is
@@ -244,6 +267,12 @@ impl Player {
             self.loaded = false;
         }
         Some(end)
+    }
+
+    /// Something of what it was given is still to be heard, playing or
+    /// paused.
+    pub fn lasts(&self) -> bool {
+        self.loaded
     }
 
     /// Called often: a player left only with a tail playing out stops
@@ -264,23 +293,23 @@ impl Player {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // Nothing of the tuner's is kept under a track.
         let follow = follow && !std::mem::take(&mut self.tuned);
-        let following = follow && (self.shared.lock().unwrap().ending || self.sound.len() > 0);
-        self.shared.lock().unwrap().cut = false;
-        if !following {
-            self.sound.clear();
-            let mut shared = self.shared.lock().unwrap();
-            shared.tail = None;
-            shared.base = 0;
-            shared.start = 0.0;
-        }
-        self.loaded = true;
-        self.paused = false;
         {
             let mut shared = self.shared.lock().unwrap();
+            self.follows = follow && (shared.ending || self.sound.len() > 0);
+            if !self.follows {
+                shared.tail = None;
+                shared.base = 0;
+                shared.start = 0.0;
+                self.sound.clear();
+            }
+            shared.begun = false;
+            shared.cut = false;
             shared.length = 0.0;
             shared.estimated = false;
             shared.end = None;
         }
+        self.loaded = true;
+        self.paused = false;
         self.url = if url.starts_with('/') { format!("{}{url}", self.base) } else { url.to_owned() };
         self.run(generation, 0.0);
     }
@@ -292,9 +321,10 @@ impl Player {
             return;
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.sound.clear();
+        self.follows = false;
         {
             let mut shared = self.shared.lock().unwrap();
+            self.sound.clear();
             // An overlap under way ends: the tail is let go.
             shared.tail = None;
             shared.ending = false;
@@ -348,14 +378,21 @@ impl Player {
             if let Err(error) = &result {
                 eprintln!("player: {error}");
             }
-            // A stream that fails after it was heard has ended.
-            let early = (result.is_ok() || heard.load(Ordering::SeqCst)) && alive.get() && out.finish(&shared);
-            if early {
-                // Said at once, so the next track is asked for while the
-                // music held plays.
+            let end = match &result {
+                Ok(()) => End::Over,
+                Err(_) if heard.load(Ordering::SeqCst) => End::Broke,
+                Err(_) => End::Unplayed,
+            };
+            let mut early = false;
+            if end != End::Unplayed {
                 let mut shared = shared.lock().unwrap();
-                shared.end = Some(false);
-                shared.ending = true;
+                if alive.get() && out.finish(&mut shared) {
+                    // Said at once, so the next track is asked for while the
+                    // music held plays.
+                    early = true;
+                    shared.end = Some(end);
+                    shared.ending = true;
+                }
             }
             let finished = || {
                 shared.lock().unwrap().ending = false;
@@ -370,9 +407,11 @@ impl Player {
                 thread::sleep(Duration::from_millis(20));
             }
             if early {
-                let tail = shared.lock().unwrap().tail.take();
-                if let Some(tail) = tail {
-                    sound.push_frames(&tail);
+                {
+                    let mut shared = shared.lock().unwrap();
+                    if let Some(tail) = shared.tail.take() {
+                        sound.push_frames(&tail);
+                    }
                 }
                 return finished();
             }
@@ -380,7 +419,7 @@ impl Player {
                 thread::sleep(Duration::from_millis(50));
             }
             if alive.get() {
-                shared.lock().unwrap().end = Some(result.is_err() && !heard.load(Ordering::SeqCst));
+                shared.lock().unwrap().end = Some(end);
             }
             finished();
         });
@@ -616,6 +655,9 @@ fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBoo
         while alive.get() && !sound.room_for(ready.len()) {
             thread::sleep(Duration::from_millis(20));
         }
+        // Under the lock, so that nothing comes after a newer track or a stop
+        // has emptied the stream.
+        let _held = shared.lock().unwrap();
         if !alive.get() {
             break;
         }
@@ -701,6 +743,7 @@ impl Out {
                 self.under = Some((tail, 0));
             }
             // This track's time counts from where its first frame goes in.
+            shared.begun = true;
             shared.base = sound.taken() + sound.len() as u64;
             shared.start = self.start;
         }
@@ -722,11 +765,11 @@ impl Out {
 
     /// At the track's end: what was held back becomes its tail. True if
     /// there is one.
-    fn finish(&mut self, shared: &Mutex<Shared>) -> bool {
+    fn finish(&mut self, shared: &mut Shared) -> bool {
         if self.hold == 0 || self.held.is_empty() {
             return false;
         }
-        shared.lock().unwrap().tail = Some(self.held.drain(..).collect());
+        shared.tail = Some(self.held.drain(..).collect());
         true
     }
 }
@@ -805,7 +848,7 @@ mod tests {
         let mut first = Out::new(4, 0.0);
         let out = first.add(&[[1000, 1000]; 10], &sound, &shared);
         assert_eq!(out.len(), 6);
-        assert!(first.finish(&shared));
+        assert!(first.finish(&mut shared.lock().unwrap()));
         assert_eq!(shared.lock().unwrap().tail.as_ref().map(Vec::len), Some(4));
         // The next starts at full strength under the tail's fading.
         let mut next = Out::new(0, 0.0);
@@ -816,7 +859,7 @@ mod tests {
         assert_eq!(out[4], [0, 0], "the tail is over");
         assert!(shared.lock().unwrap().tail.is_none());
         // Holding nothing back, a track leaves no tail.
-        assert!(!Out::new(0, 0.0).finish(&shared));
+        assert!(!Out::new(0, 0.0).finish(&mut shared.lock().unwrap()));
     }
 
     #[test]
@@ -908,9 +951,38 @@ mod tests {
     /// Serves `body` on this computer, by ranges if `ranges`; the first
     /// answer stops after `cut` bytes of it, as a connection that gives out.
     fn serve(body: Vec<u8>, ranges: bool, cut: Option<usize>) -> String {
+        let (listener, url) = asked_for();
+        serve_on(listener, body, ranges, cut);
+        url
+    }
+
+    /// Serves the first third of `body` each time it is asked, and then
+    /// what no answer can go on with.
+    fn breaking(body: &[u8]) -> String {
         use std::io::{BufRead, BufReader, Write};
+        let (listener, url) = asked_for();
+        let part = body[..body.len() / 3].to_vec();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut asked = BufReader::new(stream.try_clone().unwrap()).lines();
+                while asked.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", part.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(&part)).and_then(|_| stream.write_all(b"\r\nno length\r\n"));
+            }
+        });
+        url
+    }
+
+    /// An address on this computer that nothing answers yet.
+    fn asked_for() -> (std::net::TcpListener, String) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/track.wav", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
+    fn serve_on(listener: std::net::TcpListener, body: Vec<u8>, ranges: bool, cut: Option<usize>) {
+        use std::io::{BufRead, BufReader, Write};
         thread::spawn(move || {
             let mut cut = cut;
             for stream in listener.incoming() {
@@ -936,7 +1008,6 @@ mod tests {
                 let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(&body[at..end]));
             }
         });
-        url
     }
 
     /// Everything the player gives, taken as a card would take it, until
@@ -951,7 +1022,7 @@ mod tests {
         loop {
             assert!(started.elapsed() < Duration::from_secs(30), "it never ended");
             if let Some(end) = player.take_end() {
-                assert!(!end, "it played");
+                assert_eq!(end, End::Over);
                 break;
             }
             let frames = player.sound.take_frames_for_test(RATE as usize / 10);
@@ -997,6 +1068,29 @@ mod tests {
     }
 
     #[test]
+    fn a_track_that_gives_out_for_good_has_not_come_to_its_end() {
+        let how = |url: &str| {
+            let mut player = Player::new("http://unused.invalid", None);
+            player.apply(LocalOut::Play(url.to_owned()));
+            let started = std::time::Instant::now();
+            loop {
+                assert!(started.elapsed() < Duration::from_secs(30), "it never ended");
+                if let Some(end) = player.take_end() {
+                    return end;
+                }
+                if player.sound.take_frames_for_test(RATE as usize / 4).is_empty() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+        assert_eq!(how(&serve(counted_wav(2), true, None)), End::Over);
+        assert_eq!(how(&breaking(&counted_wav(6))), End::Broke);
+        let (listener, url) = asked_for();
+        drop(listener);
+        assert_eq!(how(&url), End::Unplayed);
+    }
+
+    #[test]
     fn a_track_with_nothing_after_it_is_heard_to_its_end_and_that_is_said_once() {
         let mut player = Player::new("http://unused.invalid", None);
         player.apply(LocalOut::Crossfade(true));
@@ -1005,8 +1099,8 @@ mod tests {
         let started = std::time::Instant::now();
         while !player.settle() {
             assert!(started.elapsed() < Duration::from_secs(30), "it never ended");
-            if let Some(failed) = player.take_end() {
-                assert!(!failed && ended.is_none() && player.playing(), "its last seconds are still to be heard");
+            if let Some(end) = player.take_end() {
+                assert!(end == End::Over && ended.is_none() && player.playing(), "its last seconds are still to be heard");
                 ended = Some(heard);
             }
             let frames = player.sound.take_frames_for_test(RATE as usize / 4);
@@ -1019,6 +1113,85 @@ mod tests {
         assert!(ended.is_some_and(|at| seconds(at) < 20.0), "{ended:?}");
         assert!((seconds(heard) - 30.0).abs() < 0.1, "{} s heard of 30", seconds(heard));
         assert!(!player.playing() && !player.settle() && player.take_end().is_none());
+    }
+
+    /// Seconds of what the player gives, as a card would take it, until
+    /// `done` says so.
+    fn heard_until(player: &mut Player, mut done: impl FnMut(&mut Player, usize) -> bool) -> Vec<[i16; 2]> {
+        let started = std::time::Instant::now();
+        let mut heard = Vec::new();
+        while !done(player, heard.len()) {
+            assert!(started.elapsed() < Duration::from_secs(30), "it never came");
+            let frames = player.sound.take_frames_for_test(RATE as usize / 4);
+            if frames.is_empty() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            heard.extend(frames);
+        }
+        heard
+    }
+
+    /// A track of 30 seconds that has said its end with its last seconds
+    /// still to be heard, and what has been heard of it.
+    fn ending() -> (Player, usize) {
+        let mut player = Player::new("http://unused.invalid", None);
+        player.apply(LocalOut::Crossfade(true));
+        player.apply(LocalOut::Play(serve(counted_wav(30), true, None)));
+        let heard = heard_until(&mut player, |player, _| player.take_end().is_some()).len();
+        assert!(player.lasts() && heard < 20 * RATE as usize, "{heard}");
+        (player, heard)
+    }
+
+    #[test]
+    fn a_pause_in_a_tracks_last_seconds_keeps_them() {
+        let (mut player, before) = ending();
+        player.apply(LocalOut::Pause);
+        thread::sleep(Duration::from_millis(100));
+        assert!(!player.playing() && player.lasts() && !player.settle(), "it waits where it is");
+        player.apply(LocalOut::Resume);
+        let after = heard_until(&mut player, |player, _| player.settle()).len();
+        let seconds = (before + after) as f32 / RATE as f32;
+        assert!((seconds - 30.0).abs() < 0.1, "{seconds} s heard of 30");
+    }
+
+    #[test]
+    fn a_track_that_is_paused_from_the_start_says_its_length() {
+        let mut player = Player::new("http://unused.invalid", None);
+        player.apply(LocalOut::Play(serve(counted_wav(30), true, None)));
+        player.apply(LocalOut::Pause);
+        let waited = std::time::Instant::now();
+        while player.length() == 0.0 && waited.elapsed().as_secs() < 10 {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((player.length(), player.position()), (30.0, 0.0));
+        assert!(player.lasts() && !player.playing());
+    }
+
+    #[test]
+    fn a_pause_before_the_next_track_is_heard_leaves_nothing_of_the_one_before() {
+        let (mut player, _) = ending();
+        let (listener, url) = asked_for();
+        player.apply(LocalOut::Follow(url));
+        player.apply(LocalOut::Pause);
+        assert_eq!(player.sound.len(), 0);
+        serve_on(listener, counted_wav(4), true, None);
+        player.apply(LocalOut::Resume);
+        let heard = heard_until(&mut player, |_, heard| heard > 3 * RATE as usize);
+        let mut levels: Vec<i16> = heard.iter().map(|f| (f32::from(f[0]) / 1000.0).round() as i16).collect();
+        levels.dedup();
+        assert_eq!(levels, [0, 1, 2, 3]);
+        assert!((player.position() - heard.len() as f32 / RATE as f32).abs() < 0.01, "at {}", player.position());
+    }
+
+    #[test]
+    fn a_stop_is_silent_at_once_in_a_tracks_last_seconds_too() {
+        let (mut player, _) = ending();
+        player.apply(LocalOut::Stop);
+        for _ in 0..10 {
+            assert_eq!(player.sound.len(), 0);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!player.lasts() && !player.settle() && player.take_end().is_none());
     }
 
     /// For a check by hand: the address in `SONORA_PLAY_URL` (an HLS

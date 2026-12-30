@@ -17,6 +17,8 @@ pub struct Song {
     pub album: String,
     /// Seconds; none for a live stream.
     pub duration: f32,
+    /// It has a length and has not said it yet, but is about to.
+    pub unmeasured: bool,
     /// A station's "Song - Artist" read the other way round, to try when
     /// the first reading finds nothing.
     pub turned: Option<(String, String)>,
@@ -53,7 +55,8 @@ pub fn song_of(t: &Transport) -> Option<Song> {
         return stream_song(&t.stream_content);
     }
     let duration = crate::now_lines::duration(t);
-    Some(Song { title: title.to_owned(), artist: artist.to_owned(), album: t.album.trim().to_owned(), duration, turned: None })
+    let unmeasured = duration <= 0.0 && !crate::now_lines::live(t);
+    Some(Song { title: title.to_owned(), artist: artist.to_owned(), album: t.album.trim().to_owned(), duration, unmeasured, turned: None })
 }
 
 /// What most stations put on their information line: "Artist - Song".
@@ -69,6 +72,7 @@ fn stream_song(text: &str) -> Option<Song> {
         artist: first.to_owned(),
         album: String::new(),
         duration: 0.0,
+        unmeasured: false,
         turned: Some((first.to_owned(), second.to_owned())),
     })
 }

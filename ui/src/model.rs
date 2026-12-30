@@ -142,6 +142,9 @@ impl Zone {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Transport {
+    /// This player's own room, which always knows whether a track follows.
+    #[serde(skip)]
+    pub local: bool,
     pub state: String,
     pub is_playing: bool,
     pub source: String,
@@ -288,20 +291,20 @@ impl Transport {
         self.loaded() && self.can_skip != Some(false) && !self.fixed() && !self.is_external_session && self.state != "STOPPED"
     }
 
-    /// Where the position cannot be moved, the speaker's word on Next decides.
+    /// Where the position cannot be moved, the speaker's word on Next decides,
+    /// and this player's own room is always taken at its word.
     /// On the room's own queue, its last song with the queue not repeating
     /// has no next one: the speaker refuses Next there (UPnP 711), so it
     /// is not sent.
     pub fn can_go_next(&self) -> bool {
-        self.can_skip_now() && (self.can_seek || self.can_next) && !self.at_queue_end()
+        self.can_skip_now() && ((self.can_seek && !self.local) || self.can_next) && !self.at_queue_end()
     }
 
     /// The last song of the room's own queue plays, in an order that ends
-    /// there, and the speaker says there is no next one. Which one is the
-    /// last of a shuffled queue only this device knows, of its own.
+    /// there, and the speaker says there is no next one.
     fn at_queue_end(&self) -> bool {
         let last = self.track_number >= self.queue_length && matches!(self.play_mode.as_str(), "" | "NORMAL" | "REPEAT_ONE");
-        !self.can_next && self.on_queue() && self.queue_length > 0 && (last || self.media_uri.contains(crate::app::LOCAL_UUID))
+        !self.can_next && self.on_queue() && self.queue_length > 0 && last
     }
 
     pub fn can_go_previous(&self) -> bool {
@@ -383,6 +386,9 @@ pub struct Item {
     /// has more than one.
     #[serde(deserialize_with = "or_default")]
     pub sn: String,
+    /// The speaker such a row was browsed through, whose system it is from.
+    #[serde(deserialize_with = "or_default")]
+    pub from_zone: String,
     pub origin: String,
     /// What a service says of a book or an episode.
     #[serde(deserialize_with = "or_default")]
