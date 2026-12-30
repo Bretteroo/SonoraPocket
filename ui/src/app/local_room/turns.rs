@@ -43,9 +43,15 @@ impl Local {
         places
     }
 
+    /// Where a press goes on from: the track that is on its way, or else the
+    /// one playing.
+    pub(super) fn place(&self) -> Option<usize> {
+        self.goes_to().or(self.index)
+    }
+
     /// Draw an order for the list, the track playing first.
     pub(super) fn reshuffle(&mut self) {
-        let playing = self.index.filter(|i| *i < self.queue.len());
+        let playing = self.place().filter(|i| *i < self.queue.len());
         let rest = self.mix((0..self.queue.len()).filter(|i| Some(*i) != playing).collect());
         if self.after.is_some() {
             self.after = Some(rest.first().copied().unwrap_or(self.queue.len()));
@@ -62,27 +68,32 @@ impl Local {
         if self.drawn() { self.order.clone() } else { (0..self.queue.len()).collect() }
     }
 
-    /// The first of the turns to come, which is one past the last at the end
-    /// of the list. None while the room plays nothing of it.
+    /// The first of the turns to come.
     fn coming(&self) -> Option<usize> {
+        self.turn_after(self.place())
+    }
+
+    /// The turn after that of the track at `place`, which is one past the
+    /// last at the end of the list. None where the room is nowhere in it.
+    fn turn_after(&self, place: Option<usize>) -> Option<usize> {
         let count = self.queue.len();
         let turn = |place: usize| if self.drawn() { self.order.iter().position(|i| *i == place) } else { Some(place).filter(|p| *p < count) };
-        match (self.index, self.after) {
+        match (place, self.after) {
             (Some(at), _) => turn(at).map(|turn| turn + 1),
             (None, Some(next)) => Some(turn(next).unwrap_or(count)),
             (None, None) => None,
         }
     }
 
-    /// The list has somewhere to go from the track playing.
-    pub(super) fn goes_on(&self) -> bool {
-        self.coming().is_some_and(|turn| turn < self.queue.len() || (self.repeat() == 1 && !self.queue.is_empty()))
+    /// The list has somewhere to go from the track at `place`.
+    pub(super) fn goes_on(&self, place: Option<usize>) -> bool {
+        self.turn_after(place).is_some_and(|turn| turn < self.queue.len() || (self.repeat() == 1 && !self.queue.is_empty()))
     }
 
-    /// The place of the track that comes next, where that is known: a
-    /// shuffled list goes round in an order not drawn until then.
-    pub(super) fn next_place(&self) -> Option<usize> {
-        let turn = self.coming()?;
+    /// The place of the track that comes after the one at `place`, where that
+    /// is known: a shuffled list goes round in an order not drawn until then.
+    pub(super) fn next_place(&self, place: Option<usize>) -> Option<usize> {
+        let turn = self.turn_after(place)?;
         if turn < self.queue.len() {
             return Some(if self.drawn() { self.order[turn] } else { turn });
         }
@@ -94,7 +105,7 @@ impl Local {
     /// it repeats. A track repeated on itself comes again, unless the room
     /// is to `move_on` from it.
     pub(super) fn next_turns(&mut self, move_on: bool) -> Vec<usize> {
-        if let Some(at) = self.index.filter(|_| self.repeat() == 2 && !move_on) {
+        if let Some(at) = self.place().filter(|_| self.repeat() == 2 && !move_on) {
             return vec![at];
         }
         let Some(from) = self.coming() else { return Vec::new() };
@@ -103,7 +114,7 @@ impl Local {
             // Round again in a new order, which does not open with the
             // track just played.
             self.order = self.mix((0..self.queue.len()).collect());
-            if self.order.len() > 1 && Some(self.order[0]) == self.index {
+            if self.order.len() > 1 && Some(self.order[0]) == self.place() {
                 let other = 1 + self.draw(self.order.len() - 1);
                 self.order.swap(0, other);
             }
@@ -121,7 +132,7 @@ impl Local {
     /// the last of them first.
     pub(super) fn previous_turns(&self) -> Vec<usize> {
         let mut turns = self.turns();
-        let at = self.index.and_then(|at| turns.iter().position(|i| *i == at)).unwrap_or(0);
+        let at = self.place().and_then(|at| turns.iter().position(|i| *i == at)).unwrap_or(0);
         turns.truncate(at);
         turns.reverse();
         turns
@@ -130,7 +141,7 @@ impl Local {
     /// A track picked by hand takes the next turn of the shuffled order, and
     /// the tracks not yet played keep theirs.
     pub(super) fn pull(&mut self, index: usize) {
-        if !self.drawn() || self.index == Some(index) {
+        if !self.drawn() || self.place() == Some(index) {
             return;
         }
         let Some(was) = self.order.iter().position(|i| *i == index) else { return };
@@ -172,7 +183,7 @@ impl Local {
             return;
         }
         let mut past = self.turns();
-        let mut ahead = past.split_off(self.coming().unwrap_or(0));
+        let mut ahead = past.split_off(self.turn_after(self.index).unwrap_or(0));
         let mut new = vec![true; rows.len()];
         if let Some(at) = index {
             new[at] = false;
@@ -247,8 +258,8 @@ mod tests {
             local.seed = seed;
             local.reshuffle();
             local.index = local.order.last().copied();
-            assert_eq!(local.next_place(), None, "not known until it is drawn");
-            assert!(local.goes_on());
+            assert_eq!(local.next_place(local.index), None, "not known until it is drawn");
+            assert!(local.goes_on(local.index));
             let was = local.order.clone();
             let round = local.next_turns(false);
             assert_ne!(Some(round[0]), local.index, "{was:?}, then {round:?}");
@@ -258,7 +269,7 @@ mod tests {
         let mut local = list("abcd", "SHUFFLE_NOREPEAT", 2);
         assert_eq!(local.next_turns(false).len(), 3);
         local.index = local.order.last().copied();
-        assert!(!local.goes_on() && local.next_turns(false).is_empty());
+        assert!(!local.goes_on(local.index) && local.next_turns(false).is_empty());
     }
 
     #[test]

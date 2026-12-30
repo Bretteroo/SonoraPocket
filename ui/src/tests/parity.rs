@@ -382,13 +382,18 @@ fn a_room_opens_on_its_cover_only_while_it_plays_and_otherwise_on_its_menu() {
 #[test]
 fn a_song_chosen_in_the_queue_shows_at_once_until_the_room_is_on_it_or_four_seconds_pass() {
     let mut app = app();
+    app.services = serde_json::json!([{ "in_use": [{ "id": 9, "name": "Tidewater Music" }] }]);
+    let t = &app.controlled().unwrap().transport;
+    assert!(t.service_name == "Harbor Music" && crate::audio_format::of(t).is_some());
     let asked = open_queue(&mut app);
-    app.event(Event::Reply { token: asked_token(&asked), result: sample::reply("/api/queue/") });
+    let rows = sample::reply("/api/queue/").unwrap().replace("x-sample:4", "x-sonos-http:track%3a4.mp4?sid=9&sn=2");
+    app.event(Event::Reply { token: asked_token(&asked), result: Ok(rows) });
     focus(&mut app, "Salt and Static");
     app.input(Input::Select);
     assert!(matches!(app.top(), Screen::Now));
     let t = &app.controlled().unwrap().transport;
     assert_eq!((t.title.as_str(), t.track_number, t.rel_time.as_str()), ("Salt and Static", 4, "0:00:00"));
+    assert_eq!((t.service_name.as_str(), crate::audio_format::of(t)), ("Tidewater Music", None), "nothing is left of the last song's");
     // The room still says the old song: the chosen one stays.
     let mut zone = sample::state().zones.into_iter().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap();
     app.event(Event::Zone(Box::new(zone.clone())));
@@ -400,7 +405,8 @@ fn a_song_chosen_in_the_queue_shows_at_once_until_the_room_is_on_it_or_four_seco
     assert_eq!(app.controlled().unwrap().transport.title, "Salt and Static");
     app.tick(2.0);
     app.tick(2.1);
-    assert_eq!(app.controlled().unwrap().transport.title, "Window Seat", "the room's own word after four seconds");
+    let t = &app.controlled().unwrap().transport;
+    assert_eq!((t.title.as_str(), t.service_name.as_str()), ("Window Seat", "Harbor Music"), "the room's own word after four seconds");
     // Once the room is on it, the room's word is shown as it comes.
     zone.transport.track_number = 4;
     zone.transport.title = "Salt and Static".into();
@@ -408,6 +414,78 @@ fn a_song_chosen_in_the_queue_shows_at_once_until_the_room_is_on_it_or_four_seco
     zone.transport.title = "Salt and Static (Live)".into();
     app.event(Event::Zone(Box::new(zone)));
     assert_eq!(app.controlled().unwrap().transport.title, "Salt and Static (Live)");
+}
+
+#[test]
+fn a_long_queue_opens_at_the_song_playing_with_those_about_it() {
+    let songs = |start: usize, total: usize| {
+        let rows: Vec<_> = (start..total.min(start + 100)).map(|n| serde_json::json!({ "id": format!("Q:0/{}", n + 1), "title": format!("Song {}", n + 1), "uri": format!("x-sample:t{n}") })).collect();
+        serde_json::json!({ "start": start, "returned": rows.len(), "total": total, "items": rows }).to_string()
+    };
+    let read = |app: &mut App| -> (u64, String) {
+        let asked = app.take_requests();
+        let Some(Request::Get { token, path }) = asked.into_iter().find(|r| matches!(r, Request::Get { path, .. } if path.starts_with("/api/queue/"))) else { panic!("a read of the queue") };
+        (token, path)
+    };
+    let opened = |song: u32, length: u32| {
+        let mut app = app();
+        let mut zone = sample::state().zones.into_iter().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap();
+        (zone.transport.track_number, zone.transport.queue_length) = (song, length);
+        app.event(Event::Zone(Box::new(zone)));
+        let asked = open_queue(&mut app);
+        let Some(Request::Get { token, path }) = asked.into_iter().next_back() else { panic!("a read of the queue") };
+        (app, token, path)
+    };
+
+    let (mut app, token, path) = opened(180, 250);
+    assert_eq!(path, "/api/queue/RINCON_SAMPLE05?start=130&count=100");
+    assert!(list(&app).loading && list(&app).entries.is_empty(), "it waits as any other page does");
+    app.event(Event::Reply { token, result: Ok(songs(130, 250)) });
+    let page = list(&app);
+    assert_eq!((page.focused().unwrap().title.as_str(), page.focused().unwrap().mark), ("Song 180", Mark::Playing));
+    assert_eq!(titles(&app)[250..], ["", "Edit Queue", "Save Queue", "Clear Queue"]);
+    // The rows before those, and after them, are read as the wheel nears them.
+    assert!(app.take_requests().is_empty());
+    for _ in 0..21 {
+        app.input(Input::WheelCounterclockwise);
+    }
+    let (token, path) = read(&mut app);
+    assert_eq!(path, "/api/queue/RINCON_SAMPLE05?start=30&count=100");
+    app.event(Event::Reply { token, result: Ok(songs(30, 250)) });
+    assert_eq!((list(&app).focused().unwrap().title.as_str(), titles(&app)[30], titles(&app)[129]), ("Song 159", "Song 31", "Song 130"));
+    assert_eq!(titles(&app)[250..], ["", "Edit Queue", "Save Queue", "Clear Queue"]);
+
+    // As far down as the first page has it with some after it, it is read from its top.
+    assert_eq!(opened(92, 250).2, "/api/queue/RINCON_SAMPLE05?start=0&count=100");
+    assert_eq!(opened(93, 250).2, "/api/queue/RINCON_SAMPLE05?start=43&count=100");
+
+    // Changed while it is looked at, it is read again from its top and then
+    // about the wheel, which stays on its row.
+    let (mut app, token, _) = opened(180, 250);
+    app.event(Event::Reply { token, result: Ok(songs(130, 250)) });
+    app.event(Event::Notice { kind: "queue".into(), zone: "RINCON_SAMPLE05".into() });
+    for start in [0, 100] {
+        let (token, path) = read(&mut app);
+        assert_eq!(path, format!("/api/queue/RINCON_SAMPLE05?start={start}&count=100"));
+        app.event(Event::Reply { token, result: Ok(songs(start, 250)) });
+        assert_eq!((list(&app).focused().unwrap().title.as_str(), list(&app).focused().unwrap().mark), ("Song 180", Mark::Playing));
+        assert_eq!(titles(&app)[250..], ["", "Edit Queue", "Save Queue", "Clear Queue"]);
+    }
+    assert!(app.take_requests().is_empty());
+
+    // Shorter by the time it is read, or empty.
+    let (mut app, token, _) = opened(180, 250);
+    app.event(Event::Reply { token, result: Ok(songs(130, 90)) });
+    let (token, path) = read(&mut app);
+    assert_eq!(path, "/api/queue/RINCON_SAMPLE05?start=0&count=100");
+    app.event(Event::Reply { token, result: Ok(songs(0, 90)) });
+    assert_eq!((list(&app).focused().unwrap().title.as_str(), titles(&app).len()), ("Song 90", 94));
+    let (mut app, token, _) = opened(180, 250);
+    app.event(Event::Reply { token, result: Ok(songs(130, 0)) });
+    assert_eq!((list(&app).message.as_str(), titles(&app).len()), ("The Queue is empty.", 0));
+    let (mut app, token, _) = opened(180, 250);
+    app.event(Event::Reply { token, result: Err("No answer".into()) });
+    assert_eq!((list(&app).message.as_str(), titles(&app).len()), ("No answer", 0));
 }
 
 #[test]
@@ -684,4 +762,82 @@ fn the_rings_and_power_rows_fit_in_every_language() {
             assert!(wide <= room, "{}: {wide} of {room}", t(title));
         }
     }
+}
+
+#[test]
+fn a_service_is_asked_about_a_song_just_chosen_once_the_room_is_on_it() {
+    let mut app = app();
+    let mut state = sample::state();
+    state.zones.iter_mut().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap().transport.service_id = Some(9);
+    app.event(Event::Snapshot(Box::new(state.clone())));
+    let asked = open_queue(&mut app);
+    let Some(Request::Get { token, .. }) = asked.into_iter().next_back() else { panic!("a read of the queue") };
+    app.event(Event::Reply { token, result: sample::reply("/api/queue/") });
+    app.take_requests();
+    keys(&mut app, &[Input::WheelCounterclockwise, Input::Select]);
+    let asks = |app: &mut App| {
+        app.tick(0.1);
+        app.take_requests().iter().filter(|r| matches!(r, Request::Get { path, .. } if path.ends_with("/item-metadata"))).count()
+    };
+    assert!(matches!(app.top(), Screen::Now));
+    // The speaker is still on the song before, and so is the backend.
+    assert_eq!(asks(&mut app), 0);
+    let study = state.zones.iter_mut().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap();
+    (study.transport.track_number, study.transport.title, study.transport.track_uri) = (2, "Paper Boats".into(), "x-sample:t2".into());
+    app.event(Event::Zone(Box::new(study.clone())));
+    assert_eq!(asks(&mut app), 1);
+}
+
+#[test]
+fn what_a_service_says_of_a_song_is_read_again_only_for_its_rating_buttons() {
+    let mut app = app();
+    let mut state = sample::state();
+    let study = state.zones.iter_mut().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap();
+    study.transport.service_id = Some(9);
+    let mut study = study.clone();
+    app.event(Event::Snapshot(Box::new(state)));
+    app.take_requests();
+    keys(&mut app, &[Input::Select]);
+    // The reads asked for in so many seconds.
+    let asks = |app: &mut App, seconds: usize| -> Vec<u64> {
+        let mut asked = Vec::new();
+        for _ in 0..seconds {
+            app.tick(1.0);
+            asked.extend(app.take_requests().into_iter().filter_map(|r| match r { Request::Get { token, path } if path.ends_with("/item-metadata") => Some(token), _ => None }));
+        }
+        asked
+    };
+    let mut on = |app: &mut App, song: &str| {
+        study.transport.track_uri = song.into();
+        app.event(Event::Zone(Box::new(study.clone())));
+    };
+    let answer = |app: &mut App, token: u64, body: &str| app.event(Event::Reply { token, result: Ok(body.into()) });
+
+    // One without them is read once.
+    let asked = asks(&mut app, 1);
+    assert_eq!(asked.len(), 1);
+    answer(&mut app, asked[0], r#"{"item_id":"track:1","ratings":[]}"#);
+    assert_eq!(asks(&mut app, 40).len(), 0);
+
+    // One with them every ten seconds, but not on a screen no one looks at.
+    let buttons = r#"{"item_id":"track:2","ratings":[{"id":"1","icon":"https://example.com/love.png","label":"Love track"}]}"#;
+    on(&mut app, "x-sample:rated");
+    let asked = asks(&mut app, 1);
+    answer(&mut app, asked[0], buttons);
+    assert_eq!(asks(&mut app, 9).len(), 0);
+    let asked = asks(&mut app, 2);
+    assert_eq!(asked.len(), 1);
+    answer(&mut app, asked[0], buttons);
+    app.set_dimmed(true);
+    assert_eq!(asks(&mut app, 40).len(), 0);
+    app.set_dimmed(false);
+    let asked = asks(&mut app, 1);
+    assert_eq!(asked.len(), 1);
+    answer(&mut app, asked[0], buttons);
+
+    // One that could not be read is asked for again shortly.
+    on(&mut app, "x-sample:refused");
+    let asked = asks(&mut app, 1);
+    app.event(Event::Reply { token: asked[0], result: Err("no answer".into()) });
+    assert_eq!((asks(&mut app, 2).len(), asks(&mut app, 2).len()), (0, 1));
 }

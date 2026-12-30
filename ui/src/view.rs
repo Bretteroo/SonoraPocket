@@ -34,6 +34,8 @@ const STATUS_BASELINE: f32 = 18.0;
 /// The column a speaker's picture takes on its About page.
 const PLAYER_PICTURE_W: f32 = 180.0;
 const SHEET_H: f32 = 46.0;
+/// The room left and right of a message's words, at the top of the screen.
+const MESSAGE_PADS: [f32; 2] = [37.0 * 0.8, 24.0 * 0.8];
 /// With Home on the ring: the ring's middle across the screen (CR300's,
 /// at four fifths), and where the list beside it begins.
 const RING_AT: f32 = 152.0 * 0.8;
@@ -1472,7 +1474,7 @@ impl App {
     /// message shown, with a line of light that drains as its time runs
     /// out, and the one it replaced going.
     fn draw_ticker(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style) {
-        let x = (screen_w() * 330.0 / 800.0).round();
+        let x = message_left();
         let mut y = STATUS_H + 1.0;
         if !self.online && self.have_state {
             y = self.ticker_line(list, fonts, style, "", self.t(Key::Reconnecting), x, y, Color::rgb(0xffb347), None, 1.0, 0.0);
@@ -1494,10 +1496,10 @@ impl App {
     /// Returns where the next goes.
     #[allow(clippy::too_many_arguments)]
     fn ticker_line(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, title: &str, words: &str, x: f32, y: f32, light: Color, drain: Option<f32>, k: f32, dy: f32) -> f32 {
-        let (pad_l, pad_r, pad_t, pad_b) = (37.0 * 0.8, 24.0 * 0.8, 10.0 * 0.8, 22.0 * 0.8);
+        let ([pad_l, pad_r], pad_t, pad_b) = (MESSAGE_PADS, 10.0 * 0.8, 22.0 * 0.8);
         let w = screen_w() - x;
         let text = TextStyle { size: 15.0 * 0.8, weight: 400, color: style.ink };
-        let lines = fonts.wrap(words, text, w - pad_l - pad_r, 3);
+        let lines = message_lines(fonts, words, text);
         let line_h = text.size * 1.3;
         // A notice's title, in small capitals of the screen's color.
         let head = TextStyle { size: 11.0 * 0.8, weight: 600, color: light };
@@ -1505,9 +1507,11 @@ impl App {
         let h = pad_t + head_h + line_h * lines.len().max(1) as f32 + pad_b;
         let from = list.cmds.len();
         let top = y + dy;
-        // The ground, solid most of the way down and fading out at the foot.
-        list.fill(Rect::new(x, top, w, (h * 0.74).round()), 0.0, style.ground_top);
-        list.gradient(Rect::new(x, top + (h * 0.74).round(), w, h - (h * 0.74).round()), style.ground_top, style.ground_top.alpha(0.0));
+        // The ground, solid down to the last line and fading out at the foot,
+        // over no more than it does under a title and three lines.
+        let solid = (h - (h * 0.26).min(22.3)).round();
+        list.fill(Rect::new(x, top, w, solid), 0.0, style.ground_top);
+        list.gradient(Rect::new(x, top + solid, w, h - solid), style.ground_top, style.ground_top.alpha(0.0));
         if !title.is_empty() {
             let caps = title.to_uppercase();
             let caps = fonts.fit(&caps, head, w - pad_l - pad_r).into_owned();
@@ -1528,6 +1532,18 @@ impl App {
         list.shift_fade(from, list.cmds.len(), 0.0, k);
         y + h
     }
+}
+
+/// Where the messages at the top begin.
+fn message_left() -> f32 {
+    (screen_w() * 330.0 / 800.0).round()
+}
+
+/// A message's words in the lines it is shown in. CR300 stops at three, each
+/// a third longer than these. A notice stays until it has been read, so there
+/// is room here for the longest there is.
+pub(crate) fn message_lines(fonts: &mut Fonts, words: &str, text: TextStyle) -> Vec<String> {
+    fonts.wrap(words, text, screen_w() - message_left() - MESSAGE_PADS[0] - MESSAGE_PADS[1], 8)
 }
 
 /// Home's rings as the Separate Rings setting leaves them, still, in a

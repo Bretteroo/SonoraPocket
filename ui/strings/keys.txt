@@ -23,7 +23,7 @@ ZpStarting = desk.now.zp.starting
 NoSpeakers = splash.empty.title
 NotConnected = splash.notConnected
 NoMusic = common.noMusicSelected
-QueueEmpty = common.queueIsEmpty
+QueueEmpty = desk.queue.empty
 Loading = desk.browse.loading
 Empty = desk.browse.empty
 

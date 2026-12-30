@@ -650,6 +650,8 @@ struct Ratings {
     provider: Provider,
     /// Seconds since they were read.
     age: f32,
+    /// They could not be read.
+    failed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -712,14 +714,20 @@ struct ForPlaylist {
     source: &'static str,
 }
 
-/// A song just chosen in the queue, shown at once: the room, its place in
-/// the queue, the room's own transport under it, and how long it has
-/// shown.
+/// A song just chosen in the queue, or on this device the one Next or
+/// Previous goes to, shown at once: the room, its place in the queue, the
+/// room's own transport under it, and how long it has shown.
 struct Picked {
     uuid: String,
     number: u32,
     item: Item,
+    /// The service its row names, or 0; that service's name, if known; and
+    /// the system named with it, as a transport has it.
+    service: (i64, String, String),
     real: Transport,
+    /// This device as it is shown meanwhile. Its own transport is written by
+    /// the app and stays as it is.
+    over: Option<Box<Zone>>,
     age: f32,
 }
 
@@ -1996,17 +2004,24 @@ impl App {
     }
 
     /// Look up the words of the song in hand, unless they are known or
-    /// being looked up, or the owner has not agreed to it.
-    fn want_lyrics(&mut self) {
-        let Some(song) = self.lyrics_song() else { return };
+    /// being looked up, or the owner has not agreed to it. Returns whether
+    /// they are looked up now.
+    fn want_lyrics(&mut self) -> bool {
+        // A song on its way may not have its own length yet, and the words
+        // are looked up by that as well.
+        if !self.settings.lyrics_agreed || self.on_its_way() {
+            return false;
+        }
+        let Some(song) = self.lyrics_song() else { return false };
         let key = song.key();
-        if !self.settings.lyrics_agreed || self.lyrics.as_ref().is_some_and(|(k, _)| *k == key) || self.lyrics_token.as_ref().is_some_and(|(_, k)| *k == key) {
-            return;
+        if self.lyrics.as_ref().is_some_and(|(k, _)| *k == key) || self.lyrics_token.as_ref().is_some_and(|(_, k)| *k == key) {
+            return false;
         }
         let token = self.next_id;
         self.next_id += 1;
         self.lyrics_token = Some((token, key));
         self.requests.push(Request::Lyrics { token, song });
+        true
     }
 
     /// The lines of timed words, with a line of music before the singing
@@ -2555,9 +2570,10 @@ impl App {
         }
     }
 
-    /// Read what the service says of the song that plays, for its rating
-    /// buttons, while Now Playing shows: once a song, then every ten
-    /// seconds while it plays, as a button may have been pressed elsewhere.
+    /// Read what the service says of the song that plays, while Now Playing
+    /// shows: once a song, and one with rating buttons every ten seconds
+    /// while it plays, as one may have been pressed elsewhere (CR300's
+    /// useProviderMetadata). On a screen left alone that waits.
     fn want_ratings(&mut self) {
         if !self.shows_now() || self.ratings_token.is_some() || !self.have_state {
             return;
@@ -2570,11 +2586,18 @@ impl App {
         } else {
             None
         };
+        // What is asked is about the song the room is on.
+        if self.on_its_way() {
+            return;
+        }
         let Some(zone) = self.controlled() else { return };
         let t = &zone.transport;
         let Some(sid) = t.service_id.filter(|_| !t.track_uri.is_empty()) else { return };
         let key = Self::ratings_key(zone);
-        let fresh = self.ratings.as_ref().is_some_and(|r| r.key == key && (r.age < RATINGS_EVERY || !t.is_playing));
+        let fresh = self.ratings.as_ref().is_some_and(|r| {
+            let again = t.is_playing && !self.dimmed && (r.failed || !r.buttons.is_empty());
+            r.key == key && (r.age < RATINGS_EVERY || !again)
+        });
         if fresh {
             return;
         }
@@ -2691,19 +2714,42 @@ impl App {
             self.picked = None;
             return;
         }
+        if picked.over.is_some() {
+            if !self.local.as_ref().is_some_and(|local| local.goes_on_to()) {
+                self.picked = None;
+                return self.refresh(|_| false);
+            }
+            let mut over = zone.clone();
+            show_picked(&mut over.transport, picked);
+            local_room::on_the_way(&mut over.transport);
+            picked.over = Some(Box::new(over));
+            return;
+        }
         picked.real = zone.transport.clone();
-        show_picked(&mut zone.transport, picked.number, &picked.item);
+        show_picked(&mut zone.transport, picked);
     }
 
-    /// The room's own word again, once a chosen song has shown long enough.
+    /// Song `number` of the queue of the room `uuid`, just chosen.
+    fn pick_song(&self, uuid: String, number: u32, item: Item, system: String) -> Picked {
+        let sid = item.service_id.filter(|sid| *sid > 0).unwrap_or_else(|| crate::info::sid_of(&item.uri));
+        let name = if sid > 0 { self.service_name(sid) } else { String::new() };
+        Picked { uuid, number, item, service: (sid, name, system), real: Transport::default(), over: None, age: 0.0 }
+    }
+
+    /// The room's own word again, once a chosen song has shown long enough,
+    /// or on this device once it is no longer on its way.
     fn tick_picked(&mut self, dt: f32) -> bool {
         let Some(picked) = &mut self.picked else { return false };
         picked.age += dt;
-        if picked.age < PICKED_WAIT {
+        let shows = match &self.local {
+            Some(local) if picked.over.is_some() => local.goes_on_to(),
+            _ => picked.age < PICKED_WAIT,
+        };
+        if shows {
             return false;
         }
         let Some(picked) = self.picked.take() else { return false };
-        if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == picked.uuid) {
+        if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == picked.uuid && picked.over.is_none()) {
             zone.transport = picked.real;
         }
         self.sync_position();
@@ -3490,7 +3536,18 @@ impl App {
 
     /// The coordinator of the group being controlled.
     pub(crate) fn controlled(&self) -> Option<&Zone> {
-        self.coordinator_of(&self.room)
+        self.shown_ahead(&self.room).or_else(|| self.coordinator_of(&self.room))
+    }
+
+    /// The room in hand is not on the song shown yet, which was only just
+    /// chosen.
+    fn on_its_way(&self) -> bool {
+        self.picked.as_ref().is_some_and(|picked| self.controlled().is_some_and(|zone| zone.uuid == picked.uuid))
+    }
+
+    /// This device, if `uuid` is its own and a song on its way is shown there.
+    fn shown_ahead(&self, uuid: &str) -> Option<&Zone> {
+        self.picked.as_ref()?.over.as_deref().filter(|zone| zone.uuid == uuid)
     }
 
     /// What a group is called: every room in it by name, its leader first
@@ -3544,7 +3601,8 @@ impl App {
         list.account = account;
         if list.kind.fetched() {
             list.loading = true;
-            self.fetch(&mut list, 0);
+            let start = if list.kind == Kind::Queue { self.queue_opens_at() } else { 0 };
+            self.fetch(&mut list, start);
         } else {
             list.entries = self.static_entries(&list);
             // With nothing to show, Now Playing's menu opens on Music (the
@@ -3571,7 +3629,7 @@ impl App {
                 let mut rows = Vec::new();
                 let mut last_gen = String::new();
                 for g in &groups {
-                    let Some(lead) = self.zone(&g.coordinator) else { continue };
+                    let Some(lead) = self.shown_ahead(&g.coordinator).or_else(|| self.zone(&g.coordinator)) else { continue };
                     // Two rings: a small word over the first room of each
                     // system says which it is.
                     if split && lead.uuid != LOCAL_UUID {
@@ -4518,12 +4576,27 @@ impl App {
         self.reply(list_token, Ok(serde_json::json!({ "alarms": rooms }).to_string()));
     }
 
+    /// Where the reading of a room's queue begins: at its top, or about the
+    /// song playing where the first page would not have that one and those
+    /// after it (CR300 reads as far as eight past it).
+    fn queue_opens_at(&self) -> usize {
+        let playing = self.controlled().filter(|z| z.transport.on_queue()).map_or(0, |z| z.transport.track_number as usize);
+        if playing + 8 > PAGE { playing - PAGE / 2 } else { 0 }
+    }
+
     /// Ask for a page of a fetched list.
     fn fetch(&mut self, list: &mut ListScreen, start: usize) {
         list.reading = start;
+        // The list of the player's own room is held here, all of it.
         if list.kind == Kind::Queue && self.is_local() {
-            let rows = self.local_queue_rows();
-            list.fetching = false;
+            let mut rows = self.local_queue_rows();
+            list.message.clear();
+            if rows.is_empty() {
+                list.message = self.queue_empty();
+            } else {
+                rows.extend(self.queue_tail_rows());
+            }
+            (list.loading, list.fetching) = (false, false);
             list.set_entries(rows);
             return;
         }
@@ -4740,7 +4813,7 @@ impl App {
                 if let Some(r) = self.ratings.as_mut().filter(|r| r.key == key) {
                     r.age = RATINGS_EVERY - 3.0;
                 } else {
-                    self.ratings = Some(Ratings { key, sid, age: RATINGS_EVERY - 3.0, ..Default::default() });
+                    self.ratings = Some(Ratings { key, sid, age: RATINGS_EVERY - 3.0, failed: true, ..Default::default() });
                 }
                 return;
             };
@@ -4756,7 +4829,7 @@ impl App {
                     inert: b.get("inert").and_then(|v| v.as_bool()).unwrap_or(false),
                 })
                 .collect();
-            self.ratings = Some(Ratings { key, sid, item: text(&value, "item_id"), buttons, provider: Provider::from_json(&value), age: 0.0 });
+            self.ratings = Some(Ratings { key, sid, item: text(&value, "item_id"), buttons, provider: Provider::from_json(&value), age: 0.0, failed: false });
             self.want_art();
             self.refresh(|_| false);
             self.dirty = true;
@@ -5112,8 +5185,8 @@ impl App {
                     // Where it goes in the list: at its end, or among rows
                     // that wait to be read.
                     let start = page.start.max(page.index);
-                    append = start > 0 && start + shift >= had;
-                    splice = (start > 0 && !append).then_some(start + shift);
+                    append = start > 0 && had > 0 && start + shift >= had;
+                    splice = (start > 0 && !append && page.total > 0).then_some(start + shift);
                     let base = if append || splice.is_some() { start } else { 0 };
                     let count = page.items.len();
                     read = count;
@@ -5274,7 +5347,7 @@ impl App {
         }
         if entries.is_empty() && message.is_empty() && !append {
             message = match &kind {
-                Kind::Queue => self.t(Key::QueueEmpty).to_owned(),
+                Kind::Queue => self.queue_empty(),
                 Kind::SearchResults { sid, category, .. } => strings::fill(self.t(Key::NoResults), &[("category", &self.searched(*sid, category))]),
                 _ => self.t(Key::Empty).to_owned(),
             };
@@ -5295,6 +5368,10 @@ impl App {
         list.next = next;
         let before = std::mem::replace(&mut list.total, total);
         if let Some(start) = splice {
+            if list.entries.is_empty() {
+                list.entries.resize_with(list.total + list.heads, Entry::hole);
+                list.drum.clamp(list.entries.len());
+            }
             list.entries.iter_mut().skip(start).take(PAGE).for_each(|e| e.old = false);
             for (i, entry) in entries.into_iter().enumerate() {
                 match list.entries.get_mut(start + i) {
@@ -5330,7 +5407,7 @@ impl App {
         // Gone to a letter not read yet, or among rows to be read again: read
         // on from where the wheel is, as long as there is something there.
         if let Some(Screen::List(list)) = self.stack.get(at) {
-            if read > 0 && list.focused().is_some_and(|e| e.hole || e.old) {
+            if (read > 0 || had == 0) && list.focused().is_some_and(|e| e.hole || e.old) {
                 if let Some(start) = list.want_page(PAGE, PAGE_AHEAD) {
                     let Screen::List(mut list) = std::mem::replace(&mut self.stack[at], Screen::Now) else { unreachable!() };
                     self.fetch(&mut list, start);
@@ -5369,21 +5446,31 @@ impl App {
         Some(row)
     }
 
+    fn queue_empty(&self) -> String {
+        format!("{}.", self.t(Key::QueueEmpty))
+    }
+
     /// The rows after the last song of the queue: Edit (Done while
     /// editing), then Save Queue and Clear Queue.
-    fn queue_tail(&mut self) {
+    fn queue_tail_rows(&self) -> Vec<Entry> {
         let t = |k| self.t(k).to_owned();
         let mut rows = vec![Entry::head(""), Entry::new(t(if self.queue_edit { Key::Done } else { Key::EditQueue }), Action::QueueEdit).lead(if self.queue_edit { "Check" } else { "Edit" })];
         if !self.queue_edit {
             rows.push(Entry::new(t(Key::SaveQueue), Action::SaveQueue).lead("Playlist"));
             rows.push(Entry::opens(t(Key::ClearQueue), Kind::ConfirmClear).lead("Close"));
         }
+        rows
+    }
+
+    /// Put them at the end of the queue, once it has been read that far.
+    fn queue_tail(&mut self) {
+        let rows = self.queue_tail_rows();
         for screen in &mut self.stack {
             let Screen::List(list) = screen else { continue };
             if list.kind != Kind::Queue {
                 continue;
             }
-            list.entries.retain(|e| matches!(e.action, Action::Jump(_)));
+            list.entries.retain(|e| e.hole || matches!(e.action, Action::Jump(_)));
             if list.next.is_none() && !list.entries.is_empty() {
                 list.entries.extend(rows.iter().cloned());
             }
@@ -8719,6 +8806,9 @@ impl App {
         if self.lib_edit.as_ref() == Some(&kind) {
             self.lib_edit = None;
         }
+        if kind == Kind::Queue {
+            self.queue_edit = false;
+        }
         // The cover goes from beside the menu to its place by the words.
         if kind == Kind::Lyrics && self.settings.lyrics_agreed && matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu) {
             self.cover_fly = Some((true, 0.0));
@@ -8887,14 +8977,17 @@ impl App {
             let first = list.entries.iter().position(|e| !e.dim && !e.head).unwrap_or(0);
             list.jump(first);
         }
-        if list.kind == Kind::Queue {
-            self.queue_edit = false;
-            // Open the queue at the playing track.
+        // Open the queue at the playing track.
+        let queue = list.kind == Kind::Queue;
+        if queue {
             if let Some(n) = self.controlled().filter(|z| z.transport.on_queue()).map(|z| z.transport.track_number as usize) {
-                list.jump(n.saturating_sub(1).min(PAGE - 1));
+                list.jump(n.saturating_sub(1));
             }
         }
         self.stack.push(Screen::List(list));
+        if queue {
+            self.mark_queue();
+        }
     }
 
     fn pop(&mut self) {
@@ -9683,15 +9776,19 @@ impl App {
             Action::Jump(n) => {
                 // In edit mode a song's row asks what to do with it.
                 if self.queue_edit && from == Kind::Queue {
-                    let (title, item) = match self.top() {
-                        Screen::List(l) => (l.focused().map(|e| e.title.clone()).unwrap_or_default(), self.queue_items.get(&n).cloned()),
-                        _ => (String::new(), None),
+                    let title = match self.top() {
+                        Screen::List(l) => l.focused().map(|e| e.title.clone()).unwrap_or_default(),
+                        _ => String::new(),
                     };
+                    let item = if self.is_local() { self.local_queue_item(n) } else { self.queue_items.get(&n).cloned() };
                     return self.push(Kind::QueueRow(n), title, item.map(Box::new));
                 }
+                let local = self.is_local();
                 let playing = self.controlled().is_some_and(|z| z.transport.is_playing);
                 self.zone_post("seek", format!("{{\"track\":{n}}}"));
-                if !playing {
+                // (This device plays the song it goes to. Told to play as
+                // well, it would take up the one it had.)
+                if !playing && !local {
                     self.zone_post("transport/play", String::new());
                 }
                 if from != Kind::Queue {
@@ -9699,11 +9796,14 @@ impl App {
                 }
                 // The song chosen shows at once, from its start, until the
                 // room says it is on it (CR300's picked).
-                if let (false, Some(item), Some(uuid)) = (self.is_local(), self.queue_items.get(&n).cloned(), self.controlled().map(|z| z.uuid.clone())) {
-                    if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == uuid) {
-                        let real = zone.transport.clone();
-                        show_picked(&mut zone.transport, n, &item);
-                        self.picked = Some(Picked { uuid, number: n, item, real, age: 0.0 });
+                if local {
+                    self.local_ahead(n);
+                } else if let (Some(item), Some(uuid)) = (self.queue_items.get(&n).cloned(), self.controlled().map(|z| z.uuid.clone())) {
+                    let mut picked = self.pick_song(uuid, n, item, String::new());
+                    if let Some(zone) = self.state.zones.iter_mut().find(|z| z.uuid == picked.uuid) {
+                        picked.real = zone.transport.clone();
+                        show_picked(&mut zone.transport, &picked);
+                        self.picked = Some(picked);
                         self.sync_position();
                     }
                 }
@@ -10767,9 +10867,7 @@ impl App {
         }
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Lyrics) {
             // Another song: its words, looked up.
-            let key = self.lyrics_song().map(|s| s.key());
-            if key.is_some() && self.lyrics.as_ref().map(|l| &l.0) != key.as_ref() && self.lyrics_token.as_ref().map(|l| &l.1) != key.as_ref() {
-                self.want_lyrics();
+            if self.want_lyrics() {
                 self.refresh(|_| false);
             }
             self.follow_lyrics(false);
@@ -11327,14 +11425,21 @@ const PLUGGED_MS: u16 = 180;
 
 
 /// A transport read as already on a song chosen in the queue, from its
-/// start.
-fn show_picked(t: &mut Transport, number: u32, item: &Item) {
+/// start. How it is recorded is not known before the room is on it.
+fn show_picked(t: &mut Transport, picked: &Picked) {
+    let (item, (sid, service, system)) = (&picked.item, &picked.service);
+    t.service_id = (*sid > 0).then_some(*sid);
+    if *sid <= 0 || !service.is_empty() {
+        t.service_name = service.clone();
+    }
+    t.service_system = system.clone();
+    local_room::clear_format(t);
     t.title = item.title.clone();
     t.artist = item.artist.clone();
     t.album = item.album.clone();
     t.album_art_uri.clear();
     t.provider_art_uri = item.art.clone();
-    t.track_number = number;
+    t.track_number = picked.number;
     if !item.uri.is_empty() {
         t.track_uri = item.uri.clone();
     }
