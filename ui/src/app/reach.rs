@@ -71,10 +71,10 @@ pub(super) struct Reach {
     words: Vec<Key>,
     seen: f32,
     /// How many looks at the network have been asked for, and which of them
-    /// was the one as the player woke: what was seen before that says
-    /// nothing of the network it is on now.
+    /// was the one as the player woke, or as it was found to have no address:
+    /// what the radio said before that is over.
     looks: u32,
-    woke: u32,
+    since: u32,
     /// The player has an address on its network, though the radio has not
     /// said yet that it is on one.
     address: bool,
@@ -104,6 +104,14 @@ fn path_of(request: &Request) -> &str {
     }
 }
 
+/// What the answer to a request will be known by.
+pub(super) fn token_of(request: &Request) -> Option<u64> {
+    match request {
+        Request::Get { token, .. } | Request::PostFor { token, .. } | Request::PutFor { token, .. } | Request::DeleteFor { token, .. } | Request::Lyrics { token, .. } => Some(*token),
+        Request::Post { .. } | Request::Put { .. } | Request::Delete { .. } | Request::Art { .. } => None,
+    }
+}
+
 /// Needs no network, or is the question whether a room can be reached.
 fn goes_anyway(request: &Request) -> bool {
     let path = path_of(request);
@@ -119,7 +127,7 @@ fn goes_anyway(request: &Request) -> bool {
 
 /// Something this player's own room needs from the network to play on, or
 /// was told to do there. What it only shows can wait unsaid.
-fn for_own_room(request: &Request) -> bool {
+pub(super) fn for_own_room(request: &Request) -> bool {
     let path = path_of(request);
     let shown = ["title", "format", "item-metadata"].iter().any(|what| path.strip_prefix("/api/stream/").is_some_and(|rest| rest.starts_with(what)));
     path.starts_with("/api/stream") && !shown && !goes_anyway(request)
@@ -129,12 +137,13 @@ impl App {
     /// The player has woken from sleep. It was off the network for it,
     /// whatever was last heard of that.
     pub fn woke(&mut self) {
+        self.local_slept();
         if !self.wifi_known {
             return;
         }
         self.look_at_wifi();
         let looks = self.reach.looks;
-        self.reach = Reach { stage: Stage::Network, looks, woke: looks, ..Default::default() };
+        self.reach = Reach { stage: Stage::Network, looks, since: looks, ..Default::default() };
         self.wifi = off_network(std::mem::take(&mut self.wifi));
         self.let_go_levels();
         self.volume_shown = 0.0;
@@ -145,15 +154,29 @@ impl App {
         self.refresh(|_| false);
     }
 
-    fn look_at_wifi(&mut self) {
+    /// Have the host look at the network now, and give the number of the look.
+    pub(super) fn look_at_wifi(&mut self) -> u32 {
         self.reach.looks += 1;
         self.wifi_requests.push(wifi::Request::Look(self.reach.looks));
+        self.reach.looks
     }
 
-    /// What was seen before the player woke says nothing of the network it
-    /// is on now.
-    pub(super) fn wifi_since_waking(&self, wifi: Wifi) -> Wifi {
-        if wifi.look < self.reach.woke { off_network(wifi) } else { wifi }
+    /// What was seen before the player woke, or before it was found to have no
+    /// address, says nothing of the network it is on now.
+    pub(super) fn wifi_since(&self, wifi: Wifi) -> Wifi {
+        if wifi.look < self.reach.since { off_network(wifi) } else { wifi }
+    }
+
+    /// Whether the player has an address, as its system says at once to look
+    /// `number`. The radio's own answer follows, and can take some seconds.
+    pub fn set_looked(&mut self, number: u32, has: bool) {
+        self.set_address(has);
+        let mut wifi = Wifi { look: number, ..self.wifi.clone() };
+        if !has {
+            self.reach.since = number;
+            wifi = off_network(wifi);
+        }
+        self.set_wifi(wifi);
     }
 
     /// How often the host is to say whether the player has an address
@@ -171,7 +194,7 @@ impl App {
     }
 
     /// The player is off its network.
-    fn off_wifi(&self) -> bool {
+    pub(super) fn off_wifi(&self) -> bool {
         self.wifi_known && self.wifi.connected.is_none() && !self.reach.address
     }
 
@@ -214,7 +237,7 @@ impl App {
         if r.stage == Stage::Here || r.away || self.locked || self.connecting_shown() {
             return false;
         }
-        let waits = || !self.is_local() || self.requests.iter().any(for_own_room);
+        let waits = || !self.is_local() || self.local_held_up();
         r.called || (r.age >= r.due && !self.page_of_player() && waits())
     }
 
@@ -262,6 +285,8 @@ impl App {
         match input {
             Input::Back | Input::Home => true,
             Input::Select | Input::Menu => self.network_offered(),
+            // What this player plays itself can be paused or left meanwhile.
+            Input::PlayPause | Input::Next | Input::Previous => self.is_local(),
             _ => false,
         }
     }
@@ -272,6 +297,9 @@ impl App {
             return true;
         }
         self.reach.called = false;
+        if matches!(input, Input::PlayPause | Input::Next | Input::Previous) {
+            return false;
+        }
         if matches!(input, Input::Select | Input::Menu) {
             self.wifi_shown = Some(self.stack.len());
             self.open_wifi();
@@ -329,14 +357,18 @@ impl App {
     /// What can go out now. The rest waits, in its order, until the speakers
     /// can be reached.
     pub(super) fn reach_lets_go(&mut self) -> Vec<Request> {
-        // A page that stays while a room is read goes on being read itself.
-        let reads = self.reach.stage == Stage::Rooms && !self.reach_shown();
+        // A page that stays while a room is read goes on being read itself, and
+        // what this player plays does not wait for a speaker.
+        let on = self.reach.stage == Stage::Rooms;
+        let reads = on && !self.reach_shown();
         let read = |r: &Request| matches!(r, Request::Get { .. } | Request::Art { .. } | Request::Lyrics { .. });
-        let requests = std::mem::take(&mut self.requests);
+        let mut requests = std::mem::take(&mut self.requests);
+        // What its room has let go of since is not asked any more.
+        requests.retain(|r| !for_own_room(r) || token_of(r).is_none_or(|token| self.local_wants(token)));
         if self.reaches() {
             return requests;
         }
-        let (go, wait) = requests.into_iter().partition(|r| goes_anyway(r) || (reads && read(r)));
+        let (go, wait) = requests.into_iter().partition(|r| goes_anyway(r) || (on && for_own_room(r)) || (reads && read(r)));
         self.requests = wait;
         go
     }

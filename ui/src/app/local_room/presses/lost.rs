@@ -10,7 +10,7 @@ const HOURS: i64 = 5 * 3600;
 
 impl Room {
     /// Song `at` of the list, 80 seconds in.
-    fn midway(at: usize) -> Room {
+    pub(super) fn midway(at: usize) -> Room {
         let mut room = Room::begun("NORMAL", at);
         room.app.now_utc = 1_000_000;
         room.reaches(80.0);
@@ -18,7 +18,7 @@ impl Room {
     }
 
     /// One song by itself, as far.
-    fn lone() -> Room {
+    pub(super) fn lone() -> Room {
         let mut room = Room::midway(0);
         room.press("source", r#"{"uri":"x-sonos-http:tr%3a7.mp3?sid=9","title":"High Tide"}"#);
         room.reply(0, &high_tide("/first"));
@@ -27,11 +27,11 @@ impl Room {
         room
     }
 
-    fn reaches(&mut self, position: f32) {
+    pub(super) fn reaches(&mut self, position: f32) {
         self.app.local_progress(position, 200.0, true);
     }
 
-    fn later(&mut self, seconds: i64) {
+    pub(super) fn later(&mut self, seconds: i64) {
         self.app.now_utc += seconds;
     }
 
@@ -49,30 +49,30 @@ impl Room {
     }
 
     /// The host has played what it had, and can fetch no more.
-    fn breaks(&mut self) {
-        self.app.local_broke();
+    pub(super) fn breaks(&mut self) {
+        self.app.local_broke(false);
         self.app.local_ended(false);
         self.settle();
     }
 
     /// The host can fetch nothing at all.
-    fn fails(&mut self) {
+    pub(super) fn fails(&mut self) {
         self.app.local_ended(true);
         self.settle();
     }
 
     /// Question `i` is about something the backend no longer holds.
-    fn unknown(&mut self, i: usize) {
+    pub(super) fn unknown(&mut self, i: usize) {
         self.app.local_reply(self.sent[i].0, &Err("404".to_owned()));
         self.settle();
     }
 
-    fn asked(&self) -> Vec<&str> {
+    pub(super) fn asked(&self) -> Vec<&str> {
         self.sent.iter().map(|(_, path, _)| path.as_str()).collect()
     }
 
     /// What the owner has been told of since this was last asked.
-    fn told(&mut self) -> String {
+    pub(super) fn told(&mut self) -> String {
         let said = if self.app.toast_title.is_empty() { String::new() } else { self.app.toast.clone() };
         self.app.put_toast_away();
         self.app.toast_title.clear();
@@ -80,14 +80,14 @@ impl Room {
     }
 
     /// The host was given this address, from this place in it.
-    fn goes_on(&mut self, url: &str, at: f32) {
+    pub(super) fn goes_on(&mut self, url: &str, at: f32) {
         assert_eq!(self.out, [LocalOut::Play(url.into()), LocalOut::SeekTo(at)]);
         assert_eq!((self.at().1.as_str(), self.app.local.as_ref().unwrap().position), (PLAYS, at));
         assert_eq!(self.told(), "");
     }
 }
 
-fn high_tide(url: &str) -> serde_json::Value {
+pub(super) fn high_tide(url: &str) -> serde_json::Value {
     serde_json::json!({ "url": url, "track": { "id": "tr:7", "title": "High Tide", "duration": 200 } })
 }
 
@@ -204,23 +204,32 @@ fn an_address_that_ran_out_in_a_pause_is_asked_for_anew_once() {
 }
 
 #[test]
-fn an_address_is_blamed_for_a_failure_only_soon_after_a_pause() {
-    // One that broke with no pause before it, and one long after.
-    let mut room = Room::midway(2);
-    room.breaks();
-    assert!(room.told().contains("Song 2"));
-    let mut room = Room::midway(2).gone_back_to();
-    room.later(WORN_FOR);
-    room.breaks();
-    assert!(room.told().contains("Song 2"));
-    room.answer(0);
-    room.is("Song 3", PLAYS, "");
-    // One that plays to its end after a pause is simply over.
+fn a_song_that_plays_to_its_end_after_a_pause_is_simply_over() {
     let mut room = Room::midway(2).gone_back_to();
     room.reaches(199.0);
     room.ends();
     room.answer(0);
     room.is("Song 3", PLAYS, "");
+    assert_eq!(room.told(), "");
+}
+
+#[test]
+fn a_song_never_heard_is_told_of_at_once() {
+    let mut room = Room::midway(2);
+    room.next();
+    room.answer(0);
+    room.fails();
+    assert!(room.told().contains("Song 3"));
+    assert_eq!(room.sent[1].2["turns"][0], 4);
+    // But not one that came in paused, and was gone back to hours later.
+    let mut room = Room::midway(2);
+    room.next();
+    room.pause();
+    room.answer(0);
+    room.later(HOURS);
+    room.play();
+    room.fails();
+    assert_eq!(room.sent[1].2["turns"], serde_json::json!([3]));
     assert_eq!(room.told(), "");
 }
 
@@ -310,7 +319,7 @@ fn an_address_that_ran_out_is_asked_for_under_what_is_left_to_be_heard() {
         room.forget();
         let mut room = room.gone_back_to();
         // With crossfade on, the host still has some seconds of it.
-        room.app.local_broke();
+        room.app.local_broke(false);
         room.app.local_ending();
         room.settle();
         assert_eq!(room.asked(), ["/api/stream/S/turn"]);

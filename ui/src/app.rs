@@ -3228,7 +3228,7 @@ impl App {
             self.wifi_known = true;
             self.dirty = true;
         }
-        let wifi = self.wifi_since_waking(wifi);
+        let wifi = self.wifi_since(wifi);
         if wifi == self.wifi {
             return;
         }
@@ -4802,7 +4802,7 @@ impl App {
         if self.rest_reply(token, &result) {
             return;
         }
-        if self.local_reply(token, &result) {
+        if self.local_doubts(token, &result, failure.as_ref()) || self.local_reply(token, &result) {
             return;
         }
         if self.doom_token == Some(token) {
@@ -5700,6 +5700,9 @@ impl App {
                     self.ask_for_pictures_again();
                     self.refresh(|_| true);
                     self.scenes_due = true;
+                }
+                if online {
+                    self.local_heard_again();
                 }
                 self.dirty = true;
             }
@@ -11161,6 +11164,9 @@ impl App {
             sooner(t);
         }
         if let Some(t) = self.reach_wake() {
+            sooner(t);
+        }
+        if let Some(t) = self.local_wake() {
             sooner(t);
         }
         if self.menu_can_go() {

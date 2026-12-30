@@ -146,13 +146,13 @@ fn a_song_that_has_not_said_its_length_is_no_broadcast() {
 }
 
 #[test]
-fn what_gives_out_partway_is_told_of_by_name() {
+fn what_gives_out_for_good_is_told_of_by_name() {
     let why = "The source may be offline, or in a format this device can't play. Try again, or play something else.";
     let gives_out = |app: &mut App| {
         app.local_progress(300.0, 0.0, true);
         app.take_requests();
         app.take_local_out();
-        app.local_broke();
+        app.local_broke(false);
         app.local_ended(false);
     };
     let station = |answered: &str| {
@@ -161,8 +161,14 @@ fn what_gives_out_partway_is_told_of_by_name() {
         answer(&mut app, answered);
         app
     };
+    // It is begun again first, and then its source is asked for it anew.
     let mut app = station(r#"{"url":"http://example.invalid/live"}"#);
     gives_out(&mut app);
+    assert_eq!((told(&mut app).1.as_str(), app.take_local_out()), ("", vec![LocalOut::Play("http://example.invalid/live".into())]));
+    app.local_ended(true);
+    answer(&mut app, r#"{"url":"http://example.invalid/other"}"#);
+    assert_eq!((told(&mut app).1.as_str(), app.take_local_out()), ("", vec![LocalOut::Play("http://example.invalid/other".into())]));
+    app.local_ended(true);
     assert_eq!(told(&mut app), ("That would not play".to_owned(), format!("This device could not play Harbor Talk. {why}")));
     assert_eq!((state(&app).as_str(), app.take_local_out()), ("PAUSED_PLAYBACK", vec![LocalOut::Stop]));
     // One that comes to its end stops without a word.
@@ -172,17 +178,20 @@ fn what_gives_out_partway_is_told_of_by_name() {
     // Nothing is said of a stream where the station's list has another.
     let mut app = station(r#"{"url":"http://example.invalid/a","urls":["http://example.invalid/a","http://example.invalid/b"]}"#);
     gives_out(&mut app);
-    assert_eq!((told(&mut app).1.as_str(), app.take_local_out()), ("", vec![LocalOut::Follow("http://example.invalid/b".into())]));
+    assert_eq!((told(&mut app).1.as_str(), app.take_local_out()), ("", vec![LocalOut::Play("http://example.invalid/b".into())]));
     // Nor of what the owner has just left for something else.
     let mut app = station(r#"{"url":"http://example.invalid/live"}"#);
     app.local_command("source", r#"{"uri":"x-rincon-mp3radio://example.invalid/other","title":"Ebb Radio"}"#);
-    app.local_broke();
+    app.local_broke(false);
     app.local_ended(false);
     assert_eq!(told(&mut app).1, "");
     // A list goes on past a song, and says which.
     let mut app = station("{}");
     album(&mut app, 3);
     gives_out(&mut app);
+    answer(&mut app, r#"{"url":"/api/stream/audio/b","session":"s1","index":0,"track":{"title":"T0","duration":100}}"#);
+    assert_eq!(told(&mut app).1, "");
+    app.local_ended(true);
     assert_eq!(told(&mut app).1, format!("This device could not play T0. {why}"));
     assert!(app.take_requests().iter().any(|r| matches!(r, Request::PostFor { path, .. } if path == "/api/stream/s1/turn")));
 }

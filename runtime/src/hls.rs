@@ -6,14 +6,18 @@
 //! MPEG-TS pieces (AAC in ADTS frames, or MPEG audio), packed audio as it
 //! is, and fragmented MP4 after its opening piece. A live playlist is read
 //! again as it grows, and played from a few pieces short of its end, as
-//! hls.js plays one. A playlist whose pieces are encrypted is not played.
+//! hls.js plays one. Begun again after its connection gave out, it goes on
+//! with the first piece not had yet. A playlist whose pieces are encrypted is
+//! not played.
 
 use std::collections::VecDeque;
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::local::Alive;
+use crate::local::{Alive, Fault};
 
 /// How many pieces short of a live playlist's end playback begins
 /// (hls.js's liveSyncDurationCount).
@@ -23,6 +27,9 @@ const PLAYLIST_MOST: u64 = 1 << 20;
 const PIECE_MOST: u64 = 32 << 20;
 /// Times a piece is asked for before it is passed over.
 const PIECE_TRIES: usize = 2;
+/// A server that says nothing for this long is asked again: the connection
+/// may be one of a network that has gone since.
+const ANSWERS_WITHIN: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(8) };
 /// How long a live playlist may give nothing to play before the station has
 /// failed, as one sent in one piece has that sends nothing. Pieces come once
 /// in their own length, so a playlist of long ones has twice that.
@@ -366,6 +373,8 @@ pub(crate) struct Hls {
     queue: VecDeque<Piece>,
     /// The number of the next piece wanted from a live playlist.
     next: u64,
+    /// The number of the first one not had yet, for when it is begun again.
+    had: Arc<AtomicU64>,
     live: bool,
     target: f32,
     read_at: Instant,
@@ -381,28 +390,36 @@ impl Hls {
     /// The playlist `response` answered for `url`, joined from the piece
     /// `from` seconds falls in. With the stream: its kind as a file name's
     /// extension, its length (0 for a live one), and where in it the
-    /// joined stream begins.
-    pub(crate) fn open(agent: ureq::Agent, url: &str, response: ureq::Response, from: f32, alive: Alive) -> Result<(Hls, &'static str, f32, f32), String> {
+    /// joined stream begins. A live one begins a few pieces short of its end,
+    /// but with none before the first that has not been `had`.
+    pub(crate) fn open(url: &str, response: ureq::Response, from: f32, alive: Alive, had: Arc<AtomicU64>) -> Result<(Hls, &'static str, f32, f32), Fault> {
+        let none = |why: &str| Fault::Unplayable(why.to_owned());
+        let agent = ureq::AgentBuilder::new().timeout_connect(ANSWERS_WITHIN).timeout_read(ANSWERS_WITHIN).build();
         let mut text = read_text(response)?;
         let mut base = url.to_owned();
         if text.contains("#EXT-X-STREAM-INF") {
-            let chosen = variant(&text, &base).ok_or("no stream in the playlist that plays here")?;
-            let response = agent.get(&chosen).call().map_err(|e| e.to_string())?;
+            let chosen = variant(&text, &base).ok_or_else(|| none("no stream in the playlist that plays here"))?;
+            let response = agent.get(&chosen).call()?;
             base = response.get_url().to_owned();
             text = read_text(response)?;
         }
         let media = parse_media(&text, &base);
         if media.encrypted {
-            return Err("its pieces are encrypted".into());
+            return Err(none("its pieces are encrypted"));
         }
         if media.pieces.is_empty() {
-            return Err("an empty playlist".into());
+            return Err(none("an empty playlist"));
         }
         let live = !media.ended;
         let length = if live { 0.0 } else { media.pieces.iter().map(|p| p.seconds).sum() };
         let (mut first, mut at) = (0, 0.0);
         if live {
-            first = media.pieces.len().saturating_sub(LIVE_BEHIND);
+            let (count, had) = (media.pieces.len(), had.load(Ordering::SeqCst));
+            first = count.saturating_sub(LIVE_BEHIND);
+            // (Unless its count has begun again as well.)
+            if media.pieces[count - 1].seq + 1 >= had {
+                first = first.max(media.pieces.iter().take_while(|p| p.seq < had).count().min(count - 1));
+            }
         } else {
             while first + 1 < media.pieces.len() && at + media.pieces[first].seconds <= from {
                 at += media.pieces[first].seconds;
@@ -411,19 +428,20 @@ impl Hls {
         }
         let mut queue: VecDeque<Piece> = media.pieces[first..].iter().cloned().collect();
         let next = queue.back().map_or(0, |p| p.seq + 1);
-        let opening = queue.pop_front().ok_or("an empty playlist")?;
-        let mut hls = Hls { agent, playlist: base, queue, next, live, target: media.target.max(1.0), read_at: Instant::now(), waits: None, pieces: Pieces::Packed, buf: Vec::new(), at: 0, alive };
+        let opening = queue.pop_front().ok_or_else(|| none("an empty playlist"))?;
+        let mut hls = Hls { agent, playlist: base, queue, next, had, live, target: media.target.max(1.0), read_at: Instant::now(), waits: None, pieces: Pieces::Packed, buf: Vec::new(), at: 0, alive };
         // The first piece says what the audio is.
         let bytes = hls.fetch(&opening.url, opening.range)?;
-        let (pieces, kind) = sniff(&bytes, media.init.is_some()).ok_or("pieces of no audio it can read")?;
+        let (pieces, kind) = sniff(&bytes, media.init.is_some()).ok_or_else(|| none("pieces of no audio it can read"))?;
         hls.pieces = pieces;
         if let (Some((init, range)), Kind::Mp4) = (&media.init, kind.unwrap_or(Kind::Adts)) {
             let init = hls.fetch(init, *range)?;
             hls.buf.extend(with_file_type(init));
         }
         hls.put(&bytes);
+        hls.has(opening.seq);
         let kind = match &hls.pieces {
-            Pieces::Ts(ts) => ts.kind.ok_or("no audio in its pieces")?,
+            Pieces::Ts(ts) => ts.kind.ok_or_else(|| none("no audio in its pieces"))?,
             _ => kind.unwrap_or(Kind::Adts),
         };
         eprintln!("player: HLS, {} pieces of {}{}", hls.queue.len() + 1, kind.extension(), if live { ", live" } else { "" });
@@ -431,8 +449,8 @@ impl Hls {
     }
 
     /// A piece: the file at `url`, or the `range` of it.
-    fn fetch(&self, url: &str, range: Option<Range>) -> Result<Vec<u8>, String> {
-        let mut last = String::new();
+    fn fetch(&self, url: &str, range: Option<Range>) -> Result<Vec<u8>, Fault> {
+        let mut last = Fault::Lost(String::new());
         for _ in 0..PIECE_TRIES {
             let mut request = self.agent.get(url);
             if let Some((start, length)) = range {
@@ -449,13 +467,20 @@ impl Hls {
                     let passed = std::io::copy(&mut reader.by_ref().take(before), &mut std::io::sink());
                     match passed.and_then(|_| reader.take(most).read_to_end(&mut bytes)) {
                         Ok(_) => return Ok(bytes),
-                        Err(e) => last = e.to_string(),
+                        Err(e) => last = e.into(),
                     }
                 }
-                Err(e) => last = e.to_string(),
+                Err(e) => last = e.into(),
             }
         }
         Err(last)
+    }
+
+    /// Piece `seq` is there to be read.
+    fn has(&self, seq: u64) {
+        if self.live && self.alive.get() {
+            self.had.store(seq + 1, Ordering::SeqCst);
+        }
     }
 
     /// A piece's audio, onto what is to be read.
@@ -478,7 +503,7 @@ impl Hls {
             thread::sleep(Duration::from_millis(100));
         }
         self.read_at = Instant::now();
-        let text = match self.agent.get(&self.playlist).call().map_err(|e| e.to_string()).and_then(read_text) {
+        let text = match self.agent.get(&self.playlist).call().map_err(Fault::from).and_then(read_text) {
             Ok(text) => text,
             Err(e) => return eprintln!("player: HLS playlist: {e}"),
         };
@@ -496,9 +521,9 @@ impl Hls {
     }
 }
 
-fn read_text(response: ureq::Response) -> Result<String, String> {
+fn read_text(response: ureq::Response) -> Result<String, Fault> {
     let mut text = String::new();
-    response.into_reader().take(PLAYLIST_MOST).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    response.into_reader().take(PLAYLIST_MOST).read_to_string(&mut text)?;
     Ok(text)
 }
 
@@ -525,7 +550,10 @@ impl Read for Hls {
             }
             if let Some(piece) = self.queue.pop_front() {
                 match self.fetch(&piece.url, piece.range) {
-                    Ok(bytes) => self.put(&bytes),
+                    Ok(bytes) => {
+                        self.put(&bytes);
+                        self.has(piece.seq);
+                    }
                     // A live stream goes on past a piece it could not have.
                     Err(e) if self.live => eprintln!("player: HLS piece passed over: {e}"),
                     Err(e) => return Err(std::io::Error::other(e)),
@@ -543,6 +571,7 @@ impl Read for Hls {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     #[test]
     fn addresses_in_a_playlist_are_read_against_it() {
@@ -671,11 +700,20 @@ pub(crate) mod tests {
     /// A station on this computer: its playlist names two pieces of a second
     /// at first, and one more each time it is read, until there are `most`.
     pub(crate) fn station(most: usize) -> String {
+        station_asked(most, 1, usize::MAX).0
+    }
+
+    /// The same, of so many pieces more than `named` at first, which says
+    /// nothing the first time it is asked for piece `mute`. With the pieces it
+    /// has been asked for.
+    fn station_asked(most: usize, mut named: usize, mut mute: usize) -> (String, Arc<Mutex<Vec<usize>>>) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/live.m3u8", listener.local_addr().unwrap());
+        let pieces: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let asked_for = pieces.clone();
         thread::spawn(move || {
-            let mut named = 1;
+            let mut kept = Vec::new();
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
@@ -686,21 +724,70 @@ pub(crate) mod tests {
                     let pieces: String = (0..named).map(|n| format!("#EXTINF:1,\n{n}.mp3\n")).collect();
                     format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n{pieces}").into_bytes()
                 } else {
+                    let piece = asked.split(['/', '.']).nth(1).and_then(|n| n.parse().ok()).unwrap();
+                    asked_for.lock().unwrap().push(piece);
+                    if piece == mute {
+                        mute = usize::MAX;
+                        kept.push(stream);
+                        continue;
+                    }
                     quiet()
                 };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(&body));
             }
         });
-        url
+        (url, pieces)
+    }
+
+    fn open(url: &str, had: &Arc<AtomicU64>) -> Hls {
+        let response = ureq::get(url).call().unwrap();
+        Hls::open(url, response, 0.0, Alive::always(), had.clone()).unwrap().0
+    }
+
+    #[test]
+    fn a_live_playlist_begun_again_goes_on_with_the_first_piece_not_had() {
+        // It has ten, and one more each time it is read.
+        let (url, asked) = station_asked(40, 9, usize::MAX);
+        let had = Arc::default();
+        let mut hls = open(&url, &had);
+        let mut two = vec![0; 2 * quiet().len()];
+        hls.read_exact(&mut two).unwrap();
+        assert_eq!(asked.lock().unwrap()[..], [7, 8]);
+        // Cut off, and there again soon after.
+        drop(hls);
+        open(&url, &had);
+        assert_eq!(asked.lock().unwrap()[..], [7, 8, 9]);
+        // Long after, it begins as near to its end as ever.
+        for _ in 0..6 {
+            ureq::get(&url).call().unwrap();
+        }
+        open(&url, &had);
+        assert_eq!(asked.lock().unwrap()[3..], [15]);
+        // Its count has begun again meanwhile.
+        had.store(500, Ordering::SeqCst);
+        open(&url, &had);
+        assert_eq!(asked.lock().unwrap()[4..], [16]);
+        // With nothing new, only the last piece comes twice.
+        let (url, asked) = station_asked(10, 9, usize::MAX);
+        had.store(10, Ordering::SeqCst);
+        open(&url, &had);
+        assert_eq!(asked.lock().unwrap()[..], [9]);
+    }
+
+    #[test]
+    fn a_piece_that_does_not_come_is_asked_for_by_another_connection() {
+        let (url, asked) = station_asked(4, 1, 1);
+        let mut hls = open(&url, &Arc::default());
+        let mut bytes = Vec::new();
+        assert!(hls.read_to_end(&mut bytes).is_err());
+        assert_eq!(bytes.len(), 4 * quiet().len());
+        assert_eq!(asked.lock().unwrap()[..], [0, 1, 1, 2, 3]);
     }
 
     #[test]
     fn a_live_playlist_that_stands_still_has_failed() {
-        let url = station(3);
-        let agent = ureq::AgentBuilder::new().build();
-        let response = agent.get(&url).call().unwrap();
-        let (mut hls, ..) = Hls::open(agent, &url, response, 0.0, Alive::always()).unwrap();
+        let mut hls = open(&station(3), &Arc::default());
         let mut bytes = Vec::new();
         assert!(hls.read_to_end(&mut bytes).is_err());
         assert_eq!(bytes.len(), 3 * quiet().len(), "each piece that it had");
@@ -714,9 +801,8 @@ pub(crate) mod tests {
     fn a_playlist_from_the_environment_is_joined() {
         let Ok(url) = std::env::var("SONORA_HLS_URL") else { return };
         let from: f32 = std::env::var("SONORA_HLS_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-        let agent = ureq::AgentBuilder::new().build();
-        let response = agent.get(&url).call().unwrap();
-        let (mut hls, extension, length, at) = Hls::open(agent, &url, response, from, Alive::always()).unwrap();
+        let response = ureq::get(&url).call().unwrap();
+        let (mut hls, extension, length, at) = Hls::open(&url, response, from, Alive::always(), Arc::default()).unwrap();
         let mut bytes = Vec::new();
         hls.by_ref().take(1 << 20).read_to_end(&mut bytes).unwrap();
         eprintln!("{extension}, {length} s, begins at {at} s, {} bytes read", bytes.len());

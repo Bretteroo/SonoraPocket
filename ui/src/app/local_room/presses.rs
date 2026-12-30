@@ -6,6 +6,7 @@
 
 use super::*;
 
+mod goes_on;
 mod lost;
 
 /// The room, and the backend it asks. A question waits in `sent` until it is
@@ -20,6 +21,10 @@ struct Room {
     left: usize,
     /// All that the host was told.
     out: Vec<LocalOut>,
+    /// Whether the player is on its network, where it sees to one, and the
+    /// last look at it that was asked for.
+    net: Option<bool>,
+    look: u32,
 }
 
 const SONGS: usize = 8;
@@ -42,7 +47,7 @@ impl Room {
         let mut app = App::new(Settings::default(), crate::device::TEST);
         app.set_local_player();
         app.set_room(LOCAL_UUID.to_owned());
-        let mut room = Room { app, sent: Vec::new(), bad: Vec::new(), served: 20, left: usize::MAX, out: Vec::new() };
+        let mut room = Room { app, sent: Vec::new(), bad: Vec::new(), served: 20, left: usize::MAX, out: Vec::new(), net: None, look: 0 };
         room.press("playmode", &format!(r#"{{"mode":"{mode}"}}"#));
         room.album("album", at);
         room
@@ -123,8 +128,26 @@ impl Room {
     }
 
     fn reply(&mut self, i: usize, answer: &serde_json::Value) {
-        self.app.local_reply(self.sent[i].0, &Ok(answer.to_string()));
+        self.app.event(Event::Reply { token: self.sent[i].0, result: Ok(answer.to_string()) });
         self.settle();
+    }
+
+    /// Time goes by, in which the player looks at its network when it is told
+    /// to, and says how that is.
+    fn passes(&mut self, seconds: f32) {
+        let step = if seconds > 10.0 { 0.25 } else { 0.05 };
+        for _ in 0..(seconds / step).round() as u32 {
+            for request in self.app.take_wifi_requests() {
+                if let wifi::Request::Look(number) = request {
+                    self.look = number;
+                }
+            }
+            if let Some(on) = self.net {
+                self.app.set_wifi(Wifi { connected: on.then(|| "Harbor House".to_owned()), look: self.look, ..Default::default() });
+            }
+            self.app.tick(step);
+            self.settle();
+        }
     }
 
     /// Question `i` is answered as the backend would.
@@ -331,14 +354,14 @@ fn a_song_that_comes_in_paused_shows_its_length() {
     };
     assert_eq!(shown(&room), (UNSAID.to_owned(), false, PAUSED.to_owned()));
     // The host has not looked at it yet, and then it has.
-    room.app.local_waits(0.0);
+    room.app.local_says_length(0.0);
     assert_eq!(shown(&room), (UNSAID.to_owned(), false, PAUSED.to_owned()));
-    room.app.local_waits(228.4);
+    room.app.local_says_length(228.4);
     assert_eq!(shown(&room), ("0:03:48".to_owned(), true, PAUSED.to_owned()));
     assert_eq!(room.app.settings.local_last.as_ref().unwrap().duration, "0:03:48");
     // Once, however often it is told.
     room.app.settings_dirty = false;
-    room.app.local_waits(228.4);
+    room.app.local_says_length(228.4);
     assert!(!room.app.settings_dirty);
 }
 

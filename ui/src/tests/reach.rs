@@ -4,7 +4,7 @@
 //! and with Wi-Fi gone in use.
 
 use super::*;
-use crate::app::LOCAL_UUID;
+use crate::app::{LOCAL_UUID, LocalOut};
 use crate::list::How;
 use crate::model::{Failure, Item, State};
 use crate::wifi::{self, Wifi};
@@ -387,6 +387,63 @@ fn pages_about_the_player_itself_stay_in_sight() {
 }
 
 #[test]
+fn what_this_player_plays_itself_can_be_paused_while_it_waits() {
+    let mut app = on_wifi();
+    app.set_local_player();
+    settle(&mut app);
+    let own = app.zone(LOCAL_UUID).unwrap().name.clone();
+    straight_to(&mut app, &own);
+    let live = Item { title: "Harbor Live".into(), uri: "x-rincon-mp3radio://example.invalid/live".into(), ..Default::default() };
+    app.act(Action::Play(Box::new(live), How::Now), Kind::Rooms);
+    pass(&mut app, 0.1);
+    let asked = |app: &mut App| {
+        app.take_requests().iter().find_map(|r| match r {
+            Request::Get { token, path } if path.starts_with("/api/stream?uri=") => Some(*token),
+            _ => None,
+        })
+    };
+    let state = |app: &App| app.zone(LOCAL_UUID).unwrap().transport.state.clone();
+    let token = asked(&mut app).unwrap();
+    app.event(Event::Reply { token, result: Ok(r#"{"url":"/live","track":{"title":"Harbor Live"}}"#.into()) });
+    app.local_progress(30.0, 0.0, true);
+    assert_eq!(state(&app), "PLAYING");
+    // What was fetched of it is heard with Wi-Fi gone, and nothing is said.
+    app.set_wifi(off(0));
+    pass(&mut app, 4.0);
+    assert_eq!(said(&app), NOBODY);
+    app.local_dry(1.5, true, false);
+    pass(&mut app, 0.5);
+    let waits = |app: &App| assert_eq!((said(app)[0], state(app).as_str()), (Key::ReconnectingWifi, "TRANSITIONING"));
+    waits(&app);
+    // The other keys go nowhere.
+    let (depth, was) = (app.stack.len(), app.room.clone());
+    for key in [Input::WheelClockwise, Input::VolumeUp] {
+        press(&mut app, key);
+    }
+    assert_eq!((app.stack.len(), &app.room, app.volume_shown), (depth, &was, 0.0));
+    waits(&app);
+    // Paused, the room waits for nothing, and nothing begins once Wi-Fi is
+    // back.
+    let paused = |app: &mut App| {
+        press(app, Input::PlayPause);
+        pass(app, 0.5);
+        assert_eq!((said(app), state(app).as_str()), (&NOBODY[..], "PAUSED_PLAYBACK"));
+    };
+    paused(&mut app);
+    press(&mut app, Input::PlayPause);
+    pass(&mut app, 0.5);
+    waits(&app);
+    paused(&mut app);
+    app.take_local_out();
+    app.set_wifi(on(0));
+    pass(&mut app, 0.5);
+    let token = asked(&mut app).expect("it is fetched for the next Play");
+    app.event(Event::Reply { token, result: Ok(r#"{"url":"/live","track":{"title":"Harbor Live"}}"#.into()) });
+    assert_eq!(state(&app), "PAUSED_PLAYBACK");
+    assert_eq!(app.take_local_out().last(), Some(&LocalOut::Pause));
+}
+
+#[test]
 fn a_room_that_gives_no_answer_is_asked_again_and_let_be_in_the_end() {
     let mut app = on_wifi();
     let look = wake(&mut app);
@@ -690,6 +747,37 @@ fn a_command_that_gets_no_answer_as_wi_fi_goes_is_put_down_to_that() {
     assert!(app.toast.is_empty());
     pass(&mut app, 1.5);
     assert!(app.toast.contains("Study"));
+}
+
+#[test]
+fn what_the_system_says_of_the_address_is_there_before_the_radio_has_answered() {
+    let mut app = on_wifi();
+    keys(&mut app, &[Input::PlayPause]);
+    app.take_requests();
+    silent(&mut app, None, &format!("{STUDY}/transport/pause"));
+    let look = looked(&mut app);
+    app.set_looked(look, false);
+    app.tick(0.05);
+    assert_eq!(said(&app), [Key::ReconnectingWifi]);
+    // The radio still says what it was asked before that.
+    app.set_wifi(Wifi { signal: 2, ..on(look - 1) });
+    pass(&mut app, 3.0);
+    assert_eq!(said(&app), [Key::ReconnectingWifi]);
+    assert_eq!(app.address_every(), Some(0.1));
+    // It has an address again, and the radio comes round to it later.
+    app.set_address(true);
+    answer(&mut app);
+    settle(&mut app);
+    assert_eq!(said(&app), NOBODY);
+    app.set_wifi(on(look));
+    pass(&mut app, 1.0);
+    assert_eq!(said(&app), NOBODY);
+    assert!(app.toast.is_empty());
+    // With an address, it is the speaker.
+    silent(&mut app, None, &format!("{STUDY}/transport/pause"));
+    let look = looked(&mut app);
+    app.set_looked(look, true);
+    assert!(app.toast.contains("Study"), "{:?}", app.toast);
 }
 
 #[test]

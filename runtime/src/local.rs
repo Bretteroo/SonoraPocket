@@ -20,14 +20,16 @@
 //!
 //! A move within a track fetches it again from the place asked for, by a
 //! range request where the server takes one. A track that stops well short
-//! of its length, or fails after it began, is fetched again and taken up
-//! where it stopped, then from its start, before it is called an end.
+//! of its length, or whose connection gives out, is fetched again and taken
+//! up where it stopped, a few times while what was decoded ahead is heard,
+//! before it is called an end. A stream without a length is not: only the
+//! app knows whether that is a station or a song, and so where it goes on.
 
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sonora_ui::app::LocalOut;
 use sonora_ui::sound::RATE;
@@ -55,8 +57,13 @@ const CROSSFADE: f32 = 12.0;
 /// A track that stops more than this many seconds short of its length
 /// has not ended: the connection gave out under it.
 const SHORT_BY: f64 = 5.0;
-/// How many times running a track is fetched again before it is let go.
-const TAKE_UP_MOST: u32 = 2;
+/// A track whose connection gave out is fetched again at once, and then after
+/// so many seconds more, before it is let go: a network that is gone for a
+/// moment only is back by then, and what was decoded ahead is heard meanwhile.
+const TAKE_UP: [f32; 3] = [0.0, 1.0, 2.0];
+/// Played on this many seconds past where it gave out, it has all of these
+/// again.
+const PAST: f64 = 10.0;
 
 /// How a track ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +101,12 @@ struct Shared {
     cross: bool,
     /// An overlap under way is to end at once.
     cut: bool,
+    /// It is a playlist with no end, which is asked for what is new in it for
+    /// as long as it plays, and the first of its pieces not had yet.
+    live: bool,
+    had: Arc<AtomicU64>,
+    /// There is nothing to be had by going back to its address.
+    spent: bool,
 }
 
 impl Shared {
@@ -127,6 +140,66 @@ impl Alive {
     }
 }
 
+/// Why a track could not be had, or not to its end.
+#[derive(Debug)]
+pub(crate) enum Fault {
+    /// No connection could be made, or it gave out.
+    Lost(String),
+    /// The server says that there is no such track, or no longer.
+    Gone(String),
+    /// What came can't be played.
+    Unplayable(String),
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (Fault::Lost(why) | Fault::Gone(why) | Fault::Unplayable(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl std::error::Error for Fault {}
+
+impl From<ureq::Error> for Fault {
+    fn from(error: ureq::Error) -> Fault {
+        let why = error.to_string();
+        match error {
+            // (A server that is busy, or has trouble of its own, may answer
+            // in a moment.)
+            ureq::Error::Status(code, _) if !matches!(code, 408 | 429 | 500 | 503 | 504) => Fault::Gone(why),
+            _ => Fault::Lost(why),
+        }
+    }
+}
+
+impl From<std::io::Error> for Fault {
+    /// A reader that knows why it failed has put that into its error.
+    fn from(error: std::io::Error) -> Fault {
+        error.downcast().unwrap_or_else(|error| Fault::Lost(error.to_string()))
+    }
+}
+
+impl From<Error> for Fault {
+    fn from(error: Error) -> Fault {
+        match error {
+            Error::IoError(error) => error.into(),
+            error => Fault::Unplayable(error.to_string()),
+        }
+    }
+}
+
+/// A track that plays, with nothing of it to be heard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dry {
+    /// For how long, in seconds.
+    pub seconds: f32,
+    /// Something of it was heard since it was last asked for.
+    pub begun: bool,
+    /// It is a playlist without an end, which asks for each piece by itself,
+    /// and goes on asking where one does not come.
+    pub live: bool,
+}
+
 pub struct Player {
     base: String,
     pub sound: Arc<Stream>,
@@ -139,6 +212,10 @@ pub struct Player {
     follows: bool,
     /// The track's thread has nothing more to give.
     done: Arc<AtomicBool>,
+    /// It has given something to be heard.
+    flows: Arc<AtomicBool>,
+    /// Since when there has been nothing to be heard, though it plays.
+    dry: Option<Instant>,
     /// The address of the track held, for a move within it.
     url: String,
     /// The player's FM tuner, if it has one, and whether the room is on it.
@@ -160,6 +237,8 @@ impl Player {
             paused: false,
             follows: false,
             done: Arc::new(AtomicBool::new(true)),
+            flows: Arc::default(),
+            dry: None,
             url: String::new(),
             radio,
             tuned: false,
@@ -248,6 +327,10 @@ impl Player {
 
     pub fn position(&self) -> f32 {
         let shared = self.shared.lock().unwrap();
+        // The end of the track before is still heard, and nothing of this one.
+        if self.follows && !shared.begun {
+            return 0.0;
+        }
         shared.start + self.sound.taken().saturating_sub(shared.base) as f32 / RATE as f32
     }
 
@@ -275,6 +358,25 @@ impl Player {
         self.loaded
     }
 
+    /// Whether what plays has nothing to be heard, and since when. The
+    /// connection it has may be dead without a word.
+    pub fn dry(&mut self) -> Option<Dry> {
+        let waits = self.playing() && !self.tuned && self.sound.len() == 0 && !self.done.load(Ordering::SeqCst);
+        let shared = self.shared.lock().unwrap();
+        if !waits || shared.tail.is_some() {
+            self.dry = None;
+            return None;
+        }
+        let since = *self.dry.get_or_insert_with(Instant::now);
+        Some(Dry { seconds: since.elapsed().as_secs_f32(), begun: self.flows.load(Ordering::SeqCst), live: shared.live })
+    }
+
+    /// Of a track that broke: its address has nothing more to give, and going
+    /// back there is of no use.
+    pub fn spent(&self) -> bool {
+        self.shared.lock().unwrap().spent
+    }
+
     /// Called often: a player left only with a tail playing out stops
     /// once it has, and says so.
     pub fn settle(&mut self) -> bool {
@@ -293,8 +395,13 @@ impl Player {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // Nothing of the tuner's is kept under a track.
         let follow = follow && !std::mem::take(&mut self.tuned);
+        let url = if url.starts_with('/') { format!("{}{url}", self.base) } else { url.to_owned() };
         {
             let mut shared = self.shared.lock().unwrap();
+            // A station begun again goes on with what it has not had yet.
+            if url != self.url {
+                shared.had = Arc::default();
+            }
             self.follows = follow && (shared.ending || self.sound.len() > 0);
             if !self.follows {
                 shared.tail = None;
@@ -306,11 +413,12 @@ impl Player {
             shared.cut = false;
             shared.length = 0.0;
             shared.estimated = false;
+            shared.live = false;
             shared.end = None;
         }
         self.loaded = true;
         self.paused = false;
-        self.url = if url.starts_with('/') { format!("{}{url}", self.base) } else { url.to_owned() };
+        self.url = url;
         self.run(generation, 0.0);
     }
 
@@ -340,43 +448,66 @@ impl Player {
     /// fetched again where it gives out, then tell its end.
     fn run(&mut self, generation: u64, from: f32) {
         self.done = Arc::new(AtomicBool::new(false));
+        self.flows = Arc::new(AtomicBool::new(false));
+        self.dry = None;
         let alive = Alive { current: self.generation.clone(), generation };
-        let (url, sound, shared, done) = (self.url.clone(), self.sound.clone(), self.shared.clone(), self.done.clone());
+        let (url, sound, shared, done, heard) = (self.url.clone(), self.sound.clone(), self.shared.clone(), self.done.clone(), self.flows.clone());
         thread::spawn(move || {
-            let heard = AtomicBool::new(false);
             let mut out = Out::new(0, from);
             let mut from = f64::from(from);
-            let mut short = 0;
+            // How many times running it has given out, and where it last did.
+            let (mut short, mut gave_out) = (0, 0.0);
+            let arrived = AtomicBool::new(false);
             let result = loop {
                 let mut reached = from;
-                let result = decode(&url, from, &sound, &alive, &heard, &shared, &mut out, &mut reached);
+                let result = decode(&url, from, &sound, &alive, &heard, &arrived, &shared, &mut out, &mut reached);
                 if !alive.get() {
                     break result;
                 }
-                // Stopped well short of its length, or failed once it had
-                // begun: taken up where it stopped, then from its start.
+                // (A move may begin a little before the place asked for.)
+                let reached = reached.max(from);
+                if reached > gave_out + PAST {
+                    short = 0;
+                }
                 let (length, estimated) = {
                     let shared = shared.lock().unwrap();
                     (f64::from(shared.length), shared.estimated)
                 };
-                let began = heard.load(Ordering::SeqCst) || reached > from;
-                let cut_short = match &result {
+                let at_its_end = length > 0.0 && reached >= length - SHORT_BY;
+                // It was gone back to, and nothing more of it came.
+                let no_more = short > 0 && reached <= from;
+                let again = match &result {
                     // Against a length only worked out, one more look from
                     // there tells a broken stream from one that is over.
-                    Ok(()) => reached < length - SHORT_BY && !(estimated && short > 0),
-                    Err(_) => began,
+                    Ok(()) => length > 0.0 && !at_its_end && !no_more && !(estimated && short > 0),
+                    Err(Fault::Lost(_)) => arrived.load(Ordering::SeqCst) && !(at_its_end && short > 0),
+                    Err(Fault::Gone(_)) => false,
+                    Err(Fault::Unplayable(_)) => !no_more && (heard.load(Ordering::SeqCst) || reached > from),
                 };
-                if length > 0.0 && cut_short && short < TAKE_UP_MOST {
-                    short += 1;
+                // A place to go on from is known where it has a length, or
+                // where nothing of it has come yet.
+                if again && (length > 0.0 || reached <= from) && short < TAKE_UP.len() {
+                    if let Err(error) = &result {
+                        eprintln!("player: {error}");
+                    }
                     eprintln!("player: stopped at {reached:.1} s of {length:.1} s; fetched again");
-                    from = if short == 1 { reached } else { 0.0 };
-                    out.again_at(from as f32);
+                    let wait = Instant::now() + Duration::from_secs_f32(TAKE_UP[short]);
+                    while alive.get() && Instant::now() < wait {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    short += 1;
+                    (gave_out, from) = (reached, reached);
                     continue;
                 }
-                break result;
+                if let Err(error) = &result {
+                    eprintln!("player: {error}");
+                }
+                // What is lost in its last seconds is over.
+                break if at_its_end { Ok(()) } else { result };
             };
-            if let Err(error) = &result {
-                eprintln!("player: {error}");
+            if alive.get() {
+                let mut shared = shared.lock().unwrap();
+                shared.spent = shared.live || !matches!(&result, Err(Fault::Lost(_)));
             }
             let end = match &result {
                 Ok(()) => End::Over,
@@ -426,6 +557,16 @@ impl Player {
     }
 }
 
+/// The body of an answer. One that stops before all of it has come was cut
+/// off, which the decoder would take for the end of the track.
+struct Body(Box<dyn Read + Send + Sync>);
+
+impl Read for Body {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { std::io::Error::other(e) } else { e })
+    }
+}
+
 /// A file fetched by range requests, so that a reader can move within it
 /// (`MediaSource`). A server that answers a range with the whole file is
 /// read from its start up to the place asked for.
@@ -434,7 +575,7 @@ struct Ranged {
     url: String,
     len: u64,
     pos: u64,
-    reader: Option<Box<dyn Read + Send + Sync>>,
+    reader: Option<Body>,
     ranges: bool,
 }
 
@@ -444,13 +585,13 @@ impl Ranged {
         let ranges = response.status() == 206;
         let whole = response.header("Content-Range").and_then(|r| r.rsplit('/').next()).and_then(|n| n.trim().parse().ok());
         let len = whole.or_else(|| response.header("Content-Length").and_then(|n| n.parse().ok())).unwrap_or(0);
-        Ranged { agent, url: url.to_owned(), len, pos: 0, reader: Some(response.into_reader()), ranges }
+        Ranged { agent, url: url.to_owned(), len, pos: 0, reader: Some(Body(response.into_reader())), ranges }
     }
 
-    fn fetch(&self, at: u64) -> std::io::Result<Box<dyn Read + Send + Sync>> {
-        let response = self.agent.get(&self.url).set("Range", &format!("bytes={at}-")).call().map_err(std::io::Error::other)?;
+    fn fetch(&self, at: u64) -> std::io::Result<Body> {
+        let response = self.agent.get(&self.url).set("Range", &format!("bytes={at}-")).call().map_err(|e| std::io::Error::other(Fault::from(e)))?;
         let whole = response.status() != 206;
-        let mut reader = response.into_reader();
+        let mut reader = Body(response.into_reader());
         if whole && at > 0 {
             std::io::copy(&mut reader.by_ref().take(at), &mut std::io::sink())?;
         }
@@ -502,8 +643,10 @@ impl MediaSource for Ranged {
 /// or a newer track, `reached` following how far into the track it has
 /// decoded. With frames to hold back (crossfade, as `shared` has it from
 /// moment to moment), `out` keeps the track's last ones for its end.
+/// `arrived` is set once there is an answer, and `heard` once the stream has
+/// been given something.
 #[allow(clippy::too_many_arguments)]
-fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBool, shared: &Mutex<Shared>, out: &mut Out, reached: &mut f64) -> Result<(), String> {
+fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBool, arrived: &AtomicBool, shared: &Mutex<Shared>, out: &mut Out, reached: &mut f64) -> Result<(), Fault> {
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(20)).build();
     // Asked as a range where the place is not the start, so a server that
     // takes ranges says so.
@@ -511,7 +654,8 @@ fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBoo
     if from > 0.0 {
         request = request.set("Range", "bytes=0-");
     }
-    let response = request.call().map_err(|e| format!("{e}"))?;
+    let response = request.call()?;
+    arrived.store(true, Ordering::SeqCst);
     let mime = response.content_type().to_ascii_lowercase();
     let size: Option<u64> = response.header("Content-Length").and_then(|v| v.parse().ok());
     let mut hint = Hint::new();
@@ -523,10 +667,12 @@ fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBoo
     let mut opens_at = 0.0;
     let joined = crate::hls::is_playlist(&mime, path);
     let source: Box<dyn MediaSource> = if joined {
-        let (hls, extension, length, at) = Hls::open(agent, &response.get_url().to_owned(), response, from as f32, alive.clone())?;
+        let had = shared.lock().unwrap().had.clone();
+        let (hls, extension, length, at) = Hls::open(&response.get_url().to_owned(), response, from as f32, alive.clone(), had)?;
         hint.with_extension(extension);
-        if length > 0.0 && from <= 0.0 {
-            shared.lock().unwrap().length = length;
+        let mut shared = shared.lock().unwrap();
+        if alive.get() {
+            (shared.length, shared.live) = (length, length <= 0.0);
         }
         opens_at = f64::from(at);
         Box::new(ReadOnlySource::new(hls))
@@ -538,26 +684,31 @@ fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBoo
         match size {
             Some(n) if boxed && n <= WHOLE_MOST => {
                 let mut bytes = Vec::with_capacity(n as usize);
-                response.into_reader().take(n).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                response.into_reader().take(n).read_to_end(&mut bytes)?;
                 Box::new(Cursor::new(bytes))
             }
             _ if from > 0.0 => Box::new(Ranged::new(agent, url, response)),
-            _ => Box::new(ReadOnlySource::new(Head { inner: response.into_reader(), seen: head.clone() })),
+            _ => Box::new(ReadOnlySource::new(Head { inner: Body(response.into_reader()), seen: head.clone() })),
         }
     };
     let stream = MediaSourceStream::new(source, Default::default());
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|e| format!("{mime}: {e}"))?;
-    let track = format.default_track(TrackType::Audio).ok_or("no audio in it")?;
-    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio in it")?.clone();
+    let none = |why: &str| Fault::Unplayable(format!("{mime}: {why}"));
+    let mut format = symphonia::default::get_probe().probe(&hint, stream, FormatOptions::default(), MetadataOptions::default()).map_err(|e| match e {
+        // All of it has come, and there is nothing in it to play.
+        Error::IoError(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => none(&e.to_string()),
+        Error::IoError(e) => e.into(),
+        e => none(&e.to_string()),
+    })?;
+    let track = format.default_track(TrackType::Audio).ok_or_else(|| none("no audio in it"))?;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| none("no audio in it"))?.clone();
     let id = track.id;
     let time_base = track.time_base;
     let stated = if let (Some(frames), Some(rate)) = (track.num_frames, params.sample_rate) {
-        // Read once, at the start: a reader that can move within the file
-        // may only estimate it.
-        if from <= 0.0 {
-            shared.lock().unwrap().length = frames as f32 / rate as f32;
+        // As it is read at the start. A reader that can move within the file
+        // may only estimate it, which will do where nothing is known yet.
+        let mut shared = shared.lock().unwrap();
+        if alive.get() && (from <= 0.0 || shared.length <= 0.0) {
+            (shared.length, shared.estimated) = (frames as f32 / rate as f32, from > 0.0);
         }
         true
     } else {
@@ -570,13 +721,13 @@ fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBoo
     let mut measure = size.filter(|_| !stated && !joined && from <= 0.0).map(|size| (size, 0u64, 0f64));
     eprintln!("player: {} at {} Hz{}", if mime.is_empty() { "audio" } else { &mime }, params.sample_rate.unwrap_or(0), if from > 0.0 { format!(", from {from:.1} s") } else { String::new() });
     // Gapless: the decoder drops the padding an encoder put at either end.
-    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(true)).map_err(|e| e.to_string())?;
+    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(true))?;
     // How far into the track the next audio decoded falls, in seconds.
     let mut clock = opens_at;
     // A playlist's pieces are joined from the one the place is in, and
     // what comes before the place is dropped as it is decoded.
     if from > opens_at && !joined {
-        let to = Time::try_from_secs_f64(from).ok_or("no such place")?;
+        let to = Time::try_from_secs_f64(from).ok_or_else(|| none("no such place"))?;
         match format.seek(SeekMode::Coarse, SeekTo::Time { time: to, track_id: Some(id) }) {
             Ok(seeked) => {
                 clock = match time_base {
@@ -585,6 +736,7 @@ fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBoo
                 };
                 decoder.reset();
             }
+            Err(Error::IoError(e)) if e.kind() != std::io::ErrorKind::UnexpectedEof => return Err(e.into()),
             // A reader that cannot move: decoded from the start, and what
             // comes before the place dropped.
             Err(e) => eprintln!("player: no seek ({e}); decoding up to {from:.1} s"),
@@ -602,7 +754,7 @@ fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBoo
                 decoder.reset();
                 continue;
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.into()),
         };
         if packet.track_id != id {
             continue;
@@ -611,7 +763,7 @@ fn decode(url: &str, from: f64, sound: &Stream, alive: &Alive, heard: &AtomicBoo
         let decoded = match decoder.decode(&packet) {
             Ok(decoded) => decoded,
             Err(Error::DecodeError(_)) => continue,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.into()),
         };
         let rate = decoded.spec().rate();
         if let Some((size, bytes, seconds)) = &mut measure {
@@ -721,18 +873,6 @@ struct Out {
 impl Out {
     fn new(hold: usize, start: f32) -> Out {
         Out { hold, held: Default::default(), under: None, started: false, start }
-    }
-
-    /// The track fetched again: taken up where it stopped, it carries on as
-    /// it was; from `start` anywhere else, what it held back is dropped and
-    /// its time counts from there.
-    fn again_at(&mut self, start: f32) {
-        if start > 0.0 {
-            return;
-        }
-        self.held.clear();
-        self.started = false;
-        self.start = start;
     }
 
     /// Take in decoded frames and give back those ready for the stream.
@@ -927,7 +1067,8 @@ mod tests {
     }
 
     /// Seconds of WAV at 44.1 kHz whose level is a thousand times the
-    /// second it is in, so a frame tells where in the file it came from.
+    /// second it is in, so a frame tells where in the file it came from. (It
+    /// begins at none again every thirty.)
     fn counted_wav(seconds: usize) -> Vec<u8> {
         let frames = 44_100 * seconds;
         let mut wav = Vec::new();
@@ -942,18 +1083,54 @@ mod tests {
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&(data as u32).to_le_bytes());
         for i in 0..frames {
-            let level = (i / 44_100) as i16 * 1000;
+            let level = (i / 44_100 % 30) as i16 * 1000;
             wav.extend_from_slice(&level.to_le_bytes());
             wav.extend_from_slice(&level.to_le_bytes());
         }
         wav
     }
 
+    /// The levels of what was heard, one for each second.
+    fn levels(heard: &[[i16; 2]]) -> Vec<i16> {
+        let mut levels: Vec<i16> = heard.iter().map(|f| (f32::from(f[0]) / 1000.0).round() as i16).collect();
+        levels.dedup();
+        levels
+    }
+
+    /// The bytes of so many seconds of it.
+    fn bytes(seconds: usize) -> usize {
+        44 + seconds * 44_100 * 4
+    }
+
     /// Serves `body` on this computer, by ranges if `ranges`; the first
-    /// answer stops after `cut` bytes of it, as a connection that gives out.
-    fn serve(body: Vec<u8>, ranges: bool, cut: Option<usize>) -> String {
+    /// answers stop after `cuts` bytes, as a connection that gives out.
+    fn serve(body: Vec<u8>, ranges: bool, cuts: &[usize]) -> String {
         let (listener, url) = asked_for();
-        serve_on(listener, body, ranges, cut);
+        serve_on(listener, body, ranges, cuts);
+        url
+    }
+
+    /// Serves so many seconds of a track of thirty, and after that says
+    /// nothing more, or that it has no such track.
+    fn once(seconds: usize, gone: bool) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let (listener, url) = asked_for();
+        thread::spawn(move || {
+            let mut kept = Vec::new();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut asked = BufReader::new(stream.try_clone().unwrap()).lines();
+                while asked.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+                if gone && !kept.is_empty() {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                    continue;
+                }
+                let body = counted_wav(30);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(&body[..bytes(seconds)]));
+                kept.push(if gone { None } else { Some(stream) });
+            }
+        });
         url
     }
 
@@ -982,10 +1159,10 @@ mod tests {
         (listener, url)
     }
 
-    fn serve_on(listener: std::net::TcpListener, body: Vec<u8>, ranges: bool, cut: Option<usize>) {
+    fn serve_on(listener: std::net::TcpListener, body: Vec<u8>, ranges: bool, cuts: &[usize]) {
         use std::io::{BufRead, BufReader, Write};
+        let mut cuts = cuts.to_vec().into_iter();
         thread::spawn(move || {
-            let mut cut = cut;
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut from = None;
@@ -1005,7 +1182,7 @@ mod tests {
                 } else {
                     format!("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
                 };
-                let end = cut.take().map_or(body.len(), |n| (at + n).min(body.len()));
+                let end = cuts.next().map_or(body.len(), |n| at.saturating_add(n).min(body.len()));
                 let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(&body[at..end]));
             }
         });
@@ -1047,7 +1224,7 @@ mod tests {
     fn a_move_within_a_track_plays_from_the_place_asked_for() {
         let seconds = |frames: usize| frames as f32 / RATE as f32;
         for ranges in [true, false] {
-            let url = serve(counted_wav(10), ranges, None);
+            let url = serve(counted_wav(10), ranges, &[]);
             let (heard, _) = played(&url, Some(7.0));
 
             assert!(heard.first().is_some_and(|f| (f[0] - 7000).abs() <= 2), "{:?}, ranges {ranges}", heard.first());
@@ -1057,19 +1234,51 @@ mod tests {
 
     #[test]
     fn a_track_whose_connection_gives_out_is_taken_up_where_it_stopped() {
-        let wav = counted_wav(10);
-        let url = serve(wav.clone(), true, Some(wav.len() * 3 / 10));
-        let (heard, _) = played(&url, None);
-        let seconds = heard.len() as f32 / RATE as f32;
-        assert!((seconds - 10.0).abs() < 0.2, "{seconds} s heard of 10");
-        // Each second's level in turn, none twice.
-        let mut levels: Vec<i16> = heard.iter().map(|f| (f32::from(f[0]) / 1000.0).round() as i16).collect();
-        levels.dedup();
-        assert_eq!(levels, (0..10).collect::<Vec<i16>>());
+        for ranges in [true, false] {
+            let (heard, _) = played(&serve(counted_wav(10), ranges, &[bytes(3)]), None);
+            let seconds = heard.len() as f32 / RATE as f32;
+            assert!((seconds - 10.0).abs() < 0.2, "{seconds} s heard of 10, ranges {ranges}");
+            // Each second's level in turn, none twice.
+            assert_eq!(levels(&heard), (0..10).collect::<Vec<i16>>(), "ranges {ranges}");
+        }
     }
 
-    /// How what is at `url` ends, and how many seconds of it are heard.
-    fn how(url: &str) -> (End, f32) {
+    #[test]
+    fn a_track_cut_off_again_and_again_is_heard_once_to_its_end() {
+        // Every eleven seconds, which is more often in all than it is gone
+        // back to at one place. (Taken up, it is asked for twice: for what
+        // it is, and then from the place on.)
+        let cuts = [bytes(11), usize::MAX, 11 * 44_100 * 4].into_iter().chain([usize::MAX, 11 * 44_100 * 4].repeat(3)).collect::<Vec<_>>();
+        let (heard, _) = played(&serve(counted_wav(60), true, &cuts), None);
+        let seconds = heard.len() as f32 / RATE as f32;
+        assert!((seconds - 60.0).abs() < 0.2, "{seconds} s heard of 60");
+        assert_eq!(levels(&heard), (0..60).map(|second| second % 30).collect::<Vec<i16>>());
+    }
+
+    #[test]
+    fn a_track_shorter_than_it_says_is_heard_once_and_is_over() {
+        let mut wav = counted_wav(20);
+        wav.truncate(bytes(6));
+        let begun = std::time::Instant::now();
+        let (heard, _) = played(&serve(wav, true, &[]), None);
+        assert_eq!(levels(&heard), (0..6).collect::<Vec<i16>>());
+        assert!(begun.elapsed() < Duration::from_secs(1), "it is looked at once more, and no longer waited for");
+    }
+
+    #[test]
+    fn a_track_lost_in_its_last_seconds_is_over() {
+        // It is gone back to once, for what is left of it.
+        let (heard, _) = played(&serve(counted_wav(10), true, &[bytes(8)]), None);
+        assert_eq!(levels(&heard), (0..10).collect::<Vec<i16>>());
+        let mut wav = counted_wav(10);
+        wav.truncate(bytes(8));
+        assert_eq!(levels(&played(&serve(wav, true, &[]), None).0), (0..8).collect::<Vec<i16>>());
+        assert_eq!(how(&once(26, true)).0, End::Over);
+    }
+
+    /// How what is at `url` ends, whether there is any use in going back
+    /// there, and how many seconds of it are heard.
+    fn how(url: &str) -> (End, bool, f32) {
         let mut player = Player::new("http://unused.invalid", None);
         player.apply(LocalOut::Play(url.to_owned()));
         let started = std::time::Instant::now();
@@ -1077,7 +1286,7 @@ mod tests {
         loop {
             assert!(started.elapsed() < Duration::from_secs(30), "it never ended");
             if let Some(end) = player.take_end() {
-                return (end, heard as f32 / RATE as f32);
+                return (end, player.spent(), heard as f32 / RATE as f32);
             }
             let frames = player.sound.take_frames_for_test(RATE as usize / 4);
             if frames.is_empty() {
@@ -1089,25 +1298,61 @@ mod tests {
 
     #[test]
     fn a_track_that_gives_out_for_good_has_not_come_to_its_end() {
-        assert_eq!(how(&serve(counted_wav(2), true, None)).0, End::Over);
-        assert_eq!(how(&breaking(&counted_wav(6))).0, End::Broke);
+        assert_eq!(how(&serve(counted_wav(2), true, &[])).0, End::Over);
+        let (end, spent, seconds) = how(&breaking(&counted_wav(30)));
+        assert_eq!((end, spent), (End::Broke, false));
+        assert!((seconds - 10.0).abs() < 0.2, "{seconds} s heard of 10, and none of them twice");
+        // Nothing at its address at all, and nothing any more.
         let (listener, url) = asked_for();
         drop(listener);
-        assert_eq!(how(&url), (End::Unplayed, 0.0));
+        assert_eq!(how(&url), (End::Unplayed, false, 0.0));
+        let begun = std::time::Instant::now();
+        let (end, spent, seconds) = how(&once(10, true));
+        assert_eq!((end, spent), (End::Broke, true));
+        assert!((seconds - 10.0).abs() < 0.2, "{seconds} s heard of 10");
+        assert!(begun.elapsed() < Duration::from_secs(1), "a server that says so is not asked again");
     }
 
     #[test]
     fn a_live_station_with_nothing_new_is_let_go_and_not_begun_again() {
-        let (end, seconds) = how(&crate::hls::tests::station(4));
-        assert_eq!(end, End::Broke);
+        let (end, spent, seconds) = how(&crate::hls::tests::station(4));
+        assert_eq!((end, spent), (End::Broke, true));
         assert!((seconds - 4.0).abs() < 0.2, "{seconds} s heard of 4");
+    }
+
+    #[test]
+    fn a_track_with_nothing_to_be_heard_says_so_only_while_it_plays() {
+        let mut player = Player::new("http://unused.invalid", None);
+        assert_eq!(player.dry(), None);
+        // Its server does not answer, and then another stops partway.
+        let (listener, url) = asked_for();
+        player.apply(LocalOut::Play(url));
+        player.dry();
+        thread::sleep(Duration::from_millis(50));
+        assert!(player.dry().is_some_and(|dry| dry.seconds > 0.04 && !dry.begun && !dry.live));
+        drop(listener);
+        player.apply(LocalOut::Play(once(3, false)));
+        let heard = heard_until(&mut player, |player, heard| heard > 2 * RATE as usize && player.dry().is_some_and(|dry| dry.seconds > 0.1));
+        assert_eq!(levels(&heard), [0, 1, 2]);
+        assert!(player.dry().is_some_and(|dry| dry.begun && !dry.live));
+        player.apply(LocalOut::Pause);
+        assert_eq!(player.dry(), None);
+    }
+
+    #[test]
+    fn a_track_moved_within_before_it_is_heard_knows_its_length() {
+        let mut player = Player::new("http://unused.invalid", None);
+        player.apply(LocalOut::Play(serve(counted_wav(10), true, &[])));
+        player.apply(LocalOut::SeekTo(7.0));
+        let heard = heard_until(&mut player, |_, heard| heard > 0);
+        assert_eq!((player.length(), levels(&heard)), (10.0, vec![7]));
     }
 
     #[test]
     fn a_track_with_nothing_after_it_is_heard_to_its_end_and_that_is_said_once() {
         let mut player = Player::new("http://unused.invalid", None);
         player.apply(LocalOut::Crossfade(true));
-        player.apply(LocalOut::Play(serve(counted_wav(30), true, None)));
+        player.apply(LocalOut::Play(serve(counted_wav(30), true, &[])));
         let (mut heard, mut ended) = (0, None);
         let started = std::time::Instant::now();
         while !player.settle() {
@@ -1149,7 +1394,7 @@ mod tests {
     fn ending() -> (Player, usize) {
         let mut player = Player::new("http://unused.invalid", None);
         player.apply(LocalOut::Crossfade(true));
-        player.apply(LocalOut::Play(serve(counted_wav(30), true, None)));
+        player.apply(LocalOut::Play(serve(counted_wav(30), true, &[])));
         let heard = heard_until(&mut player, |player, _| player.take_end().is_some()).len();
         assert!(player.lasts() && heard < 20 * RATE as usize, "{heard}");
         (player, heard)
@@ -1170,7 +1415,7 @@ mod tests {
     #[test]
     fn a_track_that_is_paused_from_the_start_says_its_length() {
         let mut player = Player::new("http://unused.invalid", None);
-        player.apply(LocalOut::Play(serve(counted_wav(30), true, None)));
+        player.apply(LocalOut::Play(serve(counted_wav(30), true, &[])));
         player.apply(LocalOut::Pause);
         let waited = std::time::Instant::now();
         while player.length() == 0.0 && waited.elapsed().as_secs() < 10 {
@@ -1187,13 +1432,32 @@ mod tests {
         player.apply(LocalOut::Follow(url));
         player.apply(LocalOut::Pause);
         assert_eq!(player.sound.len(), 0);
-        serve_on(listener, counted_wav(4), true, None);
+        serve_on(listener, counted_wav(4), true, &[]);
         player.apply(LocalOut::Resume);
         let heard = heard_until(&mut player, |_, heard| heard > 3 * RATE as usize);
-        let mut levels: Vec<i16> = heard.iter().map(|f| (f32::from(f[0]) / 1000.0).round() as i16).collect();
-        levels.dedup();
-        assert_eq!(levels, [0, 1, 2, 3]);
+        assert_eq!(levels(&heard), [0, 1, 2, 3]);
         assert!((player.position() - heard.len() as f32 / RATE as f32).abs() < 0.01, "at {}", player.position());
+    }
+
+    #[test]
+    fn a_track_that_follows_is_at_its_top_until_something_of_it_is_heard() {
+        let (mut player, _) = ending();
+        assert!(player.position() > 10.0);
+        let (listener, url) = asked_for();
+        player.apply(LocalOut::Follow(url));
+        assert_eq!((player.position(), player.length()), (0.0, 0.0));
+        serve_on(listener, counted_wav(20), true, &[]);
+        heard_until(&mut player, |player, _| player.position() > 2.0);
+        assert_eq!(player.length(), 20.0);
+        // One that can't be had is at no other place either.
+        let (mut player, _) = ending();
+        player.apply(LocalOut::Follow("http://127.0.0.1:1/gone.wav".into()));
+        let mut places = Vec::new();
+        heard_until(&mut player, |player, _| {
+            places.push(player.position());
+            player.take_end() == Some(End::Unplayed)
+        });
+        assert!(places.iter().all(|place| *place == 0.0), "{places:?}");
     }
 
     #[test]

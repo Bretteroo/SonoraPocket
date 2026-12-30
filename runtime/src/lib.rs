@@ -733,6 +733,11 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 app.set_wifi(state);
             }
             for request in app.take_wifi_requests() {
+                // The system knows at once what the radio can take seconds to
+                // say.
+                if let (sonora_ui::wifi::Request::Look(number), Some(has)) = (&request, network.as_ref().and_then(|n| n.has_address())) {
+                    app.set_looked(*number, has);
+                }
                 let _ = commands.send(match request {
                     sonora_ui::wifi::Request::Scan => wifi::Command::Scan,
                     sonora_ui::wifi::Request::Join { name, password, hidden } => wifi::Command::Join { name, password, hidden },
@@ -741,14 +746,16 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
             // The system may know of an address before the radio finds the
-            // time to say so.
+            // time to say so. What this player plays itself may wait for that
+            // in the dark as well.
+            let awaited = screen.lit || app.local_waits();
             if let (Some(every), Some(network)) = (app.address_every(), &network) {
-                if screen.lit && address_look.elapsed().as_secs_f32() >= every {
+                if awaited && address_look.elapsed().as_secs_f32() >= every {
                     address_look = Instant::now();
-                    app.set_address(network.has_address());
+                    app.set_address(network.has_address() == Some(true));
                 }
             }
-            let resting = !screen.lit;
+            let resting = !awaited;
             if resting != wifi_resting {
                 wifi_resting = resting;
                 let _ = commands.send(wifi::Command::Rest(resting));
@@ -967,7 +974,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 let lasts = player.lasts();
                 eprintln!("player: {end:?}{}", if lasts { ", but for its last seconds" } else { "" });
                 if end == local::End::Broke {
-                    app.local_broke();
+                    app.local_broke(player.spent());
                 }
                 if lasts { app.local_ending() } else { app.local_ended(end == local::End::Unplayed) }
                 if player.playing() {
@@ -978,7 +985,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 last_report = now;
                 app.local_progress(player.position(), player.length(), true);
             } else if !player.playing() && player.lasts() {
-                app.local_waits(player.length());
+                app.local_says_length(player.length());
+            }
+            if let Some(dry) = player.dry() {
+                app.local_dry(dry.seconds, dry.begun, dry.live);
             }
         }
         // Where the sound goes: a change moves what plays at once.
@@ -1049,7 +1059,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // Dark for long enough, the player itself sleeps. The system
         // refuses while a cable is in, so then it is not asked.
         if let Some(platform) = platform.as_ref().filter(|_| !scripted && seconds.is_none()) {
-            let free = !screen.lit && screen.prepared.is_none() && streaming.is_none() && !playing_here && !platform.on_cable();
+            let free = !screen.lit && screen.prepared.is_none() && streaming.is_none() && !playing_here && !app.local_waits() && !platform.on_cable();
             let passed = std::mem::replace(&mut last_rest, now);
             if app.rest((now - passed).as_secs_f32(), free) {
                 eprintln!("asking to sleep");
@@ -1136,7 +1146,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         if playing_here {
             wait = wait.min(Duration::from_millis(250));
         }
-        if let Some(every) = app.address_every().filter(|_| screen.lit && network.is_some()) {
+        if let Some(every) = app.address_every().filter(|_| (screen.lit || app.local_waits()) && network.is_some()) {
             wait = wait.min(Duration::from_secs_f32(every));
         }
         // The cable is looked at every second, the screen lit or not, so
