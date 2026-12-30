@@ -600,7 +600,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         let room_ready = (room_wanted.is_none() || room_held.is_some()) && (client.is_none() || app.has_state());
         if scripted && room_ready && now >= next_key {
             match script.pop() {
-                Some(Ok(input)) => inputs.push(input),
+                Some(Ok(input)) => inputs.push((input, None)),
                 Some(Err(title)) => {
                     // A row that is not there stops the run: the keys after
                     // it would land somewhere else.
@@ -618,7 +618,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // What the timers add are long presses and keys held repeating.
         let pressed = inputs.len();
         let key_timer = keys.timers(&mut inputs);
-        for (n, input) in inputs.drain(..).enumerate() {
+        for (n, (input, at)) in inputs.drain(..).enumerate() {
             let repeat = n >= pressed && matches!(input, Input::VolumeUp | Input::VolumeDown);
             if screen.prepared.is_some() {
                 // Asleep as far as the platform knows: the wake itself
@@ -653,7 +653,7 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 input => {
                     screen.last_input = now;
-                    app.input(input);
+                    app.input_at(input, at);
                 }
             }
         }

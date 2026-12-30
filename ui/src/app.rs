@@ -25,6 +25,7 @@ use crate::sound::{Sound, Wanted};
 use crate::style::{self, Picture, Style};
 use crate::zones;
 use crate::motion::{self, fitting::{Fitted, Fitting, Scene}, worker::{Done, Of}};
+use crate::letters::Wheel;
 use crate::lyrics::{self, Answer};
 use crate::now_lines::{self, Provider, Say};
 
@@ -34,13 +35,15 @@ const PAGE: usize = 100;
 /// Detents closer together than this, in seconds, are one spin.
 const WHEEL_RUN_GAP: f32 = 0.16;
 const PAGE_AHEAD: usize = 30;
-/// A fast spin: this many detents one way inside this long, and the
-/// letters go once the wheel has rested this long.
-const FAST_NOTCHES: usize = 7;
-const FAST_TIME: f32 = 0.5;
+/// The letters of a fast spin go once the wheel has rested this long. A key
+/// is told of when it is let go, and one let go this soon after them was
+/// pressed for the letter.
 const LETTER_REST: f32 = 0.65;
-/// The rows dim under the letters over this long.
+const LETTER_PRESS: f32 = 0.25;
+/// The rows dim under the letters over this long, and a letter fades in over
+/// this long.
 pub(crate) const SPIN_DIM: f32 = 0.12;
+pub(crate) const LETTER_IN: f32 = 0.09;
 const VOLUME_SHOWN: f32 = 2.2;
 /// How long before a next song that came back failed or empty is asked
 /// for again.
@@ -350,6 +353,17 @@ impl Default for MotionRun {
     fn default() -> Self {
         MotionRun { age: 0.0, period: 1.0, fade: 1.0, rest: 0.0, late: false, #[cfg(test)] got: (0.0, 0.0), row_ms: 1.0, since_offer: 0.0, since_glint: 0.0, glint_lasts: 0.0, step: 1.0, drawn: 1.0, awaited: false, busy: false, held: VecDeque::new(), page: 0, asked: 0 }
     }
+}
+
+/// A fast spin down a long list, by its letters.
+pub(crate) struct Spin {
+    /// The list, by its id.
+    list: u64,
+    pub(crate) letter: char,
+    /// How long the letter has been coming in, and how long the wheel has
+    /// rested.
+    pub(crate) age: f32,
+    rest: f32,
 }
 
 /// A style on its way: made ready away from the tick (`Fitting`), while the
@@ -980,13 +994,15 @@ pub struct App {
     /// screen a new player starts on is shown meanwhile.
     forgotten: Option<(String, Box<State>)>,
     next_token: Option<(u64, String, u32)>,
-    /// Seconds since the app started, for timing the wheel.
-    uptime: f32,
-    /// The recent detents one way: when, and which way.
-    notches: Vec<(f32, i32)>,
-    /// A fast spin by letters: the letter it is on, how long since it
-    /// changed, and how long the wheel has rested.
-    pub(crate) spin: Option<(char, f32, f32)>,
+    /// Seconds since the app started, and when the key in hand was pressed,
+    /// if that is known better than by the frame.
+    uptime: f64,
+    pressed_at: Option<f64>,
+    /// How the wheel is being turned down a list.
+    wheel: Wheel,
+    spin: Option<Spin>,
+    /// How long ago the last spin went to its letter.
+    landed: f32,
     /// How long the row on the line has been there, and which it is, for
     /// its words coming in.
     pub(crate) say_age: f32,
@@ -1390,8 +1406,10 @@ impl App {
             locked: false,
             clock_chip: 0,
             uptime: 0.0,
-            notches: Vec::new(),
+            pressed_at: None,
+            wheel: Wheel::default(),
             spin: None,
+            landed: LETTER_PRESS,
             spin_dim: 0.0,
             say_age: 0.0,
             flag_time: 0.0,
@@ -2433,36 +2451,41 @@ impl App {
         self.requests.push(Request::Get { token, path });
     }
 
-    /// A detent `way` on a list: true if it went to the letters.
-    fn spin_letters(&mut self, way: i32) -> bool {
+    /// A detent `way` on a list, `fast` while the wheel is being spun: true
+    /// if it went to the letters.
+    fn spin_letters(&mut self, way: i32, fast: bool) -> bool {
         let Some(Screen::List(list)) = self.stack.last() else { return false };
-        if self.spin.is_none() && (self.notches.len() < FAST_NOTCHES || !Self::lettered(list)) {
+        let on = self.spinning();
+        if on.is_none() && !(fast && Self::lettered(list)) {
             return false;
         }
         let starts = list.letter_starts();
         if starts.is_empty() {
             return false;
         }
-        let letter = match self.spin {
-            Some((letter, ..)) => crate::letters::step(&starts, letter, way),
-            None => {
-                // The letter of the row the wheel is on; from Search, say,
-                // the first there is.
-                let own = list.drum.focus() < list.heads;
-                let title = list.focused().map(|e| e.title.clone()).unwrap_or_default();
-                match if own { starts.first().map(|(l, _)| *l) } else { crate::letters::start_letter(&starts, &title) } {
-                    Some(l) => l,
-                    None => return false,
-                }
-            }
+        let letter = match on {
+            Some(spin) => crate::letters::step(&starts, spin.letter, way),
+            None => crate::letters::letter_at(&starts, list.drum.focus()),
         };
-        let age = match self.spin {
-            Some((was, age, _)) if was == letter => age,
-            _ => 0.0,
-        };
-        self.spin = Some((letter, age, 0.0));
+        // Each fades in, as CR300's do, but not one after another faster than
+        // that takes: none of them would be seen.
+        let age = on.filter(|spin| spin.letter == letter || spin.rest < LETTER_IN).map_or(0.0, |spin| spin.age);
+        self.spin = Some(Spin { list: list.id, letter, age, rest: 0.0 });
         self.dirty = true;
         true
+    }
+
+    /// The letters, while the list they are of is in front.
+    pub(crate) fn spinning(&self) -> Option<&Spin> {
+        self.spin.as_ref().filter(|spin| matches!(self.top(), Screen::List(list) if list.id == spin.list))
+    }
+
+    /// Done with the letters: the list goes to the one the wheel is on.
+    fn land(&mut self) {
+        let Some(spin) = self.spin.take() else { return };
+        self.wheel = Wheel::default();
+        self.landed = 0.0;
+        self.go_to_letter(spin.letter);
     }
 
     /// Go to where a letter starts: at once if it has been read, else to
@@ -2477,6 +2500,7 @@ impl App {
             }
             list.next = None;
             list.jump(target);
+            list.sought = Some(letter);
             if !list.fetching {
                 let Some(Screen::List(mut list)) = self.stack.pop() else { return };
                 let start = target - list.heads;
@@ -9041,6 +9065,15 @@ impl App {
         }
     }
 
+    /// A key, and when it was pressed, in seconds on whatever clock the
+    /// player's keys go by. How fast the wheel is spun is told by these: the
+    /// app's own time goes on only with its frames, which may be few.
+    pub fn input_at(&mut self, input: Input, at: Option<f64>) {
+        self.pressed_at = at;
+        self.input(input);
+        self.pressed_at = None;
+    }
+
     pub fn input(&mut self, input: Input) {
         // A button press ticks the motor; the wheel's steps and the game's
         // keys do not, nor any key that a locked controller or one out of
@@ -9086,7 +9119,7 @@ impl App {
             Screen::List(list) => {
                 // A fast turn goes by letters, and a volume in hand turns
                 // while the row stays.
-                let letter = self.spin.as_ref().map(|(letter, ..)| format!("{letter:?}")).unwrap_or_default();
+                let letter = self.spinning().map(|spin| format!("{:?}", spin.letter)).unwrap_or_default();
                 let held = self.mixer_held.as_ref().and_then(|(uuid, group)| self.zone(uuid).map(|z| if *group { z.group_volume } else { z.volume }));
                 (depth, list.drum.focus() as i64, format!("{}|{letter}|{held:?}", list.scroll))
             }
@@ -9602,13 +9635,10 @@ impl App {
                 }
                 let _ = run;
                 // Spun fast down a long list in letter order, the wheel goes
-                // by letters (CR300's fast turn): seven detents one way
-                // inside half a second start it, and while it goes the list
+                // by letters (CR300's fast turn), and while it does the list
                 // stays where it is.
-                let now = self.uptime;
-                self.notches.retain(|(t, w)| now - *t < FAST_TIME && *w == way);
-                self.notches.push((now, way));
-                if self.spin_letters(way) {
+                let fast = self.wheel.turned(way, self.pressed_at.unwrap_or(self.uptime));
+                if self.spin_letters(way, fast) {
                     return;
                 }
                 let Some(Screen::List(list)) = self.stack.last_mut() else { return };
@@ -9620,6 +9650,9 @@ impl App {
                 }
                 self.read_on();
             }
+            // On a letter, the key goes to it, as resting there does (CR300).
+            Input::Select | Input::Menu if self.spinning().is_some() => self.land(),
+            Input::Select if self.landed < LETTER_PRESS => {}
             Input::Select | Input::Menu => {
                 let Screen::List(list) = self.top() else { return };
                 let Some(entry) = list.focused() else { return };
@@ -10662,7 +10695,7 @@ impl App {
         }
         dirty |= self.tick_setup(real_dt);
         self.wheel_run.2 += real_dt;
-        self.uptime += real_dt;
+        self.uptime += f64::from(real_dt);
         self.next_retry = (self.next_retry - real_dt).max(0.0);
         if let Some(r) = &mut self.ratings {
             r.age += real_dt;
@@ -10716,16 +10749,18 @@ impl App {
             self.read_scenes();
         }
         dirty |= self.local_tick(real_dt);
-        // The letters go to the one rested on; the rows brighten again.
-        if let Some((letter, age, rest)) = self.spin.as_mut() {
-            *age += real_dt;
-            *rest += real_dt;
+        // The letters go to the one rested on, and the rows brighten again.
+        // A page that has been left has taken its letters with it.
+        self.landed += real_dt;
+        if self.spin.is_some() && self.spinning().is_none() {
+            (self.spin, self.spin_dim) = (None, 0.0);
+        }
+        if let Some(spin) = self.spin.as_mut() {
+            spin.age += real_dt;
+            spin.rest += real_dt;
             dirty = true;
-            if *rest >= LETTER_REST {
-                let letter = *letter;
-                self.spin = None;
-                self.notches.clear();
-                self.go_to_letter(letter);
+            if spin.rest >= LETTER_REST {
+                self.land();
             }
         }
         // A setting's words come in when its row comes to the line.
@@ -11086,6 +11121,9 @@ impl App {
         }
         if self.slider_waits() {
             return Some((SLIDER_SETTLE - self.wheel_run.2).max(0.01));
+        }
+        if self.landed < LETTER_PRESS {
+            return Some((LETTER_PRESS - self.landed).max(0.01));
         }
         if let Screen::List(list) = self.top() {
             if list.kind == Kind::FmTune && self.fm_dialing && self.wheel_run.2 < fm_radio::DIAL_REST {

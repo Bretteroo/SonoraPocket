@@ -143,8 +143,10 @@ impl App {
                     self.draw_player_picture(list, fonts, style, uuid);
                     screen.draw_from(list, fonts, style, &self.images, art, PLAYER_PICTURE_W, screen_w(), screen_h(), loading, "");
                 } else {
-                    // Info & Options says what it is about in its own panel.
-                    let prose = if screen.kind == Kind::Info { String::new() } else { self.prose(screen) };
+                    // Info & Options says what it is about in its own panel,
+                    // and the letters of a fast spin take the column's place.
+                    let letters = self.spinning().is_some();
+                    let prose = if screen.kind == Kind::Info || letters { String::new() } else { self.prose(screen) };
                     // A page of words alone, or a table of facts, has the
                     // screen's width; every list has a column at its left,
                     // as CR300's lists do.
@@ -169,7 +171,7 @@ impl App {
                         screen.draw(list, fonts, style, &self.images, art, screen_w(), screen_h(), loading, &prose);
                     } else {
                         screen.draw_from(list, fonts, style, &self.images, art, SIDE_LIST_AT, screen_w(), screen_h(), loading, &prose);
-                        if prose.is_empty() {
+                        if prose.is_empty() && !letters {
                             self.draw_side(list, fonts, style, screen);
                         }
                         self.draw_under_title(list, fonts, style, screen);
@@ -185,13 +187,19 @@ impl App {
                     let text = TextStyle { size: 18.0, weight: 400, color: style.ink.alpha(style.dim) };
                     fonts.draw_centered(list, self.t(key), screen_w() / 2.0, STATUS_H + 70.0, text);
                 }
-                // Spun fast, the rows dim under the letter the wheel is on.
+                // Spun fast, the rows dim beside the letter the wheel is on.
                 if self.spin_dim > 0.0 {
                     let k = 1.0 - 0.7 * crate::ease::ease(self.spin_dim);
-                    list.shift_fade(list_from, list.cmds.len(), 0.0, k);
+                    list.shift_fade(list_from + screen.heading.get(), list.cmds.len(), 0.0, k);
                 }
-                if let Some((letter, age, _)) = self.spin {
-                    self.draw_spin(list, fonts, style, screen, letter, age);
+                if let Some(spin) = self.spinning() {
+                    let starts = screen.letter_starts();
+                    let at = starts.iter().position(|(l, _)| *l == spin.letter).unwrap_or(0);
+                    let near = [at.checked_sub(1), Some(at + 1)].map(|i| i.and_then(|i| starts.get(i)).map(|(l, _)| *l));
+                    self.draw_letter(list, fonts, style, spin.letter, near, spin.age);
+                } else if let Some(letter) = screen.awaited() {
+                    // The press was taken, and its rows are on their way.
+                    self.draw_letter(list, fonts, style, letter, [None; 2], crate::app::LETTER_IN);
                 }
             }
         }
@@ -1465,28 +1473,41 @@ impl App {
         }
     }
 
-    /// The letter a fast spin is on, large at the left with the letters the
-    /// list holds either side of it above and below (CR300's spin letters).
-    fn draw_spin(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, screen: &crate::list::ListScreen, letter: char, age: f32) {
-        let starts = screen.letter_starts();
-        let at = starts.iter().position(|(l, _)| *l == letter).unwrap_or(0);
-        let near = |i: Option<usize>| i.and_then(|i| starts.get(i)).map(|(l, _)| l.to_string()).unwrap_or_default();
-        let (top, w) = (138.0 * 0.8, 330.0 * 0.8);
+    /// The letter a fast spin is on, for `age` seconds now, large in the
+    /// column at the list's left, with the letters the list holds either side
+    /// of it above and below (CR300's spin letters). One gone to stays, by
+    /// itself, until its rows have been read. Over a picture that moves they
+    /// stand on some of the ground, soft at its top and toward the rows.
+    fn draw_letter(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, letter: char, near: [Option<char>; 2], age: f32) {
+        let [above, below] = near.map(|l| l.map(String::from).unwrap_or_default());
+        let (top, w) = (138.0 * 0.8, SIDE_LIST_AT);
         let h = screen_h() - top;
-        // The ground, as it is at this height on the screen.
-        let mix = |a: Color, b: Color, t: f32| Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t };
-        list.gradient(Rect::new(0.0, top, w, h), mix(style.ground_top, style.ground_bottom, top / screen_h()), style.ground_bottom);
+        if self.motion.is_some() {
+            const GROUND: f32 = 0.72;
+            const SOFT: f32 = 20.0;
+            const STEP: f32 = 2.0;
+            let mut band = |x: f32, w: f32, k: f32| {
+                let ground = style.ground_bottom.alpha(GROUND * k);
+                list.gradient(Rect::new(x, top, w, SOFT), ground.alpha(0.0), ground);
+                list.fill(Rect::new(x, top + SOFT, w, h - SOFT), 0.0, ground);
+            };
+            band(0.0, w - SOFT, 1.0);
+            let steps = (SOFT / STEP) as usize;
+            for i in 0..steps {
+                band(w - SOFT + i as f32 * STEP, STEP, 1.0 - (i as f32 + 0.5) / steps as f32);
+            }
+        }
         let cx = w / 2.0;
         let (big, small) = (124.0 * 0.8, 30.0 * 0.8);
         let gap = 6.0 * 0.8;
         let block = big + 2.0 * (small + gap);
         let y0 = top + (h - block) / 2.0;
         let faint = TextStyle { size: small, weight: 300, color: style.ink.alpha(style.dim * 0.7) };
-        fonts.draw_centered(list, &near(at.checked_sub(1)), cx, y0 + small * 0.8, faint);
-        let shown = crate::ease::ease((age / 0.09).min(1.0));
+        fonts.draw_centered(list, &above, cx, y0 + small * 0.8, faint);
+        let shown = crate::ease::ease((age / crate::app::LETTER_IN).min(1.0));
         let now = TextStyle { size: big, weight: 200, color: style.accent.fade(shown) };
         fonts.draw_centered(list, &letter.to_string(), cx, y0 + small + gap + big * 0.84, now);
-        fonts.draw_centered(list, &near(Some(at + 1)), cx, y0 + block - small * 0.2, faint);
+        fonts.draw_centered(list, &below, cx, y0 + block - small * 0.2, faint);
     }
 
     /// CR300's ticker, at the top right under the status line: while the

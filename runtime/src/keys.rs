@@ -20,8 +20,9 @@ use crate::device::{Key, KeyMap};
 
 const EV_KEY: u16 = 1;
 
-/// Two detents the same way closer than this are one detent seen twice.
-const WHEEL_BOUNCE: Duration = Duration::from_millis(8);
+/// Two detents the same way closer than this, in seconds, are one detent
+/// seen twice.
+const WHEEL_BOUNCE: f64 = 0.008;
 const LONG_PRESS: Duration = Duration::from_millis(650);
 /// How long the power key is held for its menu, or to unlock.
 const POWER_HOLD: Duration = Duration::from_millis(1200);
@@ -110,7 +111,8 @@ pub struct Keys {
     map: KeyMap,
     devices: Vec<File>,
     held: HashMap<Key, Held>,
-    last_detent: Option<(bool, Instant)>,
+    /// The wheel's last detent: which way, and when.
+    last_detent: Option<(bool, f64)>,
 }
 
 impl Keys {
@@ -143,8 +145,9 @@ impl Keys {
         self.held.clear();
     }
 
-    /// Read everything waiting and add what it means to `out`.
-    pub fn read(&mut self, out: &mut Vec<Input>) {
+    /// Read everything waiting and add what it means to `out`, each with
+    /// when it happened by the kernel's clock, in seconds.
+    pub fn read(&mut self, out: &mut Vec<(Input, Option<f64>)>) {
         const RECORD: usize = std::mem::size_of::<libc::input_event>();
         let now = Instant::now();
         let mut events = Vec::new();
@@ -161,27 +164,29 @@ impl Keys {
                     let code = u16::from_ne_bytes([tail[2], tail[3]]);
                     let value = i32::from_ne_bytes([tail[4], tail[5], tail[6], tail[7]]);
                     if kind == EV_KEY {
-                        events.push((code, value));
+                        events.push((code, value, time_of(record)));
                     }
                 }
             }
         }
-        for (code, value) in events {
-            self.key(code, value, now, out);
+        let mut meant = Vec::new();
+        for (code, value, at) in events {
+            self.key(code, value, at, now, &mut meant);
+            out.extend(meant.drain(..).map(|input| (input, Some(at))));
         }
     }
 
-    fn key(&mut self, code: u16, value: i32, now: Instant, out: &mut Vec<Input>) {
+    fn key(&mut self, code: u16, value: i32, at: f64, now: Instant, out: &mut Vec<Input>) {
         let Some(key) = self.map.key(code) else { return };
         if matches!(key, Key::Forward | Key::Back) {
             let forward = key == Key::Forward;
             // Only the press is a detent.
             if value == 1 {
-                let bounce = matches!(self.last_detent, Some((dir, at)) if dir == forward && now - at < WHEEL_BOUNCE);
+                let bounce = matches!(self.last_detent, Some((dir, last)) if dir == forward && (0.0..WHEEL_BOUNCE).contains(&(at - last)));
                 if !bounce {
                     out.push(if forward { Input::WheelClockwise } else { Input::WheelCounterclockwise });
                 }
-                self.last_detent = Some((forward, now));
+                self.last_detent = Some((forward, at));
             }
             return;
         }
@@ -238,7 +243,7 @@ impl Keys {
 
     /// Fire long presses and repeats that have come due. Returns how long
     /// until the next one, if a key is waiting on one.
-    pub fn timers(&mut self, out: &mut Vec<Input>) -> Option<Duration> {
+    pub fn timers(&mut self, out: &mut Vec<(Input, Option<f64>)>) -> Option<Duration> {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
         for (&key, held) in self.held.iter_mut() {
@@ -246,17 +251,18 @@ impl Keys {
             if now >= due {
                 match key {
                     Key::VolumeUp | Key::VolumeDown => {
-                        out.extend(volume(key));
+                        out.extend(volume(key).map(|input| (input, None)));
                         due = now + REPEAT_EVERY;
                         held.due = Some(due);
                     }
                     _ => {
-                        out.push(match key {
+                        let input = match key {
                             Key::Select => Input::Menu,
                             Key::Power => Input::PowerHeld,
                             Key::PlayPause => Input::PlayPauseHeld,
                             _ => Input::Home,
-                        });
+                        };
+                        out.push((input, None));
                         held.spent = true;
                         held.due = None;
                         continue;
@@ -269,6 +275,39 @@ impl Keys {
     }
 }
 
+/// When the kernel says an event was, in seconds: its record begins with
+/// them and the microseconds, a machine word each.
+fn time_of(record: &[u8]) -> f64 {
+    const WORD: usize = std::mem::size_of::<usize>();
+    let word = |from: usize| usize::from_ne_bytes(std::array::from_fn(|i| record[from + i])) as f64;
+    word(0) + word(WORD) / 1e6
+}
+
 fn volume(key: Key) -> Option<Input> {
     Some(if key == Key::VolumeUp { Input::VolumeUp } else { Input::VolumeDown })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_detent_is_as_late_as_the_kernel_says() {
+        let mut keys = Keys::open(KeyMap { devices: &[], codes: &[(1, Key::Forward), (2, Key::Back)] });
+        let record = |seconds: usize, micros: usize| [seconds.to_ne_bytes().as_slice(), &micros.to_ne_bytes(), &[0; 8]].concat();
+        let mut turned = |code: u16, micros: usize| {
+            let mut out = Vec::new();
+            keys.key(code, 1, time_of(&record(1_798_500_000, micros)), Instant::now(), &mut out);
+            out
+        };
+        // All read at one moment, as after a slow frame: two detents that
+        // came 31 ms apart are two, and one seen twice is one.
+        assert_eq!(turned(1, 100_000), [Input::WheelClockwise]);
+        assert_eq!(turned(1, 131_000), [Input::WheelClockwise]);
+        assert_eq!(turned(1, 134_000), []);
+        assert_eq!(turned(2, 137_000), [Input::WheelCounterclockwise]);
+        // The clock was set back meanwhile.
+        assert_eq!(turned(2, 90_000), [Input::WheelCounterclockwise]);
+        assert!((time_of(&record(1_798_500_000, 250_000)) - 1_798_500_000.25).abs() < 1e-6);
+    }
 }

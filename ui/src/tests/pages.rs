@@ -350,18 +350,18 @@ fn a_home_of_shelves_is_read_once_and_keeps_its_rows() {
     assert_eq!(titles(&app).iter().filter(|t| **t == "Search").count(), 1);
 }
 
-/// Seven quick detents, as many as take the wheel to the letters.
+/// A spin of the wheel, just long enough to take it to the letters.
 fn spin(app: &mut App, way: Input) {
-    for _ in 0..7 {
+    for _ in 0..DETENTS {
         app.input(way);
-        app.tick(0.02);
+        app.tick(0.035);
     }
 }
 
 /// The wheel let be until the list has gone where the letters took it.
 fn rest(app: &mut App) {
     (0..60).for_each(|_| { app.tick(1.0 / 60.0); });
-    assert!(app.spin.is_none());
+    assert!(app.spinning().is_none());
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn a_letter_is_found_below_a_lists_own_rows() {
         app.tick(0.6);
     }
     spin(&mut app, Input::WheelCounterclockwise);
-    assert_eq!((list(&app).focused().unwrap().title.as_str(), app.spin.map(|s| s.0)), ("Change Location", Some('A')));
+    assert_eq!((list(&app).focused().unwrap().title.as_str(), app.spinning().map(|s| s.letter)), ("Change Location", Some('A')));
     rest(&mut app);
     assert_eq!(list(&app).focused().unwrap().title, "Able FM 0");
     app.go_to_letter('M');
@@ -418,14 +418,186 @@ fn a_long_list_of_favorites_has_letters_too() {
     assert_eq!(titles(&app).last().copied(), Some("Edit"));
     assert_eq!(list(&app).letter_starts(), [('A', 0), ('M', 30)], "Edit is not one of them");
     spin(&mut app, Input::WheelClockwise);
-    assert_eq!(app.spin.map(|s| s.0), Some('A'));
+    assert_eq!(app.spinning().map(|s| s.letter), Some('A'));
     rest(&mut app);
     // Fifty turn well enough without, Edit and all.
     app.refresh(|k| *k == Kind::Favorites);
     let token = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/favorites") => Some(token), _ => None }).unwrap();
     answer(&mut app, token, Ok(some(50)));
     spin(&mut app, Input::WheelClockwise);
-    assert!(app.spin.is_none());
+    assert!(app.spinning().is_none());
+}
+
+/// Open one of these pages with sixty rows, half of them under A and half
+/// under M, and spin the wheel through it: to the letters, which are at A.
+fn spun_through(app: &mut App, kind: Kind) {
+    app.act(Action::Open(kind.clone(), "A Long List".into()), Kind::Music);
+    let (token, path) = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/favorites") || path.starts_with("/api/playlists") => Some((token, path)), _ => None }).unwrap();
+    let rows: Vec<String> = (0..60).map(|n| format!(r#"{{"id": "FV:2/{n}", "title": "{} {n:02}", "kind": "favorite", "uri": "x-sample:f{n}"}}"#, if n < 30 { "Able" } else { "Moss" })).collect();
+    answer(app, token, Ok(format!(r#"{{"items": [{}], "total": 60}}"#, rows.join(","))));
+    assert_eq!(list(app).letter_starts(), [('A', 0), ('M', 30)], "{path}");
+    app.tick(0.6);
+    spin(app, Input::WheelClockwise);
+    assert_eq!(app.spinning().map(|s| s.letter), Some('A'));
+    app.take_requests();
+}
+
+#[test]
+fn a_press_on_a_letter_goes_to_it() {
+    let mut app = app();
+    spun_through(&mut app, Kind::Favorites);
+    app.input(Input::WheelClockwise);
+    assert_eq!((app.spinning().map(|s| s.letter), list(&app).drum.focus()), (Some('M'), DETENTS - 1));
+    let pages = app.stack.len();
+    app.input(Input::Select);
+    // At once, and that is all it does: the row behind the letter is left
+    // alone.
+    assert!(app.spinning().is_none());
+    assert_eq!((app.stack.len(), list(&app).focused().unwrap().title.as_str()), (pages, "Moss 30"));
+    assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Post { .. })));
+    // From there the wheel goes by rows again.
+    app.input(Input::WheelClockwise);
+    assert_eq!(list(&app).focused().unwrap().title, "Moss 31");
+}
+
+#[test]
+fn a_press_let_go_as_the_letters_leave_opens_nothing() {
+    let mut app = app();
+    app.settings.style = crate::style::BASIC_BLACK;
+    app.refresh(|_| false);
+    spun_through(&mut app, Kind::Favorites);
+    app.input(Input::WheelClockwise);
+    let pages = app.stack.len();
+    // Pressed on the M, and told of only when the wheel has rested already.
+    while app.spinning().is_some() {
+        app.tick(1.0 / 60.0);
+    }
+    app.tick(0.1);
+    app.input(Input::Select);
+    assert_eq!((app.stack.len(), list(&app).focused().unwrap().title.as_str()), (pages, "Moss 30"));
+    assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Post { .. })));
+    // Nothing on the page moves any more, and still the app wakes in time
+    // for the next press to count.
+    let mut waited = 0.0;
+    while let Some(wait) = app.wake_in().filter(|wait| *wait < 0.2 && waited < 1.0) {
+        app.tick(wait.max(1.0 / 60.0));
+        waited += wait.max(1.0 / 60.0);
+    }
+    assert!((0.14..0.2).contains(&waited), "{waited}");
+    app.input(Input::Select);
+    assert!(app.stack.len() > pages || !app.take_requests().is_empty());
+}
+
+#[test]
+fn letters_go_with_the_page_they_are_of() {
+    let mut app = app();
+    spun_through(&mut app, Kind::Favorites);
+    rest(&mut app);
+    assert_eq!(list(&app).focused().unwrap().title, "Able 00");
+    spun_through(&mut app, Kind::Playlists);
+    app.input(Input::WheelClockwise);
+    assert_eq!(app.spinning().map(|s| s.letter), Some('M'));
+    // Back, before the wheel has rested: the page before has letters too,
+    // but the wheel is not on them.
+    app.input(Input::Back);
+    assert!(app.spinning().is_none());
+    app.tick(1.0 / 60.0);
+    assert_eq!(app.spin_dim, 0.0);
+    rest(&mut app);
+    assert_eq!(list(&app).focused().unwrap().title, "Able 00");
+}
+
+#[test]
+fn a_letter_is_seen_while_the_wheel_spins() {
+    let mut app = app();
+    app.settings.style = crate::style::BASIC_BLACK;
+    app.refresh(|_| false);
+    app.act(Action::Open(Kind::Favorites, "Everything".into()), Kind::Music);
+    let token = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/favorites") => Some(token), _ => None }).unwrap();
+    // Four rows to a letter.
+    let rows: Vec<String> = (0..104).map(|n| format!(r#"{{"id": "FV:2/{n}", "title": "{}ble {n:03}", "kind": "favorite", "uri": "x-sample:f{n}"}}"#, char::from(b'A' + n / 4))).collect();
+    answer(&mut app, token, Ok(format!(r#"{{"items": [{}], "total": 104}}"#, rows.join(","))));
+    app.tick(0.6);
+    spin(&mut app, Input::WheelClockwise);
+    let mut fonts = Fonts::new();
+    // The large letter, and how much of it there is.
+    let mut look = |app: &App| {
+        let mut frame = DrawList::default();
+        app.draw(&mut frame, &mut fonts);
+        frame.cmds.iter().filter_map(|cmd| match cmd { crate::draw::Cmd::Glyph { key, color, .. } => Some((key.size_steps, color.a)), _ => None }).max_by_key(|(size, _)| *size).unwrap().1
+    };
+    for _ in 0..3 {
+        app.input(Input::WheelClockwise);
+        app.tick(0.035);
+    }
+    // It is there at every moment, though none is on for long.
+    for _ in 0..8 {
+        app.input(Input::WheelClockwise);
+        assert_eq!(look(&app), 1.0, "{:?}", app.spinning().map(|s| s.letter));
+        app.tick(0.0175);
+        assert_eq!(look(&app), 1.0);
+        app.tick(0.0175);
+    }
+    // One at a time, each fades in.
+    app.tick(0.15);
+    app.input(Input::WheelClockwise);
+    assert_eq!(look(&app), 0.0);
+    app.tick(0.045);
+    assert!((0.2..0.95).contains(&look(&app)));
+    app.tick(0.05);
+    assert_eq!(look(&app), 1.0);
+}
+
+#[test]
+fn letters_stand_beside_the_rows() {
+    use crate::draw::Cmd;
+    for (style, moves) in [("basic-black", false), ("denim", false), ("murmuration", true)] {
+        let mut app = app();
+        app.settings.style = crate::style::index_of(style).unwrap();
+        app.refresh(|_| false);
+        app.draw_motion_whole();
+        spun_through(&mut app, Kind::Favorites);
+        let mut fonts = Fonts::new();
+        let mut look = |app: &App| {
+            let mut frame = DrawList::default();
+            app.draw(&mut frame, &mut fonts);
+            let arc = frame.cmds.iter().find_map(crate::drum::arc_of).unwrap().0;
+            // What is written, and where it begins: in the heading, below it
+            // at the left, and in the rows.
+            let mut parts = [Vec::new(), Vec::new(), Vec::new()];
+            for cmd in &frame.cmds {
+                let Cmd::Glyph { x, y, key, color } = cmd else { continue };
+                // (Not the soft shade a letter may stand in.)
+                if fonts.bitmap(*key).is_none() || *key == key.shade(false) || *key == key.shade(true) {
+                    continue;
+                }
+                let part = if *y < 66 { 0 } else if (*x as f32) < arc { 1 } else { 2 };
+                parts[part].push((*x, *y, *key, color.a));
+            }
+            // Boxes from the left column that reach in among the rows.
+            let over = frame.cmds.iter().filter(|cmd| match cmd {
+                Cmd::Fill { rect, .. } | Cmd::Gradient { rect, .. } => rect.x < arc && rect.x + rect.w > arc + 2.0 && rect.y > 66.0,
+                _ => false,
+            }).count();
+            (parts, over)
+        };
+        (0..12).for_each(|_| { app.tick(1.0 / 60.0); });
+        let ([heading, letters, rows], over) = look(&app);
+        rest(&mut app);
+        spin(&mut app, Input::WheelClockwise);
+        app.input(Input::Select);
+        (0..60).for_each(|_| { app.tick(1.0 / 60.0); });
+        let ([after, side, _], _) = look(&app);
+        // The A it is on, and the M below it.
+        assert_eq!(letters.len(), 2, "{style}: {letters:?}");
+        assert!(side.len() > 4, "{style}: the row on the line is told of at the left again");
+        assert!(rows.len() > 30 && rows.iter().all(|(.., a)| *a < 0.31), "{style}: every row is there, and dim");
+        assert_eq!(over, 0, "{style}");
+        // The heading is as bright as ever.
+        let brightest = |part: &[(i32, i32, crate::text::GlyphKey, f32)]| part.iter().map(|(.., a)| *a).fold(0.0, f32::max);
+        assert_eq!(brightest(&heading), brightest(&after), "{style}");
+        assert_eq!(app.motion_frame().is_some(), moves);
+    }
 }
 
 #[test]

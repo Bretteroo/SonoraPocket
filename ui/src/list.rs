@@ -1229,8 +1229,14 @@ pub struct ListScreen {
     /// How far down the page's words begin, below a picture drawn over
     /// them (a service's logo on its sign-in pages).
     pub prose_drop: std::cell::Cell<f32>,
+    /// How many of the drawing's commands are its heading's, which come
+    /// first.
+    pub heading: std::cell::Cell<usize>,
     /// Where each letter starts, as the backend gave it.
     pub letters: Vec<(char, usize)>,
+    /// The letter last gone to, if its rows had not been read then, until the
+    /// wheel leaves it.
+    pub sought: Option<char>,
 }
 
 pub const STATUS_H: f32 = 28.0;
@@ -1262,7 +1268,9 @@ impl ListScreen {
             lines: std::cell::Cell::new((0, 0)),
             wrapped: Default::default(),
             prose_drop: std::cell::Cell::new(0.0),
+            heading: std::cell::Cell::new(0),
             letters: Vec::new(),
+            sought: None,
         }
     }
 
@@ -1308,6 +1316,11 @@ impl ListScreen {
         let given: Vec<(char, usize)> = self.letters.iter().map(|(letter, at)| (*letter, at + self.heads)).collect();
         let rows: Vec<(usize, &str)> = self.listed().filter(|(_, e)| !e.hole).map(|(i, e)| (i, e.title.as_str())).collect();
         crate::letters::starts(&given, &rows)
+    }
+
+    /// The letter gone to, while its rows are still being read.
+    pub fn awaited(&self) -> Option<char> {
+        self.sought.filter(|_| self.focused().is_some_and(|e| e.hole))
     }
 
     /// The page the wheel wants read next, `page` rows long: the rows not
@@ -1378,6 +1391,7 @@ impl ListScreen {
     pub fn turn(&mut self, steps: i32) -> bool {
         let before = self.drum.focus();
         let len = self.entries.len();
+        self.sought = None;
         self.drum.turn(steps, len);
         self.off_heads(if steps < 0 { -1 } else { 1 });
         self.drum.focus() != before
@@ -1386,6 +1400,7 @@ impl ListScreen {
     /// Put the focus on a row, the turn shown, off any heading.
     pub fn glide(&mut self, at: usize) {
         let len = self.entries.len();
+        self.sought = None;
         self.drum.glide(at, len);
         self.off_heads(1);
     }
@@ -1393,6 +1408,7 @@ impl ListScreen {
     /// Put the focus on a row at once, off any heading.
     pub fn jump(&mut self, at: usize) {
         // Before its rows arrive a list may be put where they will be.
+        self.sought = None;
         self.drum.jump(at);
         self.off_heads(1);
     }
@@ -1431,6 +1447,7 @@ impl ListScreen {
     #[allow(clippy::too_many_arguments)]
     pub fn draw_from(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, images: &Images, art: impl Fn(&str) -> Arrival, left: f32, w: f32, h: f32, loading_text: &str, prose: &str) {
         let mut top = STATUS_H;
+        let from = list.cmds.len();
         if self.kind != Kind::Rooms {
             let heading = TextStyle { size: 19.0, weight: 400, color: style.ink };
             let aside = TextStyle { size: 12.0, weight: 400, color: style.ink.alpha(0.72) };
@@ -1440,6 +1457,7 @@ impl ListScreen {
             fonts.draw(list, &title, 14.0, top + HEADING_H / 2.0 + 19.0 * BASELINE_SHIFT, heading);
             top += HEADING_H;
         }
+        self.heading.set(list.cmds.len() - from);
         if self.kind.plain() {
             // Facts, a row each: the name dim at the left, the value at the right.
             let name = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.6) };

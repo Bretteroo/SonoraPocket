@@ -7,6 +7,7 @@ use crate::draw::DrawList;
 use crate::drum::Mark;
 use crate::gpu::Tessellator;
 use crate::input::Input;
+use crate::letters::DETENTS;
 use crate::list::{Action, HostAction, Kind};
 use crate::entry::Purpose;
 use crate::model::{Event, Request, Zone};
@@ -1350,36 +1351,75 @@ fn a_fast_spin_through_a_long_list_goes_by_letters() {
     let (token, _) = asked.iter().find(|(_, p)| p.starts_with("/api/browse/letters?")).cloned().expect("where each letter starts");
     app.event(Event::Reply { token, result: Ok(r#"{"letters":[{"letter":"A","index":0},{"letter":"B","index":100},{"letter":"M","index":200}]}"#.to_owned()) });
 
-    // One detent is one row, as CR300's wheel goes.
-    app.input(Input::WheelClockwise);
-    app.tick(0.6);
-    assert_eq!(list(&app).drum.focus(), 1);
-    // Seven quick detents go to the letters: the list stops, and the
-    // letter is the row's.
-    for _ in 0..7 {
+    // One detent is one row, as CR300's wheel goes, while the list is
+    // scrolled to be read.
+    for _ in 0..40 {
         app.input(Input::WheelClockwise);
-        app.tick(0.02);
+        app.tick(0.09);
     }
-    assert_eq!(list(&app).drum.focus(), 7);
-    assert_eq!(app.spin.map(|s| s.0), Some('A'));
+    app.tick(0.6);
+    assert_eq!(list(&app).drum.focus(), 40);
+    // Spun, the wheel goes to the letters: the list stops, and the letter is
+    // the row's.
+    for n in 0..DETENTS {
+        assert!(app.spinning().is_none(), "letters after {n} detents");
+        app.input(Input::WheelClockwise);
+        app.tick(0.035);
+    }
+    let stopped = 40 + DETENTS - 1;
+    assert_eq!(list(&app).drum.focus(), stopped);
+    assert_eq!(app.spinning().map(|s| s.letter), Some('A'));
     for _ in 0..2 {
         app.input(Input::WheelClockwise);
-        app.tick(0.02);
+        app.tick(0.035);
     }
-    assert_eq!(app.spin.map(|s| s.0), Some('M'));
-    assert_eq!(list(&app).drum.focus(), 7);
+    assert_eq!(app.spinning().map(|s| s.letter), Some('M'));
+    assert_eq!(list(&app).drum.focus(), stopped);
     // Rested, it goes to M, past the rows read: they wait in place while
     // M's page is read.
     for _ in 0..40 {
         app.tick(1.0 / 60.0);
     }
-    assert!(app.spin.is_none());
+    assert!(app.spinning().is_none());
     assert_eq!(list(&app).drum.focus(), 200);
     assert_eq!(list(&app).entries.len(), 300);
+    // The letter stands there by itself until they are.
+    app.settings.style = crate::style::index_of("basic-black").unwrap();
+    app.refresh(|_| false);
+    let mut fonts = Fonts::new();
+    let mut letters = |app: &App| {
+        let mut frame = DrawList::default();
+        app.draw(&mut frame, &mut fonts);
+        frame.cmds.iter().filter(|cmd| matches!(cmd, crate::draw::Cmd::Glyph { y, .. } if *y > 66)).count()
+    };
+    assert_eq!((list(&app).awaited(), letters(&app)), (Some('M'), 1));
     let asked = take_gets(&mut app);
     let (token, path) = asked.iter().find(|(_, p)| p.starts_with("/api/browse?object_id=A%3AALBUMARTIST")).cloned().expect("M's page");
     assert!(path.contains("start=200"), "{path}");
+    // Until it has come none of these rows has a name, and still the wheel,
+    // spun on, is at M among them, and spun back up at B.
+    for (way, letter) in [(Input::WheelClockwise, 'M'), (Input::WheelCounterclockwise, 'B')] {
+        for _ in 0..DETENTS {
+            app.input(way);
+            app.tick(0.035);
+        }
+        assert!(list(&app).focused().unwrap().hole);
+        assert_eq!(app.spinning().map(|s| s.letter), Some(letter));
+        app.input(Input::Select);
+        app.tick(0.3);
+        assert_eq!(list(&app).awaited(), Some(letter));
+        // A turn from there is one row on, as ever.
+        let row = list(&app).drum.focus();
+        app.input(way);
+        app.tick(0.3);
+        assert!(list(&app).drum.focus().abs_diff(row) == 1 && app.spinning().is_none());
+        assert_eq!(list(&app).awaited(), None);
+    }
+    app.go_to_letter('M');
+    assert_eq!(list(&app).awaited(), Some('M'));
     app.event(Event::Reply { token, result: Ok(page(200)) });
+    assert_eq!(list(&app).awaited(), None);
+    assert!(letters(&app) > 30);
     assert_eq!(list(&app).focused().map(|e| e.title.as_str()), Some("Moss Artist 200"));
     assert!(list(&app).entries[150].hole);
     // Turned back up into the rows not read, they are read.
