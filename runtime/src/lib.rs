@@ -107,6 +107,8 @@ const PREPARED_LIMIT: Duration = Duration::from_secs(15);
 /// The platform asks to sleep while the screen is lit only by mistake or
 /// by a race with a key press; refuse if a key was pressed this recently.
 const WAKE_GUARD: Duration = Duration::from_secs(30);
+/// How long the app's end may wait for the backend to take its last word.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 /// The player runs with 50 ms of timer slack to save power, which is far too
 /// loose to pace frames. Tighten it only while something moves.
@@ -960,11 +962,14 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // The player's own output: what the app asks of it, how far it has
         // got, and its end.
         if let Some(player) = &mut player {
-            for out in app.take_local_out() {
-                if !matches!(out, sonora_ui::app::LocalOut::Gain(_)) {
-                    eprintln!("player: {out:?}");
-                }
-                player.apply(out);
+            let outs = app.take_local_out();
+            for out in outs.iter().filter(|out| !matches!(out, sonora_ui::app::LocalOut::Gain(_))) {
+                eprintln!("player: {out:?}");
+            }
+            player.apply_all(outs);
+            if player.went_on() {
+                eprintln!("player: on to what was ready");
+                app.local_went_on();
             }
             if player.settle() {
                 app.local_played_out();
@@ -1146,6 +1151,10 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         if playing_here {
             wait = wait.min(Duration::from_millis(250));
         }
+        // The next song is shown as it is heard.
+        if let Some(next) = player.as_ref().filter(|player| player.playing()).and_then(|player| player.next_in()) {
+            wait = wait.min(next.max(Duration::from_millis(5)));
+        }
         if let Some(every) = app.address_every().filter(|_| (screen.lit || app.local_waits()) && network.is_some()) {
             wait = wait.min(Duration::from_secs_f32(every));
         }
@@ -1214,6 +1223,18 @@ pub fn run(device: impl Device) -> Result<(), Box<dyn std::error::Error>> {
         // Where the player's own room is, so a start soon after takes it up.
         app.local_leaving();
         let _ = host::save_settings(&settings_file, app.settings());
+        // What was heard here is told of while the backend is still there.
+        let told = Instant::now() + LAST_WORDS;
+        loop {
+            send(&mut app, &client, read_only, None, &mut start_log);
+            if !app.local_telling() || Instant::now() >= told {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            for event in client.iter().flat_map(|client| client.events.try_iter()) {
+                app.event(event);
+            }
+        }
     }
     if let Some(reports) = &mut reports {
         reports.end(&mut app, || device.clock());

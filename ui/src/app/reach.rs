@@ -130,7 +130,8 @@ fn goes_anyway(request: &Request) -> bool {
 pub(super) fn for_own_room(request: &Request) -> bool {
     let path = path_of(request);
     let shown = ["title", "format", "item-metadata"].iter().any(|what| path.strip_prefix("/api/stream/").is_some_and(|rest| rest.starts_with(what)));
-    path.starts_with("/api/stream") && !shown && !goes_anyway(request)
+    // (Nor does it wait for what a service is told of the listening.)
+    path.starts_with("/api/stream") && !shown && !path.ends_with("/played") && !goes_anyway(request)
 }
 
 impl App {

@@ -19,7 +19,7 @@ impl Room {
     }
 
     /// The player is on its network, and says so.
-    fn on_wifi(mut self) -> Room {
+    pub(super) fn on_wifi(mut self) -> Room {
         self.net = Some(true);
         self.passes(0.1);
         self

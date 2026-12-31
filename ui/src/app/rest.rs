@@ -46,6 +46,14 @@ impl App {
     /// has no reason to stay awake: the screen is dark, no cable is in, and
     /// nothing plays here. True when the player should be put to sleep now.
     pub fn rest(&mut self, dt: f32, free: bool) -> bool {
+        let sleeps = self.rests(dt, free);
+        if sleeps {
+            self.local_heard_out();
+        }
+        sleeps
+    }
+
+    fn rests(&mut self, dt: f32, free: bool) -> bool {
         let after = self.settings.device_sleep as f32;
         if !free || !self.rest.offered || after <= 0.0 || matches!(self.update, Update::Working(_)) {
             self.rest = Rest { offered: self.rest.offered, ..Default::default() };

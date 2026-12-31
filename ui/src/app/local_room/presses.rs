@@ -8,6 +8,8 @@ use super::*;
 
 mod goes_on;
 mod lost;
+mod played;
+mod program;
 
 /// The room, and the backend it asks. A question waits in `sent` until it is
 /// answered, and those answered may come in any order.
@@ -19,6 +21,8 @@ struct Room {
     /// The songs a station has served, and how many it has left.
     served: usize,
     left: usize,
+    /// What services were told of the listening, each with its path.
+    heard: Vec<(String, serde_json::Value)>,
     /// All that the host was told.
     out: Vec<LocalOut>,
     /// Whether the player is on its network, where it sees to one, and the
@@ -47,7 +51,7 @@ impl Room {
         let mut app = App::new(Settings::default(), crate::device::TEST);
         app.set_local_player();
         app.set_room(LOCAL_UUID.to_owned());
-        let mut room = Room { app, sent: Vec::new(), bad: Vec::new(), served: 20, left: usize::MAX, out: Vec::new(), net: None, look: 0 };
+        let mut room = Room { app, sent: Vec::new(), bad: Vec::new(), served: 20, left: usize::MAX, heard: Vec::new(), out: Vec::new(), net: None, look: 0 };
         room.press("playmode", &format!(r#"{{"mode":"{mode}"}}"#));
         room.album("album", at);
         room
@@ -84,6 +88,7 @@ impl Room {
         for request in self.app.take_requests() {
             match request {
                 Request::Get { token, path } if !path.starts_with("/api/stream/format") => self.sent.push((token, path, serde_json::Value::Null)),
+                Request::PostFor { path, body, .. } if path.ends_with("/played") => self.heard.push((path, serde_json::from_str(&body).unwrap())),
                 Request::PostFor { token, path, body } => self.sent.push((token, path, serde_json::from_str(&body).unwrap())),
                 _ => {}
             }

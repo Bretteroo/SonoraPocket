@@ -52,6 +52,18 @@ pub(super) struct Host {
     pub over: bool,
 }
 
+impl Host {
+    /// Where in it the host was last told to begin.
+    pub fn from(&self) -> f32 {
+        self.from
+    }
+
+    /// Something of it is heard, which has got to `position`.
+    pub fn sounds(&self, position: f32) -> bool {
+        !self.silent && position > self.from
+    }
+}
+
 /// What was cut off, and what the room waits for before it goes on.
 pub(super) struct Cut {
     what: What,
@@ -163,9 +175,11 @@ impl Local {
 }
 
 impl App {
-    /// What plays has a length, and so a place to go back to.
-    fn local_timed(&self) -> bool {
-        self.zone(LOCAL_UUID).and_then(|zone| model::parse_time(&zone.transport.track_duration)).is_some_and(|length| length > 0.0)
+    /// What plays has a length, and so a place to go back to. (A station's song
+    /// may have one that only the host knows.)
+    pub(super) fn local_timed(&self) -> bool {
+        let measured = self.local.as_ref().is_some_and(|local| local.program.is_some() && local.measured > 0.0);
+        measured || self.zone(LOCAL_UUID).and_then(|zone| model::parse_time(&zone.transport.track_duration)).is_some_and(|length| length > 0.0)
     }
 
     /// The host is about to say that what plays is over, or that only its last
@@ -291,11 +305,12 @@ impl App {
             return self.local_same_again();
         }
         local.host.tried = 2;
-        let station = local.station;
+        // (Only one that has a say can be asked for the same song again.)
+        let station = local.station && local.program.is_none();
         if (retaken || (good && tried < 2)) && (if station { self.local_next(Onward::Failed) } else { self.local_anew() }) {
             return self.local_mark(None);
         }
-        self.local_cannot_go_on();
+        if self.local.as_ref().is_some_and(|local| local.program.is_some()) { self.local_passes_by() } else { self.local_cannot_go_on() }
     }
 
     /// The host goes back to the address of what the room has: from where it
@@ -307,6 +322,7 @@ impl App {
         local.put_down();
         (local.playing, local.held) = (true, true);
         local.begins_at(at);
+        local.ahead_goes();
         local.out.push(LocalOut::Play(local.url.clone()));
         if at > 0.0 {
             local.out.push(LocalOut::SeekTo(at));
@@ -324,8 +340,10 @@ impl App {
             return false;
         }
         local.want(Awaited { shown: true, anew: true, follows: true, ..Awaited::default() });
+        let program = local.program.is_some();
         match place {
             Some(at) => self.local_do(Asked { step: Step::Turns(vec![at]), why: Onward::Failed, again: false }),
+            None if program => self.local_do(Asked { step: Step::Next, why: Onward::Anew, again: false }),
             None => self.local_source_again(false),
         }
         true
@@ -406,7 +424,10 @@ impl App {
         // What comes by itself is not missed while something is heard, nor in
         // a room that is paused.
         let unasked = local.awaited.as_ref().is_some_and(|awaited| awaited.follows || awaited.paused);
-        let unmissed = |request: &Request| unasked && reach::token_of(request) == local.question.as_ref().map(|(token, _)| *token);
+        let unmissed = |request: &Request| {
+            let token = reach::token_of(request);
+            local.asks_ahead(token) || (unasked && token == local.question.as_ref().map(|(token, _)| *token))
+        };
         ((!local.playing || local.host.silent) && self.local_waits()) || self.requests.iter().any(|request| reach::for_own_room(request) && !unmissed(request))
     }
 
@@ -501,5 +522,6 @@ impl App {
         if self.local_waits() {
             self.local_hold();
         }
+        self.local_heard_out();
     }
 }

@@ -182,6 +182,19 @@ impl Stream {
         self.frames.lock().unwrap().len()
     }
 
+    /// Frames it has been given since the last clear.
+    pub fn given(&self) -> u64 {
+        let frames = self.frames.lock().unwrap();
+        self.taken() + frames.len() as u64
+    }
+
+    /// Of what is held, only what comes before frame `at` is to be heard,
+    /// counted from the last clear.
+    pub fn end_at(&self, at: u64) {
+        let mut frames = self.frames.lock().unwrap();
+        frames.truncate(at.saturating_sub(self.taken()) as usize);
+    }
+
     /// Frames of something live (a tuner): when more than `most` are held
     /// the oldest go, so what is heard never falls far behind.
     pub fn push_live(&self, add: &[[i16; 2]], most: usize) {

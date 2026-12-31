@@ -29,6 +29,7 @@ Direct dependencies. Their own dependencies are recorded in `Cargo.lock`.
 | libc | client, runtime, devices | MIT OR Apache-2.0 |
 | png | sim, runtime | MIT OR Apache-2.0 |
 | symphonia | runtime (decoding what the player plays itself) | MPL-2.0 |
+| aes, cbc | runtime (opening shows that are sent with a key of their own) | MIT OR Apache-2.0 |
 | winit | sim | Apache-2.0 |
 | softbuffer | sim | MIT OR Apache-2.0 |
 

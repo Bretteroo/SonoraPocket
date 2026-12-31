@@ -292,7 +292,7 @@ impl Transport {
     }
 
     /// Where the position cannot be moved, the speaker's word on Next decides,
-    /// and this player's own room is always taken at its word.
+    /// and this player's own room is always taken at its word, on Previous too.
     /// On the room's own queue, its last song with the queue not repeating
     /// has no next one: the speaker refuses Next there (UPnP 711), so it
     /// is not sent.
@@ -308,7 +308,7 @@ impl Transport {
     }
 
     pub fn can_go_previous(&self) -> bool {
-        self.can_skip_now() && (self.can_seek || self.can_previous)
+        self.can_skip_now() && ((self.can_seek && !self.local) || self.can_previous)
     }
 
     /// True when the room's own queue is what plays.

@@ -387,7 +387,7 @@ impl App {
     pub(super) fn usage_heard(&mut self, out: &[LocalOut]) {
         for step in out {
             self.usage_used(match step {
-                LocalOut::Play(_) | LocalOut::Follow(_) | LocalOut::Resume => Feature::ThisDevice,
+                LocalOut::Play(_) | LocalOut::Follow(_) | LocalOut::Ready(Some(_)) | LocalOut::Resume => Feature::ThisDevice,
                 LocalOut::Tune(_) => Feature::FmRadio,
                 _ => continue,
             });
