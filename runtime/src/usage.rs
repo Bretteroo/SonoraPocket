@@ -193,8 +193,7 @@ impl Reports {
     /// Read what was kept, and hand the app its part. To be called before
     /// this run writes anything else under the root (`Installed::read`).
     pub fn start(root: &Path, app: &mut App) -> Reports {
-        let kept: Option<Usage> = fs::read_to_string(root.join(KEPT)).ok().and_then(|text| serde_json::from_str(&text).ok());
-        app.set_usage(kept.unwrap_or_default(), true);
+        app.set_usage(kept(&fs::read_to_string(root.join(KEPT)).unwrap_or_default()), true);
         // A version that did not run was given up, and its number written
         // down, by the one before it.
         if let Some(at) = fs::metadata(root.join("state/refused")).and_then(|m| m.modified()).ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()) {
@@ -396,6 +395,16 @@ fn send(to: &str, report: &str) -> Sent {
         return Sent::Refused;
     }
     Sent::Counted
+}
+
+/// What the file `KEPT` says. The owner is asked only once, so the answer
+/// counts even where another version wrote the rest in a way this one can't
+/// read.
+fn kept(text: &str) -> Usage {
+    serde_json::from_str(text).unwrap_or_else(|_| {
+        let file: Value = serde_json::from_str(text).unwrap_or_default();
+        Usage { share: file["share"].as_bool(), ..Usage::default() }
+    })
 }
 
 /// Write a small file so that a power cut leaves the old one or the new one,
@@ -796,6 +805,19 @@ mod tests {
         let report: Value = serde_json::from_str(&app.usage_report().unwrap()).unwrap();
         assert_eq!(report["update_undone"], true);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_answer_is_remembered_whichever_version_wrote_the_file() {
+        // As the first versions that asked have it, and as others may.
+        let first = r#""restyled":true,"days":{"doom":20834},"daily":{"20834":{"used":true,"app_crashes":0,"backend_crashes":1,"lit":900,"drained":3}}"#;
+        for (rest, known) in [(first, true), (r#""restyled":2,"days":["doom"],"daily":null"#, false)] {
+            for said in [true, false] {
+                let kept = kept(&format!(r#"{{"share":{said},{rest}}}"#));
+                assert_eq!((kept.share, kept.restyled, kept.days.len(), kept.daily.len()), (Some(said), known, known.into(), known.into()));
+            }
+        }
+        assert_eq!((kept("").share, kept("{}").share), (None, None), "nobody was asked");
     }
 
     #[test]

@@ -126,6 +126,7 @@ fn an_older_version_makes_way() {
     player.points("previous", "0.8.0");
     let root = player.root();
     fs::write(root.join("state/settings.json"), "{}").unwrap();
+    fs::write(root.join("state/usage.json"), r#"{"share":false}"#).unwrap();
     fs::write(root.join("state/starting"), "0.9.0 2").unwrap();
     // Left from an install that was cut short.
     fs::create_dir_all(root.join("versions/0.10.0.new/half")).unwrap();
@@ -137,6 +138,7 @@ fn an_older_version_makes_way() {
     assert_eq!(player.folders("runtimes"), [RUNTIME], "one that no version needs goes");
     assert!(root.join("current/sonora-pocket").exists() && root.join("current/app/backend").is_dir());
     assert!(root.join("state/settings.json").exists(), "the settings stay");
+    assert_eq!(fs::read_to_string(root.join("state/usage.json")).unwrap(), r#"{"share":false}"#, "nobody is asked again whether to share statistics");
     assert!(!root.join("state/starting").exists());
     assert_eq!((player.shown("version"), player.shown("phase")), (NEW.into(), "sonora_install_100".into()));
 
