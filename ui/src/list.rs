@@ -3,6 +3,8 @@
 //! List screens: what each kind of list is, what its rows do, and how one
 //! is drawn.
 
+use std::borrow::Cow;
+
 use crate::color::Color;
 use crate::draw::{DrawList, Rect};
 use crate::drum::{Drum, Mark, Row, Thumb, BASELINE_SHIFT};
@@ -1223,6 +1225,8 @@ pub struct ListScreen {
     pub waited: f32,
     /// The item an item menu is about.
     pub subject: Option<Box<Item>>,
+    /// On a page of choices, the row they are for, as `for_choices` made it.
+    pub opener: Option<Box<Entry>>,
     /// What a page of Info & Options is about, and what has been heard of it.
     pub info: Option<Box<crate::info::Info>>,
     /// On a page of words alone: the first line shown, and from the last
@@ -1275,6 +1279,7 @@ impl ListScreen {
             failed: false,
             waited: -1.0,
             subject: None,
+            opener: None,
             info: None,
             scroll: 0,
             lines: std::cell::Cell::new((0, 0)),
@@ -1288,14 +1293,45 @@ impl ListScreen {
         }
     }
 
-    /// What the picture at the left is of, where the row on the line has none
-    /// of its own: the item a menu is about, or a numbered song's album.
-    pub fn about(&self) -> Option<&Item> {
+    /// What the left of the page shows: the row on the line, or the one that
+    /// choices are for, whichever of them the wheel is on. A song with its
+    /// number at its head has its album's cover there.
+    pub fn at_left(&self) -> Option<Cow<'_, Entry>> {
+        if let Some(opener) = self.opener.as_deref() {
+            return Some(Cow::Borrowed(opener));
+        }
+        let row = self.focused().filter(|e| !e.head && !e.hole && !e.waits)?;
+        Some(match self.subject.as_deref() {
+            Some(album) if matches!(row.stand, Some(StandIn::Number(_))) => {
+                Cow::Owned(Entry { art: album.art.clone(), ..Entry::new(row.title.clone(), Action::None).stand(StandIn::Disc) })
+            }
+            _ => self.pictured(row),
+        })
+    }
+
+    /// A row with the picture it has on this page. A song that can't be played
+    /// has CR300's sign in place of one, but not while its playlist is being
+    /// edited, where it can be taken out like any other (EditRows).
+    pub fn pictured<'a>(&self, row: &'a Entry) -> Cow<'a, Entry> {
+        match self.edited(row) {
+            Some(song) if matches!(row.stand, Some(StandIn::Barred(_))) => Cow::Owned(Entry { art: song.art.clone(), ..row.clone().stand(StandIn::of(song)) }),
+            _ => Cow::Borrowed(row),
+        }
+    }
+
+    /// What the left goes on showing while the choices for the row on the line
+    /// are in front (CR300's openerRow). Its name is their heading, and is not
+    /// said again; who a numbered song is by, or a whole album, is said only
+    /// there.
+    pub fn for_choices(&self) -> Option<Box<Entry>> {
         let row = self.focused()?;
-        let listing = matches!(self.kind, Kind::Browse(_) | Kind::Service { .. });
-        let own = !row.art.is_empty() || row.picture.is_some() || row.stand.is_some();
-        let song = matches!(row.stand, Some(StandIn::Number(_)));
-        self.subject.as_deref().filter(|_| song || !(own || listing))
+        let under = match (&row.action, row.stand) {
+            (Action::Item(song, _), Some(StandIn::Number(_))) => song.artist.as_str(),
+            (Action::Whole, _) => self.subject.as_deref()?.artist.as_str(),
+            _ => self.says(row).1,
+        };
+        let detail = under.to_owned();
+        Some(Box::new(Entry { title: String::new(), detail, ..self.at_left()?.into_owned() }))
     }
 
     /// The song of a row, in a playlist that is being edited.
@@ -1653,7 +1689,7 @@ impl ListScreen {
         let entries = if self.loading && self.entries.is_empty() && self.message.is_empty() { std::slice::from_ref(&wait) } else { &self.entries };
         let row = |i: usize| {
             let e = &entries[i];
-            let thumb = e.thumb(images, &art);
+            let thumb = self.pictured(e).thumb(images, &art);
             // What stands at a row's head where it has no picture, or one
             // that would not come.
             let bare = thumb.is_none();

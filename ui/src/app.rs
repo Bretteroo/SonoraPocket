@@ -8924,7 +8924,14 @@ impl App {
         if kind == Kind::Lyrics && self.settings.lyrics_agreed && matches!(self.top(), Screen::List(l) if l.kind == Kind::NowMenu) {
             self.cover_fly = Some((true, 0.0));
         }
+        // A page of choices for a row goes on showing it at the left.
+        let choices = matches!(kind, Kind::ItemMenu | Kind::QueueRow(_) | Kind::LibRow(_) | Kind::LibDelete(_));
+        let opener = match self.top() {
+            Screen::List(from) if choices => from.for_choices(),
+            _ => None,
+        };
         let mut list = self.new_list(kind, title, account);
+        list.opener = opener;
         if subject.is_some() {
             list.subject = subject;
             list.entries = self.static_entries(&list);
@@ -11384,24 +11391,18 @@ impl App {
                 }
             }
             Screen::List(list) => {
-                // The row on the line, large at the left.
-                if let Some(entry) = list.focused().filter(|e| !e.art.is_empty()) {
+                // The one at the left, which is large.
+                if let Some(entry) = list.at_left().filter(|e| !e.art.is_empty()) {
                     squares.push((art_path(&entry.art, PREVIEW_ART), PREVIEW_ART));
                 }
                 for entry in &list.entries[list.drum.visible(list.entries.len())] {
+                    let entry = list.pictured(entry);
                     if !entry.art.is_empty() {
                         squares.push((art_path(&entry.art, THUMB_ART), 40));
                     }
                 }
             }
             Screen::Entry(_) | Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => {}
-        }
-        // A page about one thing (an album's songs, an item's menu) shows
-        // its picture at the left while the row on the line has none.
-        if let Screen::List(list) = self.top() {
-            if let Some(item) = list.about().filter(|i| !i.art.is_empty()) {
-                squares.push((art_path(&item.art, PREVIEW_ART), PREVIEW_ART));
-            }
         }
         // Off the network a picture waits, and so it does with no backend to
         // ask, or no speaker found that could have it: it would only fail.

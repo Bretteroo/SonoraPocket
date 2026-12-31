@@ -23,7 +23,7 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     /// A filled rectangle with rounded corners. A radius of half the short
     /// side gives a pill or a circle.

@@ -656,10 +656,22 @@ impl App {
             // way from one to the other is there throughout.
             let (from, to) = cover.filter(|_| self.cover_fly.is_some()).unwrap_or((list.cmds.len(), list.cmds.len()));
             let end = list.cmds.len();
+            // What both draw in the same place stays as it is, as in CR300,
+            // where the old page fades from over a whole new one: a row's
+            // cover, say, as its choices open and close. Half gone and half
+            // come, it would let the ground through, which is a flash in a
+            // light style. (The letters would be many to compare, and are thin.)
+            use crate::draw::Cmd;
+            let part = |cmd: &&Cmd| !matches!(cmd, Cmd::Glyph { .. } | Cmd::Clip { .. });
+            let was: Vec<&Cmd> = cmds.iter().filter(part).collect();
+            let held: Vec<(usize, Cmd)> = (content..end).filter(|&at| was.contains(&&list.cmds[at])).map(|at| (at, list.cmds[at].clone())).collect();
             list.shift_fade(content, from, 0.0, 1.0 - k * k);
             list.shift_fade(to, end, 0.0, 1.0 - k * k);
-            list.cmds.extend_from_slice(cmds);
+            list.cmds.extend(cmds.iter().filter(|was| !(part(was) && held.iter().any(|(_, now)| now == *was))).cloned());
             list.shift_fade(end, list.cmds.len(), 0.0, k);
+            for (at, now) in held {
+                list.cmds[at] = now;
+            }
             // A still backdrop has the arc of a list or not: the one goes
             // over to the other, under both pages.
             if let Some(was) = self.ghost_ground.get().filter(|was| backdrop.is_some_and(|now| now != *was)) {
@@ -1282,22 +1294,8 @@ impl App {
             }
             _ => {}
         }
-        let Some(focused) = screen.focused().filter(|e| !e.head && !e.hole && !e.waits) else { return };
-        // A row with no picture of its own on a page about one thing: that
-        // thing's picture, with its name (an item's menu), or with the row's
-        // (a song on its album's page).
-        let about;
-        let entry = match screen.about() {
-            Some(item) => {
-                let (stand, title, detail) = match focused.stand {
-                    Some(StandIn::Number(_)) => (StandIn::Disc, &focused.title, ""),
-                    _ => (StandIn::of(item), &item.title, item.artist.as_str()),
-                };
-                about = crate::list::Entry { art: item.art.clone(), ..crate::list::Entry::new(title.clone(), crate::list::Action::Cancel).detail(detail).stand(stand) };
-                &about
-            }
-            None => focused,
-        };
+        let Some(entry) = screen.at_left() else { return };
+        let entry = entry.as_ref();
         let side = 124.0 * 0.8;
         let top = 152.0 * 0.8 - 20.0;
         // The picture: its own, large, or the row's small one while that
@@ -1348,17 +1346,23 @@ impl App {
             None
         };
         let Some(reach) = reach else { return };
-        // The picture's 8 below it and the column's gap of 4, then the
-        // name's first line.
-        let mut y = top + reach + (8.0 + 4.0) * 0.8 + 16.0 * 0.8;
+        // The picture's 8 below it and the column's gap of 4, then the first
+        // line: the name's, or on a page of choices, whose heading that is,
+        // what else there is to say.
+        let mut y = top + reach + (8.0 + 4.0) * 0.8;
         let title = TextStyle { size: 16.0 * SIDE_TEXT, weight: 520, color: style.ink };
-        let (name, under) = screen.says(entry);
-        for line in fonts.wrap(name, title, width, 2) {
-            fonts.draw(list, &line, left, y, title);
-            y += 16.0 * SIDE_TEXT * 1.22;
-        }
         let sub = TextStyle { size: 13.0 * SIDE_TEXT, weight: 400, color: style.ink.alpha(style.dim) };
-        y += 2.0;
+        let (name, under) = screen.says(entry);
+        if name.is_empty() {
+            y += 13.0 * 0.8;
+        } else {
+            y += 16.0 * 0.8;
+            for line in fonts.wrap(name, title, width, 2) {
+                fonts.draw(list, &line, left, y, title);
+                y += 16.0 * SIDE_TEXT * 1.22;
+            }
+            y += 2.0;
+        }
         // A scene of several groups says them a group a line.
         if !entry.parts.is_empty() {
             for part in &entry.parts {
