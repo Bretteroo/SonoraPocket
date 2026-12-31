@@ -847,6 +847,13 @@ pub(crate) mod tests {
         (url, pieces)
     }
 
+    /// Sixteen letters by chance, for a key: none stands in the code, not
+    /// even for a test.
+    fn by_chance() -> [u8; 16] {
+        use std::hash::{BuildHasher, RandomState};
+        std::array::from_fn(|_| b'a' + (RandomState::new().hash_one(()) % 26) as u8)
+    }
+
     fn locked(plain: &[u8], key: &[u8; 16], iv: u128) -> Vec<u8> {
         let mut bytes = [plain, &[0; 16]].concat();
         let length = cbc::Encryptor::<aes::Aes128>::new(&(*key).into(), &iv.to_be_bytes().into()).encrypt_padded::<Pkcs7>(&mut bytes, plain.len()).unwrap().len();
@@ -870,8 +877,9 @@ pub(crate) mod tests {
                 let name = line.split(['/', ' ']).nth(2).unwrap().to_owned();
                 let body = files.iter().find(|(file, _)| *file == name).map(|(_, body)| body.as_slice());
                 let head = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", if body.is_some() { "200 OK" } else { "404 Not Found" }, body.map_or(0, <[u8]>::len));
-                let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body.unwrap_or(&[])));
+                // Before it is served: a test goes on as soon as it has the last.
                 asked_for.lock().unwrap().push(name);
+                let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body.unwrap_or(&[])));
             }
         });
         (url, asked)
@@ -879,7 +887,9 @@ pub(crate) mod tests {
 
     #[test]
     fn locked_pieces_are_opened_with_the_keys_the_playlist_names() {
-        let (one, two) = (*b"the first of two", *b"and here another");
+        let (one, two) = (by_chance(), by_chance());
+        // The number of the first piece, and the block one is locked from.
+        let (first, block) = (u128::from(by_chance()[0]), u128::from_be_bytes(by_chance()));
         // A frame that tells the pieces apart, of a length that is no
         // multiple of a block's.
         let piece = |mark: u8| {
@@ -888,16 +898,19 @@ pub(crate) mod tests {
             bytes.push(mark);
             bytes
         };
-        let list = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:5\n#EXT-X-KEY:METHOD=AES-128,URI=\"one\"\n#EXTINF:1,\na\n#EXTINF:1,\nb\n#EXT-X-KEY:METHOD=AES-128,URI=\"two\",IV=0x99\n#EXTINF:1,\nc\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:1,\nd\n#EXT-X-KEY:METHOD=AES-128,URI=\"data:text/plain,the first of two\",IV=0x1\n#EXTINF:1,\ne\n#EXT-X-ENDLIST\n";
+        let list = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{first}\n#EXT-X-KEY:METHOD=AES-128,URI=\"one\"\n#EXTINF:1,\na\n#EXTINF:1,\nb\n#EXT-X-KEY:METHOD=AES-128,URI=\"two\",IV={block:#x}\n#EXTINF:1,\nc\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:1,\nd\n#EXT-X-KEY:METHOD=AES-128,URI=\"data:text/plain,{}\",IV={first:#x}\n#EXTINF:1,\ne\n#EXT-X-ENDLIST\n",
+            str::from_utf8(&one).unwrap()
+        );
         let (url, asked) = files(vec![
             ("list.m3u8", list.into()),
             ("one", one.to_vec()),
             ("two", two.to_vec()),
-            ("a", locked(&piece(1), &one, 5)),
-            ("b", locked(&piece(2), &one, 6)),
-            ("c", locked(&piece(3), &two, 0x99)),
+            ("a", locked(&piece(1), &one, first)),
+            ("b", locked(&piece(2), &one, first + 1)),
+            ("c", locked(&piece(3), &two, block)),
             ("d", piece(4)),
-            ("e", locked(&piece(5), &one, 1)),
+            ("e", locked(&piece(5), &one, first)),
         ]);
         let mut hls = open(&url, &Arc::default());
         let mut bytes = Vec::new();
@@ -908,10 +921,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_lock_that_does_not_open_is_said() {
-        let key = *b"the first of two";
-        let list = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n#EXTINF:1,\na\n#EXT-X-ENDLIST\n";
+        let (key, block) = (by_chance(), u128::from_be_bytes(by_chance()));
+        let list = format!("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\",IV={block:#x}\n#EXTINF:1,\na\n#EXT-X-ENDLIST\n");
         let why = |named: Vec<(&'static str, Vec<u8>)>| {
-            let (url, _) = files([vec![("list.m3u8", list.into())], named].concat());
+            let (url, _) = files([vec![("list.m3u8", list.clone().into())], named].concat());
             let response = ureq::get(&url).call().unwrap();
             match Hls::open(&url, response, 0.0, Alive::always(), Arc::default()) {
                 Err(Fault::Unplayable(why)) => why,
@@ -919,7 +932,7 @@ pub(crate) mod tests {
                 _ => panic!("it opens"),
             }
         };
-        let piece = locked(&quiet(), &key, 0);
+        let piece = locked(&quiet(), &key, block);
         assert_eq!(why(vec![("a", piece.clone())]), "gone");
         assert_eq!(why(vec![("a", piece.clone()), ("key", key[..15].to_vec())]), "a key of another length");
         assert_eq!(why(vec![("a", piece[..100].to_vec()), ("key", key.to_vec())]), "a piece that its key does not open");
