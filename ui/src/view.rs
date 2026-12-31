@@ -193,8 +193,9 @@ impl App {
                     list.shift_fade(list_from + screen.heading.get(), list.cmds.len(), 0.0, k);
                 }
                 if let Some(spin) = self.spinning() {
-                    let at = spin.starts.iter().position(|(l, _)| *l == spin.letter).unwrap_or(0);
-                    let near = [at.checked_sub(1), Some(at + 1)].map(|i| i.and_then(|i| spin.starts.get(i)).map(|(l, _)| *l));
+                    let starts = screen.letter_starts();
+                    let at = starts.iter().position(|(l, _)| *l == spin.letter).unwrap_or(0);
+                    let near = [at.checked_sub(1), Some(at + 1)].map(|i| i.and_then(|i| starts.get(i)).map(|(l, _)| *l));
                     self.draw_letter(list, fonts, style, spin.letter, near, spin.age);
                 } else if let Some(letter) = screen.awaited() {
                     // The press was taken, and its rows are on their way.

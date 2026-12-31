@@ -360,8 +360,6 @@ pub(crate) struct Spin {
     /// The list, by its id.
     list: u64,
     pub(crate) letter: char,
-    /// Where each letter starts, as of the last detent.
-    pub(crate) starts: Vec<(char, usize)>,
     /// How long the letter has been coming in, and how long the wheel has
     /// rested.
     pub(crate) age: f32,
@@ -2465,13 +2463,13 @@ impl App {
             return false;
         }
         let letter = match on {
-            Some(spin) => crate::letters::step(&starts, spin.letter, way),
-            None => crate::letters::letter_at(&starts, list.drum.focus()),
+            Some(spin) => crate::letters::step(starts, spin.letter, way),
+            None => crate::letters::letter_at(starts, list.drum.focus()),
         };
         // Each fades in, as CR300's do, but not one after another faster than
         // that takes: none of them would be seen.
         let age = on.filter(|spin| spin.letter == letter || spin.rest < LETTER_IN).map_or(0.0, |spin| spin.age);
-        self.spin = Some(Spin { list: list.id, letter, starts, age, rest: 0.0 });
+        self.spin = Some(Spin { list: list.id, letter, age, rest: 0.0 });
         self.dirty = true;
         true
     }
@@ -2493,7 +2491,7 @@ impl App {
     /// its place, the rows before it held empty until read.
     pub(crate) fn go_to_letter(&mut self, letter: char) {
         let Some(Screen::List(list)) = self.stack.last_mut() else { return };
-        let Some(target) = crate::letters::place_of(&list.letter_starts(), letter) else { return };
+        let Some(target) = crate::letters::place_of(list.letter_starts(), letter) else { return };
         if target >= list.entries.len() || list.entries[target].hole {
             let rows = (list.total + list.heads).max(target + 1);
             while list.entries.len() < rows {
@@ -4924,6 +4922,7 @@ impl App {
                 .collect();
             if let Some(Screen::List(list)) = self.stack.iter_mut().find(|s| matches!(s, Screen::List(l) if l.id == list_id)) {
                 list.letters = letters;
+                list.starts.take();
             }
             return;
         }
@@ -5424,6 +5423,7 @@ impl App {
         list.loading = false;
         list.fetching = false;
         list.next = next;
+        list.starts.take();
         let before = std::mem::replace(&mut list.total, total);
         if let Some(start) = splice {
             if list.entries.is_empty() {
@@ -5633,6 +5633,7 @@ impl App {
             if list.kind != *kind {
                 continue;
             }
+            list.starts.take();
             // While it is edited its heading says so, and there is no row
             // for the whole of it.
             match (editing, list.plain.take()) {

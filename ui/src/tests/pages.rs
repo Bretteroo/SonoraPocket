@@ -359,6 +359,47 @@ fn a_long_list_of_favorites_has_letters_too() {
     assert!(app.spinning().is_none());
 }
 
+#[test]
+fn where_the_letters_start_is_worked_out_once_for_what_has_come_of_a_list() {
+    let mut app = app();
+    app.act(Action::Open(Kind::Browse("A:ALBUMARTIST".into()), "Artists".into()), Kind::LibraryRoot);
+    let rows = |letter: &str, start: usize| {
+        let rows: Vec<String> = (start..start + 100).map(|n| format!(r#"{{"id": "A:ALBUMARTIST/{n}", "title": "{letter}ble {n:03}", "kind": "artist", "is_container": true}}"#)).collect();
+        format!(r#"{{"start": {start}, "total": 300, "items": [{}]}}"#, rows.join(","))
+    };
+    let (page, _) = asked(&mut app).unwrap();
+    answer(&mut app, page, Ok(rows("A", 0)));
+    let letters = app.take_requests().into_iter().find_map(|r| match r { Request::Get { token, path } if path.starts_with("/api/browse/letters?") => Some(token), _ => None }).unwrap();
+    app.tick(0.6);
+    spin(&mut app, Input::WheelClockwise);
+    let on = |app: &App| app.spinning().map(|s| s.letter);
+    let found = list(&app).letter_starts().as_ptr();
+    app.input(Input::WheelClockwise);
+    app.draw(&mut DrawList::default(), &mut Fonts::new());
+    assert_eq!((on(&app), list(&app).letter_starts().as_ptr()), (Some('A'), found), "the only one there is so far");
+    // The rest of them come while the wheel is still being spun.
+    answer(&mut app, letters, Ok(r#"{"letters": [{"letter": "A", "index": 0}, {"letter": "B", "index": 100}, {"letter": "M", "index": 200}]}"#.to_owned()));
+    app.input(Input::WheelClockwise);
+    assert_eq!(on(&app), Some('B'));
+    rest(&mut app);
+    // Without the backend's places it is the rows that say, as they are by
+    // then: some, more of them, and all of them read again.
+    let Some(Screen::List(l)) = app.stack.last_mut() else { panic!() };
+    l.letters.clear();
+    l.starts.take();
+    assert_eq!(list(&app).letter_starts(), [('A', 0)]);
+    let (page, start) = asked(&mut app).expect("the rows under B");
+    answer(&mut app, page, Ok(rows("B", start)));
+    assert_eq!(list(&app).letter_starts(), [('A', 0), ('B', 100)]);
+    app.refresh(|_| true);
+    let mut found = Vec::new();
+    while let Some((page, start)) = asked(&mut app).filter(|_| found.len() < 4) {
+        answer(&mut app, page, Ok(rows("C", start)));
+        found.push(list(&app).letter_starts().to_vec());
+    }
+    assert_eq!(found, [vec![('B', 100), ('C', 0)], vec![('C', 0)]]);
+}
+
 /// Open one of these pages with sixty rows, half of them under A and half
 /// under M, and spin the wheel through it: to the letters, which are at A.
 fn spun_through(app: &mut App, kind: Kind) {

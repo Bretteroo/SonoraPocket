@@ -8,9 +8,6 @@
 
 use std::collections::VecDeque;
 
-/// The letters, '#' first for anything that is not A to Z.
-pub const LETTERS: [char; 27] = ['#', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'];
-
 /// Fewer rows than this turn well enough on their own.
 pub const LONG_LIST: usize = 50;
 
@@ -50,18 +47,14 @@ impl Wheel {
     }
 }
 
-fn rank(letter: char) -> usize {
-    LETTERS.iter().position(|l| *l == letter).unwrap_or(0)
-}
-
 /// A letter as the backend names it, on the strip.
 pub fn letter_named(name: &str) -> char {
-    let c = name.chars().next().unwrap_or('#').to_ascii_uppercase();
-    if c.is_ascii_uppercase() {
-        c
-    } else {
-        '#'
-    }
+    on_the_strip(name.chars().next().unwrap_or('#'))
+}
+
+/// 'A' to 'Z', or '#' for anything else. ('#' sorts before the letters.)
+fn on_the_strip(c: char) -> char {
+    Some(c.to_ascii_uppercase()).filter(char::is_ascii_uppercase).unwrap_or('#')
 }
 
 /// The letter a title files under: its first letter with any accent taken
@@ -88,7 +81,7 @@ pub fn letter_of(title: &str, skip_articles: bool) -> char {
         '\u{fd}' | '\u{ff}' => 'y',
         other => other,
     };
-    letter_named(&base.to_string())
+    on_the_strip(base)
 }
 
 /// How a run of titles is filed: in order once a leading article is
@@ -99,7 +92,8 @@ pub fn filing(titles: &[&str]) -> Option<bool> {
         return None;
     }
     let ordered = |skip: bool| {
-        let back = titles.windows(2).filter(|w| rank(letter_of(w[1], skip)) < rank(letter_of(w[0], skip))).count();
+        let mut last = '#';
+        let back = titles.iter().map(|title| letter_of(title, skip)).filter(|letter| std::mem::replace(&mut last, *letter) > *letter).count();
         back <= 1.max(titles.len() * 2 / 100)
     };
     if ordered(true) {
@@ -132,7 +126,7 @@ pub fn starts(given: &[(char, usize)], rows: &[(usize, &str)]) -> Vec<(char, usi
             }
         }
     }
-    out.sort_by_key(|(l, _)| rank(*l));
+    out.sort_by_key(|(l, _)| *l);
     out
 }
 

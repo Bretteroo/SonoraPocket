@@ -1238,6 +1238,8 @@ pub struct ListScreen {
     /// How many of the drawing's commands are its heading's, which come
     /// first.
     pub heading: std::cell::Cell<usize>,
+    /// What `letter_starts` found, until more of the list is here.
+    pub(crate) starts: std::cell::OnceCell<Vec<(char, usize)>>,
     /// Where each letter starts, as the backend gave it.
     pub letters: Vec<(char, usize)>,
     /// The letter last gone to, if its rows had not been read then, until the
@@ -1280,6 +1282,7 @@ impl ListScreen {
             prose_drop: std::cell::Cell::new(0.0),
             heading: std::cell::Cell::new(0),
             letters: Vec::new(),
+            starts: Default::default(),
             sought: None,
             foot: None,
         }
@@ -1349,8 +1352,17 @@ impl ListScreen {
         !self.kind.fetched() && self.entries.iter().any(such)
     }
 
-    /// Where each letter starts: the backend's places, or the rows'.
-    pub fn letter_starts(&self) -> Vec<(char, usize)> {
+    /// Where each letter starts: the backend's places, or the rows'. A list
+    /// may have thousands of rows, and this is asked at each detent of a
+    /// spin, so it is worked out once for what has come of the list: whatever
+    /// changes the rows lets go of `starts`.
+    pub fn letter_starts(&self) -> &[(char, usize)] {
+        let starts = self.starts.get_or_init(|| self.find_starts());
+        debug_assert_eq!(*starts, self.find_starts(), "the rows have changed since the letters were looked for");
+        starts
+    }
+
+    fn find_starts(&self) -> Vec<(char, usize)> {
         let given: Vec<(char, usize)> = self.letters.iter().map(|(letter, at)| (*letter, at + self.heads)).collect();
         let rows: Vec<(usize, &str)> = if given.is_empty() {
             self.listed().filter(|(_, e)| !e.hole).map(|(i, e)| (i, e.title.as_str())).collect()
@@ -1406,6 +1418,7 @@ impl ListScreen {
 
     /// Replace the rows, keeping the focus on the same row number.
     pub fn set_entries(&mut self, entries: Vec<Entry>) {
+        self.starts.take();
         self.entries = entries;
         self.drum.clamp(self.entries.len());
         self.off_heads(1);
@@ -1452,6 +1465,7 @@ impl ListScreen {
     /// Take a row out. The wheel stays on its row, or as far down the page
     /// where that is the one.
     pub fn take_row(&mut self, row: usize) -> Entry {
+        self.starts.take();
         let taken = self.entries.remove(row);
         self.total = self.total.saturating_sub(1);
         if row < self.drum.focus() {
@@ -1464,6 +1478,7 @@ impl ListScreen {
 
     /// Put a row in. The wheel stays on its row.
     pub fn put_row(&mut self, row: usize, entry: Entry) {
+        self.starts.take();
         self.entries.insert(row, entry);
         self.total += 1;
         if row <= self.drum.focus() {
@@ -1475,6 +1490,7 @@ impl ListScreen {
     /// Put a row in another place. The wheel stays on its row, wherever that
     /// is then.
     pub fn move_row(&mut self, from: usize, to: usize) {
+        self.starts.take();
         let row = self.entries.remove(from);
         self.entries.insert(to, row);
         let at = self.drum.focus();
