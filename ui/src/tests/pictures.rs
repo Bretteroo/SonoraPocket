@@ -652,7 +652,7 @@ fn cuts(app: &App, art: &str) -> [Option<(Rect, f32)>; 2] {
 }
 
 /// The tiles as large as these pictures, by how round they are.
-fn tiles(app: &App, side: std::ops::Range<f32>) -> Vec<f32> {
+pub(super) fn tiles(app: &App, side: std::ops::Range<f32>) -> Vec<f32> {
     let (mut drawn, mut fonts) = (DrawList::default(), Fonts::new());
     app.draw(&mut drawn, &mut fonts);
     let tile = |c: &Cmd| match c {

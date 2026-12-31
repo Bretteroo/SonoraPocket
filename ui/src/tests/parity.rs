@@ -218,6 +218,13 @@ fn a_song_goes_into_one_of_the_services_own_playlists_or_a_new_one() {
         {"id": "pl2", "title": "Their Hits", "owner": "Sam", "art": "", "editable": false}]}"#.into()) });
     assert_eq!(titles(&app), ["New Playlist", "Road Mix"]);
     focus(&mut app, "Road Mix");
+    app.settings.style = crate::style::BASIC_BLACK;
+    app.tick(1.0);
+    // It has no cover: its symbol is on the usual tile, and as large as a
+    // cover at the left.
+    let round = |side: std::ops::Range<f32>| super::pictures::tiles(&app, side);
+    assert!(round(28.0..40.0).iter().all(|round| (round - 4.0 / 32.0).abs() < 0.001) && round(28.0..40.0).len() == 1, "{:?}", round(28.0..40.0));
+    assert!(round(90.0..110.0).iter().all(|round| (round - 7.2 / 99.0).abs() < 0.001) && round(90.0..110.0).len() == 1, "{:?}", round(90.0..110.0));
     keys(&mut app, &[Input::Select]);
     let sent = post_for(&mut app);
     assert_eq!(sent[0].1, "/api/services/9/user-playlists/add");

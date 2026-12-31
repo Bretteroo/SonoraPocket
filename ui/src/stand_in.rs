@@ -103,7 +103,7 @@ impl StandIn {
     /// Whether the left of a list has it as large as a picture. The others
     /// are the size of a row's mark there.
     pub fn full(self) -> bool {
-        matches!(self, StandIn::Track | StandIn::Playlist | StandIn::Disc)
+        matches!(self, StandIn::Track | StandIn::Playlist | StandIn::Container | StandIn::Disc)
     }
 
     fn name(self) -> &'static str {
@@ -135,14 +135,11 @@ impl StandIn {
     pub fn draw(self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, rect: Rect, radius: f32, scale: f32, alpha: f32) {
         let tile = style.surface(surface::TILE);
         let ground = match self {
-            StandIn::Plain | StandIn::Folder | StandIn::Station | StandIn::Notes => Some(style.surface(surface::DEFART)),
-            StandIn::Number(_) | StandIn::Playlist | StandIn::Barred(_) => Some(tile),
-            StandIn::Track | StandIn::Disc => Some(tile.lerp(style.ink, style.dim * TINT)),
-            StandIn::Container => None,
+            StandIn::Plain | StandIn::Folder | StandIn::Station | StandIn::Notes => style.surface(surface::DEFART),
+            StandIn::Number(_) | StandIn::Playlist | StandIn::Container | StandIn::Barred(_) => tile,
+            StandIn::Track | StandIn::Disc => tile.lerp(style.ink, style.dim * TINT),
         };
-        if let Some(ground) = ground {
-            list.fill(rect, radius, ground.fade(alpha));
-        }
+        list.fill(rect, radius, ground.fade(alpha));
         if let StandIn::Number(n) = self {
             let text = TextStyle { size: NUMBER * scale, weight: 400, color: style.ink.alpha(style.faint * alpha) };
             fonts.draw_centered(list, &format!("{n:02}"), rect.x + rect.w / 2.0, rect.y + rect.h / 2.0 + text.size * BASELINE_SHIFT, text);
@@ -237,7 +234,7 @@ mod tests {
         }
         // The size it is drawn at in a row, at the left, and in a picture's
         // place there.
-        for (what, sides) in [(StandIn::Folder, &[32u32, 61, 99][..]), (StandIn::Disc, &[32, 99]), (StandIn::Track, &[32, 99]), (StandIn::Container, &[32, 61])] {
+        for (what, sides) in [(StandIn::Folder, &[32u32, 61, 99][..]), (StandIn::Disc, &[32, 99]), (StandIn::Track, &[32, 99]), (StandIn::Container, &[32, 99])] {
             for side in sides {
                 assert_eq!(images.get(what.picture(*side as f32).unwrap()).unwrap().w, *side, "{what:?}");
             }

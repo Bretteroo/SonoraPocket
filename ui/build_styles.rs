@@ -443,7 +443,7 @@ pub fn stand_ins(source: &Path, out: &Path) {
         drawings.push((name, "Mark", format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 66 66">{shapes}</svg>"##), &[ROW, MARK, PICTURE]));
     }
     let (icons, file) = read("app/frontend/src/components/Icons.jsx");
-    for (name, icon, ink, sizes) in [("Disc", "Disc", "Own", &[ROW, PICTURE][..]), ("Track", "GenericTrack", "Own", &[ROW, PICTURE][..]), ("Container", "GenericContainer", "Own", &[ROW, MARK][..]), ("Playlist", "Playlist", "Dim", &[ROW, PICTURE][..])] {
+    for (name, icon, ink, sizes) in [("Disc", "Disc", "Own", &[ROW, PICTURE][..]), ("Track", "GenericTrack", "Own", &[ROW, PICTURE][..]), ("Container", "GenericContainer", "Own", &[ROW, PICTURE][..]), ("Playlist", "Playlist", "Dim", &[ROW, PICTURE][..])] {
         let drawing = between(&icons, &file, &format!("export const {icon} = (p) => ("), "\n)");
         // The tint they lay over their tile is the app's to draw too.
         let drawing = drawing.replace(r##"<rect width="16" height="16" fill="currentColor" opacity="0.06" />"##, "");
