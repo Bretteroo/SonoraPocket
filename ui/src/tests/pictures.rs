@@ -3,11 +3,12 @@
 //! What a row and the left of a list show for a picture there is not, and
 //! how long one that would not come is asked for.
 
+use super::pages::playlist;
 use super::*;
 use crate::draw::Cmd;
 use crate::drum::Thumb;
 use crate::image::{Arrival, Cover, Image};
-use crate::list::Entry;
+use crate::list::{Entry, LibList};
 use crate::stand_in::StandIn;
 
 /// A service's page with these rows, opened from its home.
@@ -99,26 +100,35 @@ fn stands(app: &App, title: &str) -> StandIn {
 /// The pictures drawn at the left of the list, and which of these words are
 /// there under them.
 fn left<'a>(app: &App, words: &[&'a str]) -> (Vec<u64>, Vec<&'a str>) {
+    beside(app, words, |x, w| x < 60.0 && w > 50.0 && w < 120.0, |x, y| x < 172 && y > 100)
+}
+
+/// The same of the rows.
+fn among_rows<'a>(app: &App, words: &[&'a str]) -> (Vec<u64>, Vec<&'a str>) {
+    beside(app, words, |x, w| x > 172.0 && w < 60.0, |x, y| x > 172 && y > 66)
+}
+
+fn beside<'a>(app: &App, words: &[&'a str], picture: impl Fn(f32, f32) -> bool, letter: impl Fn(i32, i32) -> bool) -> (Vec<u64>, Vec<&'a str>) {
     let (mut drawn, mut fonts) = (DrawList::default(), Fonts::new());
     app.draw(&mut drawn, &mut fonts);
     let pictures = drawn.cmds.iter().filter_map(|c| match c {
-        Cmd::Image { rect, id, .. } if rect.x < 60.0 && rect.w > 50.0 && rect.w < 120.0 => Some(*id),
+        Cmd::Image { rect, id, .. } if picture(rect.x, rect.w) => Some(*id),
         _ => None,
     });
     let pictures = pictures.collect();
     // The letters by their shapes, which are the same at any size.
-    let shapes = |cmds: &[Cmd]| -> Vec<u16> {
+    let shapes = |cmds: &[Cmd], there: &dyn Fn(i32, i32) -> bool| -> Vec<u16> {
         let shape = |c: &Cmd| match c {
-            Cmd::Glyph { x, y, key, .. } if *x < 172 && *y > 100 && key.shade == 0 => Some(key.glyph),
+            Cmd::Glyph { x, y, key, .. } if there(*x, *y) && key.shade == 0 => Some(key.glyph),
             _ => None,
         };
         cmds.iter().filter_map(shape).collect()
     };
-    let there = shapes(&drawn.cmds);
+    let there = shapes(&drawn.cmds, &letter);
     let said = words.iter().copied().filter(|word| {
         let mut alone = DrawList::default();
         fonts.draw(&mut alone, word, 0.0, 200.0, crate::text::TextStyle { size: 10.0, weight: 400, color: crate::color::Color::WHITE });
-        let word = shapes(&alone.cmds);
+        let word = shapes(&alone.cmds, &|_, _| true);
         there.windows(word.len()).any(|part| part == word)
     });
     let said = said.collect();
@@ -189,12 +199,102 @@ fn an_albums_songs_have_their_numbers_and_its_cover_at_the_left() {
     // The menu of a song says what it is: its picture, name, and artist.
     keys(&mut app, &[Input::Select]);
     assert_eq!(list(&app).kind, Kind::ItemMenu);
-    // (Once the page before has faded out from over it.)
+    settle(&mut app);
+    assert_eq!(left(&app, &["Harbor Lights", "Low Tide", "The Gulls"]), (vec![cover], vec!["Low Tide", "The Gulls"]));
+}
+
+/// Until the page before has faded out from over the one in front.
+fn settle(app: &mut App) {
     for _ in 0..30 {
         app.draw(&mut DrawList::default(), &mut Fonts::new());
         app.tick(0.05);
     }
-    assert_eq!(left(&app, &["Harbor Lights", "Low Tide", "The Gulls"]), (vec![cover], vec!["Low Tide", "The Gulls"]));
+}
+
+const TWO: &str = r#"{"total": 2, "items": [
+    {"id": "s1", "title": "Low Tide", "kind": "favorite", "item_type": "track", "uri": "x-sonos-http:s1.mp3?sid=9", "artist": "The Gulls", "album": "Harbor Lights", "art": "https://example.com/1.png"},
+    {"id": "s2", "title": "High Tide", "kind": "favorite", "item_type": "track", "uri": "x-sonos-http:s2.mp3?sid=9", "artist": "The Gulls", "album": "Harbor Lights", "art": "https://example.com/2.png"}]}"#;
+
+#[test]
+fn a_song_of_a_playlist_being_edited_keeps_its_picture() {
+    let words = ["Low Tide", "High Tide", "The Gulls", "Harbor Lights", "Done"];
+    let mut app = app();
+    // The second can't be played.
+    playlist(&mut app, TWO.replace("favorite", "track").replace("x-sonos-http:s2.mp3?sid=9\"", "\", \"can_play\": false"));
+    let on = |app: &mut App, row: &str| {
+        focus(app, row);
+        pictures(app, some);
+        settle(app);
+        (left(app, &words), among_rows(app, &words))
+    };
+    // Nothing is as bright as the row on the line, unless that one is dim.
+    let dim = |app: &App| {
+        let (mut drawn, mut fonts) = (DrawList::default(), Fonts::new());
+        app.draw(&mut drawn, &mut fonts);
+        let full = |c: &Cmd| matches!(c, Cmd::Glyph { x, y, color, .. } if *x > 172 && *y > 66 && color.a > 0.99);
+        !drawn.cmds.iter().any(full)
+    };
+    let before = ["Low Tide", "High Tide"].map(|song| on(&mut app, song));
+    assert!(dim(&app));
+    // (All Songs has a picture in its row as well, and Edit its mark.)
+    for (song, ((large, beside), (small, rows))) in ["Low Tide", "High Tide"].iter().zip(&before) {
+        assert_eq!((large.len(), small.len()), (1, 4));
+        assert_eq!(*beside, [song, "The Gulls", "Harbor Lights"]);
+        assert_eq!(rows, &words[..4]);
+    }
+    focus(&mut app, "Edit");
+    keys(&mut app, &[Input::Select]);
+    for (song, ((picture, _), _)) in ["Low Tide", "High Tide"].iter().zip(&before) {
+        let ((large, beside), (small, rows)) = on(&mut app, song);
+        assert_eq!((&large, small.len()), (picture, 3), "each of its own, and Done's mark");
+        // CR300 names no album there.
+        assert_eq!(beside, [song, "The Gulls"]);
+        assert_eq!(rows, ["Low Tide", "High Tide", "The Gulls", "Done"]);
+        assert!(!dim(&app), "any of them can be taken out");
+    }
+    focus(&mut app, "Done");
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(on(&mut app, "Low Tide"), before[0], "all of it is back");
+}
+
+#[test]
+fn the_choices_for_a_row_being_edited_show_what_it_is() {
+    let words = ["Low Tide", "The Gulls", "Harbor Lights"];
+    let shown = |app: &mut App, kind: Kind| {
+        assert_eq!(list(app).kind, kind);
+        pictures(app, some);
+        settle(app);
+        let (large, said) = left(app, &words);
+        assert_eq!((large.len(), said), (1, vec!["Low Tide", "The Gulls"]), "{kind:?}");
+    };
+    let mut song = app();
+    playlist(&mut song, TWO.into());
+    focus(&mut song, "Edit");
+    keys(&mut song, &[Input::Select, Input::Select]);
+    shown(&mut song, Kind::LibRow(LibList::Playlist("SQ:3".into())));
+
+    let mut favorite = app();
+    open_music(&mut favorite);
+    focus(&mut favorite, "Sonos Favorites");
+    favorite.take_requests();
+    keys(&mut favorite, &[Input::Select]);
+    let asked = favorite.take_requests();
+    answer_get(&mut favorite, &asked, "/api/favorites", TWO);
+    focus(&mut favorite, "Edit");
+    keys(&mut favorite, &[Input::Select, Input::Select]);
+    shown(&mut favorite, Kind::LibRow(LibList::Favorites));
+    focus(&mut favorite, "Delete Favorite");
+    keys(&mut favorite, &[Input::Select]);
+    shown(&mut favorite, Kind::LibDelete(LibList::Favorites));
+
+    let mut queue = app();
+    let asked = open_queue(&mut queue);
+    answer_get(&mut queue, &asked, "/api/queue", TWO);
+    assert_eq!(row(&queue, "Low Tide").detail, "The Gulls", "a row of the queue names no album");
+    queue.act(Action::QueueEdit, Kind::Queue);
+    focus(&mut queue, "Low Tide");
+    keys(&mut queue, &[Input::Select]);
+    shown(&mut queue, Kind::QueueRow(1));
 }
 
 #[test]

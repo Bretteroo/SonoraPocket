@@ -4722,8 +4722,8 @@ impl App {
         let unavailable = favorite && item.available == Some(false);
         let restricted = !favorite && !item.is_container && item.can_play == Some(false);
         let (title, detail) = match number {
-            // A queue row says the artist and the album.
-            Some(_) => (item.title.clone(), [item.artist.as_str(), item.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")),
+            // A queue row says the artist, or the album of a song with none.
+            Some(_) => (item.title.clone(), if item.artist.is_empty() { item.album.clone() } else { item.artist.clone() }),
             None => self.row_lines(&item),
         };
         // Marked as opening only where a press opens it (Sonora's ItemRow).
@@ -5465,6 +5465,7 @@ impl App {
             }
         }
         if first_page {
+            self.changes.is_read(screen);
             self.ask_letters(at);
         }
         // Gone to a letter not read yet, among rows to be read again, or on
@@ -11768,7 +11769,7 @@ fn lib_list(kind: &Kind) -> Option<LibList> {
         Kind::Browse(id) if id == "FV:2" => Some(LibList::Favorites),
         Kind::Browse(id) if id == "SQ:" => Some(LibList::Playlists),
         Kind::Browse(id) if id == "R:0/0" || id == "R:0/1" => Some(LibList::Radio),
-        Kind::Browse(id) if id.strip_prefix("SQ:").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) => Some(LibList::Playlist(id.clone())),
+        Kind::Browse(id) if kind.is_playlist() => Some(LibList::Playlist(id.clone())),
         _ => None,
     }
 }

@@ -7,7 +7,9 @@
 //! the speakers are told of one at a time, in the order pressed. Once they
 //! have made the last, the playlist is read again, and what is shown stays
 //! until all of it is here. A change that is not made is taken back, and so
-//! are those after it, whose places it would have put right.
+//! are those after it, whose places it would have put right. A speaker that
+//! was only slow to answer may have made it all the same, so no other is
+//! taken until the playlist has been read again.
 
 use std::collections::VecDeque;
 
@@ -21,6 +23,16 @@ pub(super) struct Changes {
     sent: Option<(u64, Change)>,
     waiting: VecDeque<Change>,
     again: Option<Again>,
+    /// The page that shows a playlist as it may not be, until it is read
+    /// again.
+    doubt: Option<u64>,
+}
+
+impl Changes {
+    /// This page has been read from its start, or can't be.
+    pub(super) fn is_read(&mut self, page: u64) {
+        self.doubt.take_if(|doubt| *doubt == page);
+    }
 }
 
 struct Change {
@@ -70,6 +82,10 @@ impl App {
             LibDo::Remove => n,
             _ => return,
         };
+        if matches!(&self.stack[at], Screen::List(l) if self.changes.doubt == Some(l.id)) {
+            // CR300 says so of a move alone.
+            return if what != LibDo::Remove { self.show_toast(self.t(Key::NoticeError).to_owned()) };
+        }
         let mut body = serde_json::json!({ "zone": self.browse_room(), "id": id, "index": n });
         let empty = self.t(Key::Empty).to_owned();
         let Screen::List(list) = &mut self.stack[at] else { return };
@@ -157,9 +173,7 @@ impl App {
         self.refresh(|k| lib_list(k).is_some());
     }
 
-    /// Show a playlist without a change that was not made. A speaker that did
-    /// not answer may have made it all the same: a press waits until the
-    /// playlist has been read again.
+    /// Show a playlist without a change that was not made.
     fn take_back(&mut self, change: Change) {
         let Some(Screen::List(list)) = self.stack.iter_mut().find(|s| matches!(s, Screen::List(l) if l.id == change.list)) else { return };
         let heads = list.heads;
@@ -171,9 +185,7 @@ impl App {
                 list.message.clear();
             }
         }
-        for entry in list.entries.iter_mut().filter(|e| matches!(e.action, Action::Item(..))) {
-            entry.old = true;
-        }
+        self.changes.doubt = Some(list.id);
         let kind = list.kind.clone();
         self.lib_tail(&kind);
     }
@@ -241,6 +253,7 @@ impl App {
             rows.extend(self.lib_tail_rows(editing));
         }
         let message = if songs > 0 { String::new() } else { self.t(Key::Empty).to_owned() };
+        self.changes.is_read(again.list);
         let Screen::List(list) = &mut self.stack[at] else { return };
         (list.heads, list.shift, list.total) = (heads, heads, songs);
         list.message = message;

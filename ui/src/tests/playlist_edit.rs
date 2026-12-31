@@ -196,10 +196,12 @@ fn the_way_back_from_editing_leads_to_edit_in_a_playlist_that_is_longer_now() {
     choose(&mut app, 0, "Remove Song");
     let token = sent(&mut app).change("remove-track 1");
     refused(&mut app, token);
-    // Two songs have come from elsewhere: its end is not read yet.
+    // Two songs have come from elsewhere, and its end can't be read at first.
     let now = numbered(0..122);
-    let read = sent(&mut app).read(0);
-    answer(&mut app, read, Ok(page(&now, 0)));
+    for (start, said) in [(0, Ok(page(&now, 0))), (100, Err("HTTP 504".into())), (0, Ok(page(&now, 0)))] {
+        let read = sent(&mut app).read(start);
+        answer(&mut app, read, said);
+    }
     assert!(!titles(&app).contains(&"Done"));
     while list(&app).plain.is_some() {
         keys(&mut app, &[Input::Back]);
@@ -226,13 +228,51 @@ fn a_change_that_is_not_made_is_taken_back_with_those_after_it() {
     assert_eq!(app.toast_title, app.t(Key::NoticeConflict));
     assert!(app.toast.contains(&app.zone("RINCON_SAMPLE05").unwrap().name), "{}", app.toast);
     // Whether it was made after all is known once it is read again.
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(list(&app).title, "Edit Long Way Home");
     let read = sent(&mut app).read(0);
     answer(&mut app, read, Ok(page(&["tide", "cove", "dune", "moss"], 0)));
     assert_eq!(shown(&app), ["tide", "cove", "dune", "moss"]);
     choose(&mut app, 1, "Remove Song");
     sent(&mut app).change("remove-track 2");
+}
+
+#[test]
+fn no_change_is_taken_after_one_that_was_not_made_until_the_playlist_is_read_again() {
+    // Also where it is no longer being edited when the speaker says no, and
+    // is again before it has been read; and where it can't be read whole.
+    for (leaves, fails) in [(false, false), (true, false), (false, true)] {
+        let mut app = app();
+        editing(&mut app, &FIVE);
+        sent(&mut app);
+        choose(&mut app, 1, "Remove Song");
+        let change = sent(&mut app).change("remove-track 2");
+        if leaves {
+            keys(&mut app, &[Input::Back]);
+        }
+        refused(&mut app, change);
+        if leaves {
+            assert_eq!(list(&app).focused().unwrap().title, "Edit");
+            keys(&mut app, &[Input::Select]);
+        }
+        let mut read = sent(&mut app).read(0);
+        // A song says what can be done with it, and the reason stays while
+        // one is not taken out. That one is not moved is said.
+        choose(&mut app, 3, "Remove Song");
+        assert_eq!((shown(&app).as_slice(), app.toast_title.as_str()), (FIVE.as_slice(), app.t(Key::NoticeConflict)));
+        choose(&mut app, 3, "Move Up");
+        assert_eq!((shown(&app).as_slice(), app.toast_title.as_str(), app.toast.as_str()), (FIVE.as_slice(), "", app.t(Key::NoticeError)));
+        sent(&mut app).nothing();
+        if fails {
+            answer(&mut app, read, Err("HTTP 504".into()));
+            read = sent(&mut app).read(0);
+            choose(&mut app, 3, "Remove Song");
+            assert_eq!(shown(&app), FIVE);
+        }
+        // It was made after all.
+        answer(&mut app, read, Ok(page(&["tide", "cove", "dune", "moss"], 0)));
+        assert_eq!(shown(&app), ["tide", "cove", "dune", "moss"]);
+        choose(&mut app, 2, "Move Up");
+        sent(&mut app).change("move-track 3 to 2");
+    }
 }
 
 #[test]

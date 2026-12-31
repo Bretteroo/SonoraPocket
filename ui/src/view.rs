@@ -1351,7 +1351,8 @@ impl App {
         // name's first line.
         let mut y = top + reach + (8.0 + 4.0) * 0.8 + 16.0 * 0.8;
         let title = TextStyle { size: 16.0 * SIDE_TEXT, weight: 520, color: style.ink };
-        for line in fonts.wrap(&entry.title, title, width, 2) {
+        let (name, under) = screen.says(entry);
+        for line in fonts.wrap(name, title, width, 2) {
             fonts.draw(list, &line, left, y, title);
             y += 16.0 * SIDE_TEXT * 1.22;
         }
@@ -1368,7 +1369,7 @@ impl App {
             }
             return;
         }
-        for line in fonts.wrap(&entry.detail, sub, width, 2) {
+        for line in fonts.wrap(under, sub, width, 2) {
             fonts.draw(list, &line, left, y, sub);
             y += 13.0 * SIDE_TEXT * 1.25;
         }

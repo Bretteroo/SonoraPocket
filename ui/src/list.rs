@@ -276,6 +276,11 @@ impl Kind {
         matches!(self, Kind::WifiStatus | Kind::AboutPlayer(_))
     }
 
+    /// True for the songs of a Sonos playlist.
+    pub fn is_playlist(&self) -> bool {
+        matches!(self, Kind::Browse(id) if id.strip_prefix("SQ:").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
+    }
+
     /// True for pages about the player itself, which are of use with no
     /// speaker in reach.
     pub fn of_player(&self) -> bool {
@@ -1290,6 +1295,20 @@ impl ListScreen {
         self.subject.as_deref().filter(|_| song || !(own || listing))
     }
 
+    /// The song of a row, in a playlist that is being edited.
+    fn edited<'a>(&self, row: &'a Entry) -> Option<&'a Item> {
+        match &row.action {
+            Action::Item(song, _) if self.plain.is_some() && self.kind.is_playlist() => Some(song),
+            _ => None,
+        }
+    }
+
+    /// What a row says: its title, and what is under it. That is the artist
+    /// alone for a song of a playlist being edited (CR300's EditRows).
+    pub fn says<'a>(&self, row: &'a Entry) -> (&'a str, &'a str) {
+        self.edited(row).map_or((&row.title, &row.detail), |song| (&song.title, &song.artist))
+    }
+
     /// Which of what is listed the wheel is on, and how many there are.
     pub fn count(&self) -> String {
         if self.total == 0 {
@@ -1622,9 +1641,10 @@ impl ListScreen {
             // What stands at a row's head where it has no picture, or one
             // that would not come.
             let bare = thumb.is_none();
+            let (title, detail) = self.says(e);
             Row {
-                title: &e.title,
-                detail: &e.detail,
+                title,
+                detail,
                 // A row with a value shows the value alone; Now Playing's
                 // rows and the Music menu's show no chevron (CR300).
                 mark: if e.mark == Mark::Opens && (!e.value.is_empty() || matches!(self.kind, Kind::NowMenu | Kind::Music)) { Mark::None } else { e.mark },
@@ -1642,7 +1662,8 @@ impl ListScreen {
                 endless: e.endless,
                 note: &e.note,
                 note_glyph: e.note_glyph,
-                dim: e.dim,
+                // Any song can be taken out, or moved.
+                dim: e.dim && self.edited(e).is_none(),
                 chip: e.chip,
                 head: e.head,
                 carry: self.kind == Kind::Lyrics,
