@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::drum::{bars_due, Mark};
+use crate::drum::{bars_due, Cut, Mark};
 use crate::entry::{EntryScreen, Outcome, Purpose};
 use crate::model::{parse_time, Found};
 use crate::wifi::{self, Security, Wifi};
@@ -4736,6 +4736,10 @@ impl App {
             let mark = if restricted { "Prohibit" } else { "Warning" };
             entry.stand = crate::row_glyph::find(mark, crate::row_glyph::MENU).map(StandIn::Barred);
         }
+        // An artist's picture is a circle, as services themselves show them.
+        if item.item_type == "artist" && !entry.art.is_empty() {
+            entry.cut = Cut::Round;
+        }
         match number {
             // A queue row: its number is its place in the queue.
             Some(n) => entry.action = Action::Jump(n as u32),
@@ -6685,7 +6689,7 @@ impl App {
             // A service with no logo of its own keeps CR300's mark: radio's
             // for TuneIn, a note for the rest.
             let mut row = Entry::new(title.clone(), Action::OpenService { sid: id, account, title }).detail(sub).mark(Mark::Opens).menu_lead(if id == 254 { "Radio" } else { "Note" });
-            row.art = icon;
+            row = row.logo(icon);
             rows.push(row);
         }
         rows
@@ -7394,9 +7398,8 @@ impl App {
                         if !nick.is_empty() && nick != text(s, "name") {
                             row = row.detail(nick);
                         }
-                        row.art = icon(s);
                         row.initials = text(s, "initials");
-                        row
+                        row.logo(icon(s))
                     })
                     .collect()
             }
@@ -7420,9 +7423,8 @@ impl App {
                             }
                         };
                         let mut row = Entry::opens_plain(text(s, "name"), Kind::ServiceLink(household.clone(), sid, String::new(), false));
-                        row.art = icon(s);
                         row.initials = text(s, "initials");
-                        row.detail(detail)
+                        row.logo(icon(s)).detail(detail)
                     })
                     .collect()
             }
@@ -11343,9 +11345,9 @@ impl App {
     /// that have gone unused longest.
     fn want_art(&mut self) {
         let mut wanted: Vec<(String, u32)> = Vec::new();
-        // Those of rows, and of what a page is about, fill a square.
+        // Covers, and the pictures of rows, fill a square.
         let mut squares: Vec<(String, u32)> = Vec::new();
-        wanted.extend(self.ring_art().into_iter().map(|p| (p, COVER_SIZE)));
+        squares.extend(self.ring_art().into_iter().map(|p| (p, COVER_SIZE)));
         // The queue page names the service at its foot, with its logo.
         if matches!(self.top(), Screen::List(l) if l.kind == Kind::Queue) && !self.queue_from().is_empty() {
             wanted.extend(self.controlled().and_then(|z| self.service_logo(z)).map(|p| (p, LOGO_ART)));
@@ -11355,7 +11357,7 @@ impl App {
                 if let Some(zone) = self.controlled() {
                     // Try the service's picture first; the speaker's only
                     // if that one fails, or is slow.
-                    wanted.extend(self.covers_in_turn(zone).into_iter().map(|p| (p, COVER_SIZE)));
+                    squares.extend(self.covers_in_turn(zone).into_iter().map(|p| (p, COVER_SIZE)));
                     wanted.extend(self.service_logo(zone).map(|p| (p, LOGO_ART)));
                 }
                 wanted.extend(self.rating_pictures());
@@ -11387,7 +11389,7 @@ impl App {
                 if list.info.as_ref().is_some_and(|info| !info.playing) {
                     squares.extend(self.info_picture(list).map(|p| (p, PREVIEW_ART)));
                 } else if let Some(zone) = self.controlled() {
-                    wanted.extend(self.covers_in_turn(zone).into_iter().map(|p| (p, COVER_SIZE)));
+                    squares.extend(self.covers_in_turn(zone).into_iter().map(|p| (p, COVER_SIZE)));
                 }
             }
             Screen::List(list) => {

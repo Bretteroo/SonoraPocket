@@ -21,6 +21,18 @@ impl Rect {
     pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }
     }
+
+    /// The same with its edges on whole pixels, where they are sharp.
+    pub fn whole(self) -> Rect {
+        let (x, y) = (self.x.round(), self.y.round());
+        Rect::new(x, y, (self.x + self.w).round() - x, (self.y + self.h).round() - y)
+    }
+
+    /// The same with every edge so much further out, or in, if that is less
+    /// than nothing.
+    pub fn grown(self, by: f32) -> Rect {
+        Rect::new(self.x - by, self.y - by, self.w + 2.0 * by, self.h + 2.0 * by)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,8 +46,12 @@ pub enum Cmd {
     Gradient { rect: Rect, top: Color, bottom: Color },
     /// A disc that is flat in the middle and soft at the rim.
     Disc { cx: f32, cy: f32, radius: f32, color: Color },
-    /// A picture scaled to fill the rectangle.
-    Image { rect: Rect, id: ImageId, alpha: f32 },
+    /// A picture scaled to fill the rectangle, its corners cut round.
+    Image { rect: Rect, id: ImageId, alpha: f32, radius: f32 },
+    /// What a rounded rectangle casts on the ground about it, `drop` further
+    /// down (CSS's box-shadow): soft over `blur` to either side of its edge.
+    /// Nothing is drawn where the rectangle itself is.
+    Shadow { rect: Rect, radius: f32, drop: f32, blur: f32, color: Color },
     /// One glyph from the text cache, placed by its top left corner.
     Glyph { x: i32, y: i32, key: GlyphKey, color: Color },
     /// What follows is drawn only inside this rectangle, in whole pixels,
@@ -60,7 +76,7 @@ impl DrawList {
         let to = to.min(self.cmds.len());
         for cmd in &mut self.cmds[from.min(to)..to] {
             match cmd {
-                Cmd::Fill { rect, color, .. } | Cmd::Stroke { rect, color, .. } => {
+                Cmd::Fill { rect, color, .. } | Cmd::Stroke { rect, color, .. } | Cmd::Shadow { rect, color, .. } => {
                     rect.x += dx;
                     *color = color.fade(k);
                 }
@@ -96,7 +112,7 @@ impl DrawList {
         let to = to.min(self.cmds.len());
         for cmd in &mut self.cmds[from.min(to)..to] {
             match cmd {
-                Cmd::Fill { rect, .. } | Cmd::Stroke { rect, .. } | Cmd::Gradient { rect, .. } | Cmd::Image { rect, .. } => rect.y += dy,
+                Cmd::Fill { rect, .. } | Cmd::Stroke { rect, .. } | Cmd::Gradient { rect, .. } | Cmd::Image { rect, .. } | Cmd::Shadow { rect, .. } => rect.y += dy,
                 Cmd::Disc { cy, .. } => *cy += dy,
                 Cmd::Glyph { y, .. } => *y += dy.round() as i32,
                 Cmd::Clip { rect } => {
@@ -131,7 +147,16 @@ impl DrawList {
     }
 
     pub fn image(&mut self, rect: Rect, id: ImageId, alpha: f32) {
-        self.cmds.push(Cmd::Image { rect, id, alpha });
+        self.cut_image(rect, 0.0, id, alpha);
+    }
+
+    /// A picture with its corners cut round.
+    pub fn cut_image(&mut self, rect: Rect, radius: f32, id: ImageId, alpha: f32) {
+        self.cmds.push(Cmd::Image { rect, id, alpha, radius });
+    }
+
+    pub fn shadow(&mut self, rect: Rect, radius: f32, drop: f32, blur: f32, color: Color) {
+        self.cmds.push(Cmd::Shadow { rect, radius, drop, blur, color });
     }
 
     pub fn disc(&mut self, cx: f32, cy: f32, radius: f32, color: Color) {

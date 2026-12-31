@@ -41,11 +41,12 @@ impl Canvas {
                 Cmd::Stroke { rect, radius, width, color } => self.rounded(rect, radius, Some(width), color),
                 Cmd::Gradient { rect, top, bottom } => self.gradient(rect, top, bottom),
                 Cmd::Disc { cx, cy, radius, color } => self.disc(cx, cy, radius, color),
-                Cmd::Image { rect, id, alpha } => {
+                Cmd::Image { rect, id, alpha, radius } => {
                     if let Some(image) = images.get(id) {
-                        self.image(rect, image, alpha);
+                        self.image(rect, image, alpha, radius);
                     }
                 }
+                Cmd::Shadow { rect, radius, drop, blur, color } => self.shadow(rect, radius, drop, blur, color),
                 Cmd::Glyph { x, y, key, color } => {
                     if let Some(bitmap) = fonts.bitmap(key) {
                         self.glyph(x, y, bitmap.w, bitmap.h, &bitmap.data, color);
@@ -129,7 +130,28 @@ impl Canvas {
         }
     }
 
-    fn image(&mut self, rect: Rect, image: &Image, alpha: f32) {
+    fn shadow(&mut self, rect: Rect, radius: f32, drop: f32, blur: f32, color: Color) {
+        let cast = Rect { y: rect.y + drop, ..rect };
+        let all = cast.grown(shape::shadow_reach(blur));
+        let Some((left, top, right, bottom)) = self.span(all.x, all.y, all.x + all.w, all.y + all.h) else {
+            return;
+        };
+        let hidden = shape::hides(rect, radius);
+        let columns: Vec<f32> = (left..right).map(|x| x as f32 + 0.5).collect();
+        let rows: Vec<f32> = (top..bottom).map(|y| y as f32 + 0.5).collect();
+        let there = shape::shadow(&columns, &rows, cast, radius, blur);
+        for (y, there) in (top..bottom).zip(there.chunks_exact(columns.len())) {
+            for (x, there) in (left..right).zip(there) {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                if px > hidden.x && px < hidden.x + hidden.w && py > hidden.y && py < hidden.y + hidden.h {
+                    continue;
+                }
+                self.blend(x, y, color, *there);
+            }
+        }
+    }
+
+    fn image(&mut self, rect: Rect, image: &Image, alpha: f32, radius: f32) {
         let Some((left, top, right, bottom)) = self.span(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h) else {
             return;
         };
@@ -147,7 +169,8 @@ impl Canvas {
                     top + (bottom - top) * fv
                 };
                 let color = Color { r: c(0), g: c(1), b: c(2), a: alpha * c(3) };
-                self.blend(x, y, color, 1.0);
+                let inside = if radius > 0.0 { shape::rounded(x as f32 + 0.5, y as f32 + 0.5, rect, radius, None) } else { 1.0 };
+                self.blend(x, y, color, inside);
             }
         }
     }

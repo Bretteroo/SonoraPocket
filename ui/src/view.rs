@@ -6,7 +6,7 @@ use crate::app::{art_path, App, Screen, Standing, PREVIEW_ART, THUMB_ART};
 use crate::battery_use;
 use crate::color::Color;
 use crate::draw::{DrawList, Rect};
-use crate::drum::{Thumb, BASELINE_SHIFT};
+use crate::drum::{Cut, Thumb, BASELINE_SHIFT};
 use crate::image::{Arrival, Cover, Images};
 use crate::list::{Kind, STATUS_H};
 use crate::stand_in::StandIn;
@@ -50,6 +50,10 @@ const SIDE_LIST_AT: f32 = 184.0;
 /// The words in the column at a list's left, against CR300's sizes (which
 /// everything else has at 0.8): larger, to be read on a small screen.
 pub(crate) const SIDE_TEXT: f32 = 1.1;
+/// How round the corners are of a picture at a list's left, and of the small
+/// logo beside a service's name.
+const LEFT_CORNER: f32 = 9.0 * 0.8;
+const LOGO_CORNER: f32 = 4.0 * 0.8;
 mod now;
 
 impl App {
@@ -157,7 +161,7 @@ impl App {
                         if let Some(id) = self.link_logo().map(|p| Self::art_id(&p)).filter(|id| self.images.contains(*id)) {
                             let side = (124.0 * 0.8_f32).round();
                             let top = crate::list::STATUS_H + crate::list::HEADING_H + 8.0;
-                            list.image(Rect::new(18.0, top, side, side), id, 1.0);
+                            list.cut_image(Rect::new(18.0, top, side, side), LEFT_CORNER, id, 1.0);
                             screen.prose_drop.set(side + 12.0);
                         }
                     }
@@ -584,12 +588,12 @@ impl App {
             if part == 0.0 || !self.images.contains(lined) {
                 continue;
             }
-            let Cmd::Image { rect, id, alpha } = &mut list.cmds[at] else { continue };
+            let Cmd::Image { rect, id, alpha, .. } = &mut list.cmds[at] else { continue };
             if part == 1.0 {
                 *id = lined;
                 on = on.map(|on| if on == calm { lined } else { on });
             } else {
-                let over = Cmd::Image { rect: *rect, id: lined, alpha: *alpha * part };
+                let over = Cmd::Image { rect: *rect, id: lined, alpha: *alpha * part, radius: 0.0 };
                 list.cmds.insert(at + 1, over);
                 ground += 1;
             }
@@ -675,7 +679,7 @@ impl App {
             // A still backdrop has the arc of a list or not: the one goes
             // over to the other, under both pages.
             if let Some(was) = self.ghost_ground.get().filter(|was| backdrop.is_some_and(|now| now != *was)) {
-                list.cmds.insert(content, crate::draw::Cmd::Image { rect: Rect::new(0.0, 0.0, screen_w(), screen_h()), id: was, alpha: k });
+                list.cmds.insert(content, crate::draw::Cmd::Image { rect: Rect::new(0.0, 0.0, screen_w(), screen_h()), id: was, alpha: k, radius: 0.0 });
             }
         }
     }
@@ -756,7 +760,7 @@ impl App {
             .filter_map(crate::drum::arc_of)
             .flat_map(|arc| kinds.map(|kind| (arc, kind)))
             .filter(|(_, (_, k))| *k > 0.0)
-            .map(|((x, y, there), (id, k))| crate::draw::Cmd::Image { rect: Rect::new(x, y - side / 2.0, side, side), id, alpha: (there / dimmed).min(1.0) * k })
+            .map(|((x, y, there), (id, k))| crate::draw::Cmd::Image { rect: Rect::new(x, y - side / 2.0, side, side), id, alpha: (there / dimmed).min(1.0) * k, radius: 0.0 })
             .collect();
         list.cmds.splice(from..from, panes);
     }
@@ -768,7 +772,7 @@ impl App {
         let mut i = from;
         while i < list.cmds.len() {
             if let Some((ax, ay, there)) = crate::drum::arc_of(&list.cmds[i]) {
-                list.cmds.insert(i, crate::draw::Cmd::Image { rect: Rect::new(ax + x, ay + y, w, h), id: crate::motion::GLINT_ID, alpha: shown * there });
+                list.cmds.insert(i, crate::draw::Cmd::Image { rect: Rect::new(ax + x, ay + y, w, h), id: crate::motion::GLINT_ID, alpha: shown * there, radius: 0.0 });
                 i += 1;
             }
             i += 1;
@@ -841,9 +845,25 @@ impl App {
 
 }
 
-/// A cover in its place, its shape kept: the picture, a note where there is
-/// none, and the place alone while it is on its way. `ground` is the color of
-/// the place, which is seen through what is clear of a picture.
+/// What a large cover stands off the ground by, drawn before it: a faint line
+/// about it, and its shadow, of which a light screen has a second one close to
+/// it (CR300's c3-art-edge and c3-art-shadow). On black it needs neither.
+pub(crate) fn stand_off(list: &mut DrawList, style: &Style, rect: Rect, radius: f32) {
+    if style.id == style::ALL[style::BASIC_BLACK].id {
+        return;
+    }
+    let (line, soft, close) = if style.light { (0.1, (20.0, style.ink.alpha(0.16)), Some((2.0, style.ink.alpha(0.12)))) } else { (0.06, (22.0, Color::BLACK.alpha(0.45)), None) };
+    list.stroke(rect.grown(1.0), radius + 1.0, 1.0, style.ink.alpha(line));
+    list.shadow(rect, radius, 8.0 * 0.8, soft.0 * 0.8, soft.1);
+    if let Some((blur, color)) = close {
+        list.shadow(rect, radius, 0.8, blur * 0.8, color);
+    }
+}
+
+/// A cover in its place: the picture, a note where there is none, and the
+/// place alone while it is on its way. `ground` is the color of the place,
+/// which is seen through what is clear of a picture. (Covers are asked for as
+/// squares.)
 pub(crate) fn draw_cover(list: &mut DrawList, images: &Images, rect: Rect, radius: f32, ground: Color, cover: Cover) {
     if cover.now.here().is_none_or(|id| images.is_clear(id)) {
         list.fill(rect, radius, ground);
@@ -851,12 +871,7 @@ pub(crate) fn draw_cover(list: &mut DrawList, images: &Images, rect: Rect, radiu
     let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
     for (what, alpha) in [Some((cover.now, 1.0)), cover.before].into_iter().flatten() {
         match what {
-            Arrival::Here(id) => {
-                let (iw, ih) = images.get(id).map_or((1.0, 1.0), |i| (i.w as f32, i.h as f32));
-                let scale = (rect.w / iw).min(rect.h / ih);
-                let (w, h) = ((iw * scale).round(), (ih * scale).round());
-                list.image(Rect::new(rect.x + ((rect.w - w) / 2.0).round(), rect.y + ((rect.h - h) / 2.0).round(), w, h), id, alpha);
-            }
+            Arrival::Here(id) => list.cut_image(rect, radius, id, alpha),
             Arrival::Failed => crate::ring::draw_glyph(list, "Note", rect.w * 0.34, cx, cy, alpha),
             Arrival::Coming => {}
         }
@@ -866,7 +881,7 @@ pub(crate) fn draw_cover(list: &mut DrawList, images: &Images, rect: Rect, radiu
 /// Where the lyrics page's cover stands: higher than Info's, under a
 /// heading with no lines of its own.
 pub(crate) fn lyrics_cover() -> Rect {
-    Rect::new(21.0, crate::list::STATUS_H + crate::list::HEADING_H + 4.0, 112.0 * 0.8, 112.0 * 0.8)
+    Rect::new(21.0, crate::list::STATUS_H + crate::list::HEADING_H + 4.0, 112.0 * 0.8, 112.0 * 0.8).whole()
 }
 
 /// A cover on its way between two pages, `age` seconds after it set off.
@@ -936,7 +951,8 @@ impl App {
                 }
                 None => {
                     if let Some(id) = logo {
-                        list.image(Rect::new(left, (y + (row - side) / 2.0).round(), side, side), id, 1.0);
+                        // (Smaller there, and so are its corners.)
+                        list.cut_image(Rect::new(left, (y + (row - side) / 2.0).round(), side, side), 3.0 * 0.8, id, 1.0);
                     }
                 }
             }
@@ -968,7 +984,7 @@ impl App {
         let (mut x, right) = (21.0, SIDE_LIST_AT - 12.0);
         let logo = self.controlled().and_then(|z| self.service_logo(z)).map(|p| App::art_id(&p)).filter(|id| self.images.contains(*id));
         if let Some(id) = logo {
-            list.image(Rect::new(x, (mid - side / 2.0).round(), side, side), id, 1.0);
+            list.cut_image(Rect::new(x, (mid - side / 2.0).round(), side, side), LOGO_CORNER, id, 1.0);
             x += side + 8.0 * 0.8;
         }
         let line = fonts.fit(&words, look, right - x).into_owned();
@@ -1239,10 +1255,12 @@ impl App {
                 // its place there.
                 let at = match (screen.kind == Kind::Lyrics, self.cover_fly) {
                     (true, Some((true, age))) => fly(now::cover_rect(false), lyrics_cover(), age),
-                    _ => Rect::new(left, top, side, side),
+                    _ => Rect::new(left, top, side, side).whole(),
                 };
                 let from = list.cmds.len();
-                draw_cover(list, &self.images, at, 8.0 * 0.8, style.surface(style::surface::PLATE), art);
+                let radius = now::corner(at.w);
+                stand_off(list, style, at, radius);
+                draw_cover(list, &self.images, at, radius, style.surface(style::surface::PLATE), art);
                 if screen.kind == Kind::Lyrics {
                     self.cover_cmds.set(Some((from, list.cmds.len())));
                 }
@@ -1324,15 +1342,21 @@ impl App {
             // What the row has in its picture's place is here as well: as
             // large as the picture where it stands in for one that was named,
             // else the size of a mark.
-            let at = Rect::new(left, top, side, side);
+            let at = Rect::new(left, top, side, side).whole();
+            // An artist's is a circle here too, unless it would not come.
+            let round = entry.cut() == Cut::Round && thumb != Thumb::Stand(StandIn::Disc);
+            let radius = if round { at.w / 2.0 } else { LEFT_CORNER };
             match thumb {
-                Thumb::Picture(id) => list.image(at, id, 1.0),
+                Thumb::Picture(id) => list.cut_image(at, radius, id, 1.0),
+                // (A scene's music has its tile in the row alone.)
+                Thumb::Clear(id) if entry.cut() == Cut::Framed => list.cut_image(at, radius, id, 1.0),
+                Thumb::Stand(StandIn::Plain) if entry.cut() == Cut::Framed => {}
                 Thumb::Clear(id) => {
-                    list.fill(at, 9.0 * 0.8, style.surface(style::surface::PLATE));
-                    list.image(at, id, 1.0);
+                    list.fill(at, radius, style.surface(style::surface::PLATE));
+                    list.cut_image(at, radius, id, 1.0);
                 }
-                Thumb::Stand(stand) if entry.art.is_empty() && !stand.full() => stand.draw(list, fonts, style, mark_rect, 9.0 * 0.8, 1.0, 1.0),
-                Thumb::Stand(stand) => stand.draw(list, fonts, style, at, 9.0 * 0.8, 1.0, 1.0),
+                Thumb::Stand(stand) if entry.art.is_empty() && !stand.full() => stand.draw(list, fonts, style, mark_rect.whole(), LEFT_CORNER, 1.0, 1.0),
+                Thumb::Stand(stand) => stand.draw(list, fonts, style, at, radius, 1.0, 1.0),
                 Thumb::Kept => {}
             }
             Some(if entry.art.is_empty() && matches!(thumb, Thumb::Stand(stand) if !stand.full()) { mark_top + mark } else { side })

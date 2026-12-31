@@ -83,6 +83,15 @@ pub(super) fn cover_rect(stage: bool) -> Rect {
     }
 }
 
+/// How round a large cover's corners are, by its side: CR300's, at the sizes
+/// it has here on Info & Options and the lyrics page, in the menu's column,
+/// and on the stage. On its way from one to another it is between them.
+pub(super) fn corner(side: f32) -> f32 {
+    let [info, column, stage] = [(super::lyrics_cover().w, 8.0 / 112.0), (COLUMN_COVER, 10.0 / 168.0), (STAGE_COVER, 14.0 / 300.0)];
+    let (from, to) = if side < column.0 { (info, column) } else { (column, stage) };
+    mix(from.0 * from.1, to.0 * to.1, ((side - from.0) / (to.0 - from.0)).clamp(0.0, 1.0))
+}
+
 /// The line the menu's rows turn about, which its arc's mark is on.
 fn rail_y() -> f32 {
     let top = STATUS_H + crate::list::HEADING_H;
@@ -224,7 +233,8 @@ impl App {
 
     /// The cover in `rect`, or a television for a soundbar on TV.
     fn draw_cover(&self, list: &mut DrawList, style: &Style, rect: Rect, t: &Transport) {
-        let (radius, place) = ((rect.w * 0.045).round(), style.surface(style::surface::COVER));
+        let (radius, place) = (corner(rect.w), style.surface(style::surface::COVER));
+        super::stand_off(list, style, rect, radius);
         if t.source == "tv" {
             list.fill(rect, radius, place);
             crate::ring::draw_glyph(list, "Tv", rect.w * 0.29, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, 1.0);
@@ -336,7 +346,7 @@ impl App {
                 sx += 14.0 + 6.0 * k;
             }
             if let Some(id) = logo {
-                list.image(Rect::new(sx, (mid - logo_side / 2.0).round(), logo_side, logo_side), id, 1.0);
+                list.cut_image(Rect::new(sx.round(), (mid - logo_side / 2.0).round(), logo_side, logo_side), super::LOGO_CORNER, id, 1.0);
                 sx += logo_side + 8.0 * k;
             }
             let words = match (&station, stage) {

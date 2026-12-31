@@ -2,10 +2,12 @@
 
 //! The draw list as textured quads, for a GPU with one simple shader.
 //!
-//! Everything is a quad that samples a texture and multiplies it by a
-//! color. Glyphs and shape masks live in one atlas of coverage values;
-//! pictures have a texture each. The fragment shader does no arithmetic on
-//! texture coordinates, which is what a Mali-400, as in the Y2, needs.
+//! Everything samples a texture and multiplies it by a color. Glyphs and
+//! shape masks live in one atlas of coverage values; pictures have a texture
+//! each. Most of it is quads. A picture whose corners are cut round, and a
+//! large shape with small corners, are triangles that fade out over the last
+//! pixel of their edge. The fragment shader does no arithmetic on texture
+//! coordinates, which is what a Mali-400, as in the Y2, needs.
 //!
 //! This module only builds the vertices and says what to upload. The host
 //! owns the GL calls.
@@ -23,8 +25,13 @@ const DISC_SIZE: u32 = 64;
 const WHITE_SIZE: u32 = 4;
 /// Shapes up to this size are cached by size alone and drawn on whole
 /// pixels. Larger ones are rasterized where they stand, clipped to the
-/// screen.
+/// screen, if their corners are large as well, as a list's arc is. All others
+/// are triangles, and so are smaller ones that are broad both ways: the mask
+/// of a cover's ground would take much of the atlas, and as it goes from one
+/// page to another it would take one for each frame.
 const SMALL_SHAPE: f32 = 128.0;
+const SMALL_CORNER: f32 = 32.0;
+const BROAD_SHAPE: f32 = 48.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -40,7 +47,7 @@ pub enum Texture {
     Image(ImageId),
 }
 
-/// A run of vertices (six per quad) drawn with one texture.
+/// A run of vertices (three to a triangle) drawn with one texture.
 #[derive(Clone, Copy, Debug)]
 pub struct Batch {
     pub texture: Texture,
@@ -69,8 +76,15 @@ struct Slot {
 const NOWHERE: Slot = Slot { x: 0, y: 0, w: 0, h: 0 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MaskOf {
+    Fill,
+    Stroke,
+    Shadow,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct MaskKey {
-    stroke: bool,
+    of: MaskOf,
     /// Size, radius and stroke width in quarter pixels for small shapes;
     /// the bit patterns of the full geometry for large ones.
     geometry: [u32; 6],
@@ -224,10 +238,15 @@ impl Tessellator {
                     let uv = slot_uv(self.disc);
                     self.quad(Texture::Atlas, r, uv, [color; 4]);
                 }
-                Cmd::Image { rect, id, alpha } => {
+                Cmd::Image { rect, id, alpha, radius } => {
                     let tint = Color::WHITE.alpha(alpha);
-                    self.quad(Texture::Image(id), snap(rect), [0.0, 0.0, 1.0, 1.0], [tint; 4]);
+                    if radius < 0.05 {
+                        self.quad(Texture::Image(id), snap(rect), [0.0, 0.0, 1.0, 1.0], [tint; 4]);
+                    } else {
+                        self.rounded(Texture::Image(id), rect, radius, None, tint);
+                    }
                 }
+                Cmd::Shadow { rect, radius, drop, blur, color } => self.shadow(rect, radius, drop, blur, color)?,
                 Cmd::Glyph { x, y, key, color } => {
                     let slot = match self.glyphs.get(&key) {
                         Some(Slot { w: 0, .. }) => continue,
@@ -261,6 +280,10 @@ impl Tessellator {
 
     fn shape(&mut self, rect: Rect, radius: f32, stroke: Option<f32>, color: Color) -> Result<(), Full> {
         let small = rect.w.max(rect.h) <= SMALL_SHAPE;
+        if radius <= SMALL_CORNER && (!small || rect.w.min(rect.h) > BROAD_SHAPE) {
+            self.rounded(Texture::Atlas, rect, radius, stroke, color);
+            return Ok(());
+        }
         // Where the mask sits on screen, and the shape's place inside it.
         let (left, top, w, h, local) = if small {
             let local = Rect::new(0.0, 0.0, rect.w, rect.h);
@@ -278,7 +301,7 @@ impl Tessellator {
         let quarter = |v: f32| (v * 4.0).round() as u32;
         let width = stroke.unwrap_or(0.0);
         let key = MaskKey {
-            stroke: stroke.is_some(),
+            of: if stroke.is_some() { MaskOf::Stroke } else { MaskOf::Fill },
             geometry: if small {
                 [quarter(rect.w), quarter(rect.h), quarter(radius), quarter(width), 0, 0]
             } else {
@@ -303,6 +326,163 @@ impl Tessellator {
         };
         self.quad(Texture::Atlas, Rect::new(left, top, w, h), slot_uv(slot), [color; 4]);
         Ok(())
+    }
+
+    /// A rounded rectangle, or the outline just inside its edge, as triangles:
+    /// `shape::rounded` with no mask. Lines run around it, each so far inside
+    /// its edge as to have so much of the color, and from one to the next the
+    /// color comes or goes evenly, as that has it.
+    fn rounded(&mut self, texture: Texture, rect: Rect, radius: f32, stroke: Option<f32>, color: Color) {
+        let half = rect.w.min(rect.h) / 2.0;
+        if half <= 0.0 {
+            return;
+        }
+        // (What is thinner than a pixel has less than all of its color.)
+        let lines = match stroke {
+            None => vec![(-0.5, 0.0), (half.min(0.5), half.min(0.5) + 0.5)],
+            Some(width) if width <= 1.0 => vec![(-0.5, 0.0), (width / 2.0, width / 2.0 + 0.5), (width + 0.5, 0.0)],
+            Some(width) => vec![(-0.5, 0.0), (0.5, 1.0), (width - 0.5, 1.0), (width + 0.5, 0.0)],
+        };
+        let r = radius.min(half);
+        // So many to a corner that no line is off its arc by a tenth of a
+        // pixel.
+        let steps = (2.0 * r.sqrt()).ceil().max(1.0) as usize;
+        let white = self.white_uv();
+        let vertex = |x: f32, y: f32, share: f32| Vertex {
+            pos: [x, y],
+            uv: if texture == Texture::Atlas { [white[0], white[1]] } else { [(x - rect.x) / rect.w, (y - rect.y) / rect.h] },
+            color: [color.r, color.g, color.b, color.a * share],
+        };
+        let around = |&(inside, share): &(f32, f32)| -> Vec<Vertex> {
+            let (middle, round) = (r.max(inside).min(half), (r - inside).max(0.0));
+            let (left, top, right, bottom) = (rect.x + middle, rect.y + middle, rect.x + rect.w - middle, rect.y + rect.h - middle);
+            let corners = [(right, bottom), (left, bottom), (left, top), (right, top)];
+            let at = |step: usize| {
+                let (sin, cos) = (step as f32 / steps as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+                (cos * round, sin * round)
+            };
+            let turns = corners.iter().enumerate().flat_map(|(corner, middle)| (0..=steps).map(move |step| (corner, middle, step)));
+            turns
+                .map(|(corner, &(x, y), step)| {
+                    let (a, b) = at(step);
+                    let (dx, dy) = [(a, b), (-b, a), (-a, -b), (b, -a)][corner];
+                    vertex(x + dx, y + dy, share)
+                })
+                .collect()
+        };
+        let lines: Vec<(f32, Vec<Vertex>)> = lines.iter().map(|line| (line.1, around(line))).collect();
+        let next = |n: usize| (n + 1) % (4 * (steps + 1));
+        for pair in lines.windows(2) {
+            let (out, inside) = (&pair[0].1, &pair[1].1);
+            for n in 0..out.len() {
+                self.triangle(texture, [out[n], out[next(n)], inside[n]]);
+                self.triangle(texture, [inside[n], out[next(n)], inside[next(n)]]);
+            }
+        }
+        if let (None, Some((share, edge))) = (stroke, lines.last()) {
+            let middle = vertex(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, *share);
+            for n in 0..edge.len() {
+                self.triangle(texture, [middle, edge[n], edge[next(n)]]);
+            }
+        }
+    }
+
+    /// What a rounded rectangle casts on the ground about it. All corners of
+    /// a shadow are alike, and its sides are the same all along, so its mask
+    /// is that of one corner.
+    fn shadow(&mut self, rect: Rect, radius: f32, drop: f32, blur: f32, color: Color) -> Result<(), Full> {
+        // A corner takes this much of its shape, from where there is nothing
+        // of the shadow to where there is all of it; a small shape has its
+        // middle before that. In a soft one the points of the mask may be
+        // further apart, and its corners as round as another cover's nearly
+        // are: a cover on its way then needs few masks.
+        let reach = shape::shadow_reach(blur);
+        let (apart, steps) = if blur < 8.0 { (0.5, 4.0) } else { ((blur / 8.0).floor(), 1.0) };
+        let (radius, side) = ((radius * steps).round() / steps, rect.w.min(rect.h));
+        let corner = reach + (reach + radius).min(side / 2.0);
+        let points = (corner / apart).ceil() as u32 + 1;
+        let quarter = |v: f32| (v * 4.0).round() as u32;
+        let key = MaskKey { of: MaskOf::Shadow, geometry: [quarter(corner), quarter(radius), quarter(blur), 0, 0, 0] };
+        let slot = match self.masks.get(&key) {
+            Some(slot) => *slot,
+            None => {
+                let slot = self.shelves.take(points, points).ok_or(Full)?;
+                let square = Rect::new(reach, reach, 2.0 * (corner - reach), 2.0 * (corner - reach));
+                let along: Vec<f32> = (0..points).map(|n| n as f32 * apart).collect();
+                let data = shape::shadow(&along, &along, square, radius, blur).into_iter().map(|there| (there * 255.0 + 0.5) as u8).collect();
+                self.uploads.push(Upload { x: slot.x, y: slot.y, w: points, h: points, data });
+                self.masks.insert(key, slot);
+                slot
+            }
+        };
+        // Its columns and rows: a corner, what is between two of them, and a
+        // corner the other way around; and where they are in the mask, whose
+        // points are in the middle of its texels.
+        let all = Rect { y: rect.y + drop, ..rect }.grown(reach);
+        let texel = |start: u32, away: f32| (start as f32 + 0.5 + away / apart) / ATLAS_SIZE as f32;
+        let cuts = |from: f32, long: f32, start: u32| {
+            let (none, whole) = (texel(start, 0.0), texel(start, corner));
+            [(from, from + corner, none, whole), (from + corner, from + long - corner, whole, whole), (from + long - corner, from + long, whole, none)]
+        };
+        let (columns, rows) = (cuts(all.x, all.w, slot.x), cuts(all.y, all.h, slot.y));
+        // Only about the shape that casts it, on its four sides: under it no
+        // shadow is seen, and as a page fades none may show through.
+        let hidden = shape::hides(rect, radius);
+        let (left, top, right, bottom) = (all.x, all.y, all.x + all.w, all.y + all.h);
+        let (inner_right, inner_bottom) = (hidden.x + hidden.w, hidden.y + hidden.h);
+        let clip = self.clip;
+        for side in [[left, top, right, hidden.y], [left, inner_bottom, right, bottom], [left, hidden.y, hidden.x, inner_bottom], [inner_right, hidden.y, right, inner_bottom]] {
+            self.clip = Some(clip.map_or(side, |clip| [side[0].max(clip[0]), side[1].max(clip[1]), side[2].min(clip[2]), side[3].min(clip[3])]));
+            for (y0, y1, v0, v1) in rows {
+                for (x0, x1, u0, u1) in columns {
+                    self.quad(Texture::Atlas, Rect::new(x0, y0, x1 - x0, y1 - y0), [u0, v0, u1, v1], [color; 4]);
+                }
+            }
+        }
+        self.clip = clip;
+        Ok(())
+    }
+
+    /// One triangle, or what is left of it inside the clip.
+    fn triangle(&mut self, texture: Texture, corners: [Vertex; 3]) {
+        let Some([left, top, right, bottom]) = self.clip else { return self.push(texture, &corners) };
+        let sides = [(0, left, 1.0), (1, top, 1.0), (0, right, -1.0), (1, bottom, -1.0)];
+        let inside = |v: &Vertex, (axis, edge, way): (usize, f32, f32)| (v.pos[axis] - edge) * way;
+        if sides.iter().all(|side| corners.iter().all(|v| inside(v, *side) >= 0.0)) {
+            return self.push(texture, &corners);
+        }
+        let mut shape = corners.to_vec();
+        for side in sides {
+            let whole = std::mem::take(&mut shape);
+            for (n, a) in whole.iter().enumerate() {
+                let b = &whole[(n + 1) % whole.len()];
+                let (from, to) = (inside(a, side), inside(b, side));
+                if from >= 0.0 {
+                    shape.push(*a);
+                }
+                if (from >= 0.0) != (to >= 0.0) {
+                    let t = from / (from - to);
+                    let mix = |a: f32, b: f32| a + (b - a) * t;
+                    shape.push(Vertex {
+                        pos: std::array::from_fn(|i| mix(a.pos[i], b.pos[i])),
+                        uv: std::array::from_fn(|i| mix(a.uv[i], b.uv[i])),
+                        color: std::array::from_fn(|i| mix(a.color[i], b.color[i])),
+                    });
+                }
+            }
+        }
+        for n in 2..shape.len() {
+            self.push(texture, &[shape[0], shape[n - 1], shape[n]]);
+        }
+    }
+
+    fn push(&mut self, texture: Texture, vertices: &[Vertex]) {
+        let (first, count) = (self.vertices.len() as u32, vertices.len() as u32);
+        self.vertices.extend_from_slice(vertices);
+        match self.batches.last_mut() {
+            Some(batch) if batch.texture == texture => batch.count += count,
+            _ => self.batches.push(Batch { texture, first, count }),
+        }
     }
 
     /// Two triangles. `uv` is left, top, right, bottom; `colors` are the
@@ -336,17 +516,12 @@ impl Tessellator {
                 )
             }
         };
-        let first = self.vertices.len() as u32;
         let corner = |x: f32, y: f32, u: f32, v: f32, c: Color| Vertex { pos: [x, y], uv: [u, v], color: [c.r, c.g, c.b, c.a] };
         let tl = corner(r.x, r.y, uv[0], uv[1], colors[0]);
         let tr = corner(r.x + r.w, r.y, uv[2], uv[1], colors[1]);
         let bl = corner(r.x, r.y + r.h, uv[0], uv[3], colors[2]);
         let br = corner(r.x + r.w, r.y + r.h, uv[2], uv[3], colors[3]);
-        self.vertices.extend_from_slice(&[tl, tr, bl, bl, tr, br]);
-        match self.batches.last_mut() {
-            Some(batch) if batch.texture == texture => batch.count += 6,
-            _ => self.batches.push(Batch { texture, first, count: 6 }),
-        }
+        self.push(texture, &[tl, tr, bl, bl, tr, br]);
     }
 }
 
@@ -382,41 +557,102 @@ mod tests {
         app
     }
 
-    /// Draw the tessellated frame the way the GPU would: nearest texel,
-    /// straight alpha. Only the atlas is sampled; pictures are skipped.
-    fn render(t: &Tessellator, atlas: &[u8]) -> Vec<[f32; 3]> {
+    /// Draw the tessellated frame the way the GPU would: each pixel whose
+    /// middle is in a triangle, once where two of them meet, with textures
+    /// read between their points.
+    fn render(t: &Tessellator, atlas: &[u8], images: &Images) -> Vec<[f32; 3]> {
         let (w, h) = (crate::screen().0 as usize, crate::screen().1 as usize);
         let mut out = vec![[0.0f32; 3]; w * h];
-        // Pictures are left out here as the software side leaves them out.
-        let atlas_quads = t.batches.iter().filter(|b| matches!(b.texture, Texture::Atlas)).flat_map(|b| (b.first as usize..(b.first + b.count) as usize).step_by(6));
-        for quad in atlas_quads.map(|first| &t.vertices[first..first + 6]) {
-            let (tl, tr, bl) = (quad[0], quad[1], quad[2]);
-            let (x0, y0, x1, y1) = (tl.pos[0], tl.pos[1], tr.pos[0], bl.pos[1]);
-            for y in (y0.floor().max(0.0) as usize)..(y1.ceil().min(h as f32) as usize) {
-                for x in (x0.floor().max(0.0) as usize)..(x1.ceil().min(w as f32) as usize) {
-                    let fx = (x as f32 + 0.5 - x0) / (x1 - x0);
-                    let fy = (y as f32 + 0.5 - y0) / (y1 - y0);
-                    if !(0.0..1.0).contains(&fx) || !(0.0..1.0).contains(&fy) {
-                        continue;
-                    }
-                    let u = tl.uv[0] + (tr.uv[0] - tl.uv[0]) * fx;
-                    let v = tl.uv[1] + (bl.uv[1] - tl.uv[1]) * fy;
-                    let tx = ((u * ATLAS_SIZE as f32) as usize).min(ATLAS_SIZE as usize - 1);
-                    let ty = ((v * ATLAS_SIZE as f32) as usize).min(ATLAS_SIZE as usize - 1);
-                    let coverage = atlas[ty * ATLAS_SIZE as usize + tx] as f32 / 255.0;
-                    let mut c = [0.0f32; 4];
-                    for i in 0..4 {
-                        c[i] = tl.color[i] + (bl.color[i] - tl.color[i]) * fy;
-                    }
-                    let a = c[3] * coverage;
-                    let p = &mut out[y * w + x];
-                    for i in 0..3 {
-                        p[i] += (c[i] - p[i]) * a;
+        for batch in &t.batches {
+            let image = match batch.texture {
+                Texture::Atlas => None,
+                Texture::Image(id) => match images.get(id) {
+                    Some(image) => Some(image),
+                    None => continue,
+                },
+            };
+            let (tw, th) = image.map_or((ATLAS_SIZE, ATLAS_SIZE), |i| (i.w, i.h));
+            let texel = |x: i64, y: i64| -> [f32; 4] {
+                let at = y.clamp(0, th as i64 - 1) as usize * tw as usize + x.clamp(0, tw as i64 - 1) as usize;
+                image.map_or_else(|| [1.0, 1.0, 1.0, atlas[at] as f32 / 255.0], |i| std::array::from_fn(|c| i.rgba[at * 4 + c] as f32 / 255.0))
+            };
+            for triangle in t.vertices[batch.first as usize..(batch.first + batch.count) as usize].chunks_exact(3) {
+                let (a, mut b, mut c) = (triangle[0], triangle[1], triangle[2]);
+                // In whole parts of a pixel, as a GPU has them: where two
+                // triangles meet, each point is then in one of them.
+                const PARTS: i64 = 256;
+                let place = |v: &Vertex| v.pos.map(|p| (p * PARTS as f32).round() as i64);
+                // How far a point is to one side of the line between two.
+                let side = |from: [i64; 2], to: [i64; 2], x: i64, y: i64| (to[0] - from[0]) * (y - from[1]) - (to[1] - from[1]) * (x - from[0]);
+                let mut area = side(place(&a), place(&b), place(&c)[0], place(&c)[1]);
+                if area < 0 {
+                    std::mem::swap(&mut b, &mut c);
+                    area = -area;
+                }
+                if area == 0 {
+                    continue;
+                }
+                let at = [place(&a), place(&b), place(&c)];
+                // Of a pixel's middle that is right on an edge: the one triangle
+                // has it whose left or upper edge that is.
+                let has = |from: [i64; 2], to: [i64; 2], d: i64| d > 0 || (d == 0 && (to[1] < from[1] || (to[1] == from[1] && to[0] > from[0])));
+                let reach = |i: usize, end: usize| {
+                    let (first, last) = (at.iter().map(|p| p[i]).min().unwrap(), at.iter().map(|p| p[i]).max().unwrap());
+                    (first.div_euclid(PARTS).max(0) as usize)..((last.div_euclid(PARTS) + 1).clamp(0, end as i64) as usize)
+                };
+                for y in reach(1, h) {
+                    for x in reach(0, w) {
+                        let (px, py) = (x as i64 * PARTS + PARTS / 2, y as i64 * PARTS + PARTS / 2);
+                        let (of_a, of_b, of_c) = (side(at[1], at[2], px, py), side(at[2], at[0], px, py), side(at[0], at[1], px, py));
+                        if !(has(at[1], at[2], of_a) && has(at[2], at[0], of_b) && has(at[0], at[1], of_c)) {
+                            continue;
+                        }
+                        let share = [of_a, of_b, of_c].map(|of| of as f32 / area as f32);
+                        let mix = |of: fn(&Vertex, usize) -> f32, i: usize| of(&a, i) * share[0] + of(&b, i) * share[1] + of(&c, i) * share[2];
+                        let (u, v) = (mix(|v, i| v.uv[i], 0) * tw as f32 - 0.5, mix(|v, i| v.uv[i], 1) * th as f32 - 0.5);
+                        let (u0, v0) = (u.floor(), v.floor());
+                        let [near, right, under, across] = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| texel(u0 as i64 + i, v0 as i64 + j));
+                        let read = |i: usize| {
+                            let (top, bottom) = (near[i] + (right[i] - near[i]) * (u - u0), under[i] + (across[i] - under[i]) * (u - u0));
+                            top + (bottom - top) * (v - v0)
+                        };
+                        let of = |i: usize| mix(|v, i| v.color[i], i) * read(i);
+                        let there = of(3);
+                        let p = &mut out[y * w + x];
+                        for (i, p) in p.iter_mut().enumerate() {
+                            *p += (of(i) - *p) * there;
+                        }
                     }
                 }
             }
         }
         out
+    }
+
+    /// How far the two ways of drawing a list are apart: over the whole
+    /// screen, and where they are furthest.
+    fn apart(list: &DrawList, fonts: &Fonts, images: &Images) -> (f64, f32) {
+        let (w, h) = crate::screen();
+        let mut canvas = Canvas::new(w, h);
+        canvas.draw(list, fonts, images);
+        let mut t = Tessellator::new();
+        let mut atlas = vec![0u8; (ATLAS_SIZE * ATLAS_SIZE) as usize];
+        t.build(list, fonts);
+        assert!(t.reset, "the first frame starts the atlas");
+        apply(&t, &mut atlas);
+        let drawn = render(&t, &atlas, images);
+        let (mut total, mut worst) = (0.0f64, 0.0f32);
+        for y in 0..h {
+            for x in 0..w {
+                let rgb = canvas.rgb(x, y);
+                for (i, shift) in [16, 8, 0].iter().enumerate() {
+                    let diff = (((rgb >> shift) & 0xff) as f32 / 255.0 - drawn[(y * w + x) as usize][i]).abs();
+                    total += diff as f64;
+                    worst = worst.max(diff);
+                }
+            }
+        }
+        (total / (w * h * 3) as f64, worst)
     }
 
     fn apply(t: &Tessellator, atlas: &mut Vec<u8>) {
@@ -432,8 +668,8 @@ mod tests {
     }
 
     #[test]
-    fn quads_match_the_software_picture() {
-        // A dark ground and a light one; a picture in motion is an image, which this skips.
+    fn the_players_picture_is_the_software_one() {
+        // On a dark ground and on a light one.
         let light = crate::style::ALL.iter().position(|s| s.light && s.motion.is_none()).unwrap();
         for style in [crate::style::BASIC_BLACK, light] {
             let mut app = sample_app(style);
@@ -441,36 +677,107 @@ mod tests {
             let mut fonts = Fonts::new();
             let mut list = DrawList::default();
             app.draw(&mut list, &mut fonts);
-
-            let mut canvas = Canvas::new(crate::screen().0, crate::screen().1);
-            canvas.draw(&list, &fonts, &Images::default());
-
-            let mut t = Tessellator::new();
-            let mut atlas = vec![0u8; (ATLAS_SIZE * ATLAS_SIZE) as usize];
-            t.build(&list, &fonts);
-            assert!(t.reset, "the first frame starts the atlas");
-            apply(&t, &mut atlas);
-            let quads = render(&t, &atlas);
-
-            let mut total = 0.0f64;
-            let mut worst = 0.0f32;
-            let (sw, sh) = crate::screen();
-            for y in 0..sh {
-                for x in 0..sw {
-                    let rgb = canvas.rgb(x, y);
-                    let p = quads[(y * sw + x) as usize];
-                    for (i, shift) in [16, 8, 0].iter().enumerate() {
-                        let want = ((rgb >> shift) & 0xff) as f32 / 255.0;
-                        let diff = (want - p[i]).abs();
-                        total += diff as f64;
-                        worst = worst.max(diff);
-                    }
-                }
-            }
-            let mean = total / (sw * sh * 3) as f64;
+            let (mean, worst) = apart(&list, &fonts, &app.images);
             assert!(mean < 0.004, "style {style}: mean difference {mean}");
             assert!(worst < 0.6, "style {style}: worst difference {worst}");
         }
+    }
+
+    /// A picture whose colors go from one side to the other.
+    fn colors(images: &mut Images) -> ImageId {
+        let side = 64;
+        let rgba = (0..side * side).flat_map(|i| [(i % side * 4) as u8, (i / side * 4) as u8, 90, 255]).collect();
+        images.insert(7, crate::image::Image { w: side, h: side, rgba });
+        7
+    }
+
+    #[test]
+    fn what_is_cut_round_is_the_same_on_the_player() {
+        let mut images = Images::default();
+        let id = colors(&mut images);
+        // On whole pixels, and on its way between two pages.
+        for at in [Rect::new(20.0, 48.0, 220.0, 220.0), Rect::new(30.3, 51.7, 171.4, 171.4), Rect::new(21.0, 102.0, 99.0, 99.0), Rect::new(24.0, 90.0, 32.0, 32.0)] {
+            for radius in [4.0, 10.3, at.w / 2.0] {
+                let mut list = DrawList::default();
+                list.gradient(Rect::new(0.0, 0.0, 480.0, 360.0), Color::rgb(0x204060), Color::rgb(0xe0d8c8));
+                list.cut_image(at, radius, id, 0.9);
+                let (mean, worst) = apart(&list, &Fonts::new(), &images);
+                assert!(mean < 0.0015 && worst < 0.08, "{at:?} by {radius}: {mean} and {worst}");
+            }
+        }
+        // The large shapes that are drawn without a mask, thin and wide ones
+        // among them, and a pane that is broad but small.
+        for (at, radius, width) in [
+            (Rect::new(19.0, 47.0, 222.0, 222.0), 11.3, Some(1.0)),
+            (Rect::new(40.2, 60.6, 210.5, 40.0), 6.0, Some(1.0)),
+            (Rect::new(40.0, 60.0, 210.0, 40.0), 6.0, Some(2.5)),
+            (Rect::new(20.0, 300.4, 301.7, 4.0), 2.0, None),
+            (Rect::new(20.0, 300.0, 300.0, 0.6), 0.3, None),
+            (Rect::new(12.0, 60.0, 240.0, 180.0), 8.0, None),
+            (Rect::new(12.0, 60.0, 61.0, 61.0), 7.2, None),
+        ] {
+            let mut list = DrawList::default();
+            match width {
+                Some(width) => list.stroke(at, radius, width, Color::WHITE),
+                None => list.fill(at, radius, Color::WHITE),
+            }
+            let (mean, worst) = apart(&list, &Fonts::new(), &images);
+            assert!(mean < 0.0015 && worst < 0.1, "{at:?} by {radius}, {width:?}: {mean} and {worst}");
+        }
+    }
+
+    #[test]
+    fn what_is_cut_round_stays_inside_the_clip() {
+        let mut images = Images::default();
+        let id = colors(&mut images);
+        let mut list = DrawList::default();
+        list.clip(Some(Rect::new(40.0, 60.0, 120.0, 90.0)));
+        list.shadow(Rect::new(30.0, 80.0, 100.0, 100.0), 8.0, 6.4, 17.6, Color::WHITE.alpha(0.5));
+        list.cut_image(Rect::new(30.0, 80.0, 100.0, 100.0), 30.0, id, 1.0);
+        list.clip(None);
+        list.cut_image(Rect::new(200.0, 80.0, 100.0, 100.0), 30.0, id, 1.0);
+        let (mean, worst) = apart(&list, &Fonts::new(), &images);
+        assert!(mean < 0.0015 && worst < 0.08, "{mean} and {worst}");
+    }
+
+    #[test]
+    fn a_shadow_is_the_same_on_the_player() {
+        // A large cover's, dark and light, a small one's, and one of a shape
+        // that is smaller than its shadow is soft.
+        for (at, radius, drop, blur) in [
+            (Rect::new(60.0, 48.0, 220.0, 220.0), 10.3, 6.4, 17.6),
+            (Rect::new(60.0, 48.0, 220.0, 220.0), 10.3, 0.8, 1.6),
+            (Rect::new(60.4, 70.2, 90.0, 90.0), 6.4, 6.4, 16.0),
+            (Rect::new(60.0, 70.0, 40.0, 40.0), 4.0, 6.4, 17.6),
+        ] {
+            let mut list = DrawList::default();
+            list.shadow(at, radius, drop, blur, Color::WHITE);
+            let (mean, worst) = apart(&list, &Fonts::new(), &Images::default());
+            assert!(mean < 0.0015 && worst < 0.03, "{at:?}, {blur}: {mean} and {worst}");
+        }
+    }
+
+    #[test]
+    fn a_cover_on_its_way_takes_no_room_in_the_atlas() {
+        let mut images = Images::default();
+        let id = colors(&mut images);
+        let mut t = Tessellator::new();
+        t.uploaded();
+        let mut texels = 0;
+        for step in 0..30 {
+            let side = 120.0 + 100.0 * step as f32 / 29.0;
+            let at = Rect::new(20.5, 48.2, side, side);
+            let mut list = DrawList::default();
+            let radius = 7.1 + 3.2 * step as f32 / 29.0;
+            crate::view::stand_off(&mut list, &crate::style::ALL[crate::style::RUNNING_NEON], at, radius);
+            list.fill(at, radius, Color::WHITE);
+            list.cut_image(at, radius, id, 1.0);
+            t.build(&list, &Fonts::new());
+            assert!(!t.reset);
+            texels += t.uploads.iter().map(|up| up.data.len()).sum::<usize>();
+            t.uploaded();
+        }
+        assert!(texels > 0 && texels < 10_000, "{texels}");
     }
 
     #[test]

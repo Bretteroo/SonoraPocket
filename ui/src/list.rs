@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 use crate::color::Color;
 use crate::draw::{DrawList, Rect};
-use crate::drum::{Drum, Mark, Row, Thumb, BASELINE_SHIFT};
+use crate::drum::{Cut, Drum, Mark, Row, Thumb, BASELINE_SHIFT};
 use crate::image::{Arrival, ImageId, Images};
 use crate::model::Item;
 use crate::stand_in::StandIn;
@@ -863,8 +863,9 @@ pub struct Entry {
     pub detail: String,
     pub value: String,
     pub mark: Mark,
-    /// A backend path for the row's picture, or empty.
+    /// A backend path for the row's picture, or empty; and how it is cut.
     pub art: String,
+    pub cut: Cut,
     pub action: Action,
     pub dim: bool,
     /// A style's chip before the title: its index.
@@ -927,7 +928,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn new(title: impl Into<String>, action: Action) -> Entry {
-        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), action, dim: false, chip: None, picture: None, stencil: None, glyph: None, bare: false, stand: None, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, old: false, say: String::new(), waits: false }
+        Entry { title: title.into(), detail: String::new(), value: String::new(), mark: Mark::None, art: String::new(), cut: Cut::Cover, action, dim: false, chip: None, picture: None, stencil: None, glyph: None, bare: false, stand: None, glyph_lit: false, lit: false, go: false, bar: None, held: false, trail_picture: None, initials: String::new(), parts: Vec::new(), endless: false, note: String::new(), note_glyph: false, head: false, hole: false, old: false, say: String::new(), waits: false }
     }
 
     /// What is waited for, until it comes.
@@ -988,6 +989,17 @@ impl Entry {
             (Arrival::Failed, Some(_)) => Some(Thumb::Stand(StandIn::Disc)),
             (Arrival::Failed, None) => None,
         }
+    }
+
+    /// How what is there is cut.
+    pub fn cut(&self) -> Cut {
+        if self.picture.is_some() { Cut::Whole } else { self.cut }
+    }
+
+    /// The row with its service's logo, if that has one.
+    pub fn logo(mut self, art: String) -> Entry {
+        (self.art, self.cut) = (art, Cut::Logo);
+        self
     }
 
     /// The row with what stands in for the picture it lacks.
@@ -1689,7 +1701,8 @@ impl ListScreen {
         let entries = if self.loading && self.entries.is_empty() && self.message.is_empty() { std::slice::from_ref(&wait) } else { &self.entries };
         let row = |i: usize| {
             let e = &entries[i];
-            let thumb = self.pictured(e).thumb(images, &art);
+            let pictured = self.pictured(e);
+            let thumb = pictured.thumb(images, &art);
             // What stands at a row's head where it has no picture, or one
             // that would not come.
             let bare = thumb.is_none();
@@ -1702,6 +1715,7 @@ impl ListScreen {
                 mark: if e.mark == Mark::Opens && (!e.value.is_empty() || matches!(self.kind, Kind::NowMenu | Kind::Music)) { Mark::None } else { e.mark },
                 value: &e.value,
                 thumb,
+                cut: pictured.cut(),
                 glyph: e.glyph.filter(|_| bare),
                 stencil: e.stencil,
                 glyph_lit: e.glyph_lit,

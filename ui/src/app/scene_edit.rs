@@ -336,7 +336,7 @@ impl App {
                 let now = groups.get(*g).map(|x| text(&x["play"], "uri")).unwrap_or_default();
                 self.scene_music.iter().enumerate().map(|(i, item)| {
                     let mut row = Entry::new(item.title.clone(), change(SceneChange::PlayItem(*g, i))).check(!now.is_empty() && item.uri == now);
-                    row.art = item.art.clone();
+                    (row.art, row.cut) = (item.art.clone(), Cut::Framed);
                     // Only a row that names a picture has a place for one.
                     row.stand = (!item.art.is_empty()).then_some(StandIn::Plain);
                     row

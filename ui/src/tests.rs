@@ -4832,7 +4832,7 @@ fn lit_arcs(app: &App, fonts: &mut Fonts) -> Vec<(f32, Option<(f32, f32)>)> {
         .filter_map(|i| {
             let (x, ..) = crate::drum::arc_of(&frame.cmds[i])?;
             let light = i.checked_sub(1).and_then(|b| match frame.cmds[b] {
-                crate::draw::Cmd::Image { rect, id: crate::motion::GLINT_ID, alpha } => Some((rect.x, alpha)),
+                crate::draw::Cmd::Image { rect, id: crate::motion::GLINT_ID, alpha, .. } => Some((rect.x, alpha)),
                 _ => None,
             });
             Some((x, light))

@@ -114,6 +114,10 @@ pub(crate) fn is_rail(cmd: &crate::draw::Cmd) -> bool {
 const LEFT_PAD: f32 = 22.0 * SCALE;
 const RIGHT_PAD: f32 = 30.0 * SCALE;
 const ART: f32 = 40.0 * SCALE;
+const ART_CORNER: f32 = 5.0 * SCALE;
+/// A service's logo in that place.
+const LOGO: f32 = 34.0 * SCALE;
+const LOGO_CORNER: f32 = 6.0 * SCALE;
 const GAP: f32 = 14.0 * SCALE;
 const TITLE: f32 = 23.0 * SCALE;
 /// The sizes tried for a title too long for its row, on up to two lines.
@@ -187,14 +191,32 @@ pub enum Thumb {
     Kept,
 }
 
+/// How the picture at a row's head is cut, and how much of its place it has
+/// (CR300's).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cut {
+    /// A cover: its corners are a little round.
+    #[default]
+    Cover,
+    /// An artist: a circle.
+    Round,
+    /// A service's logo: smaller than a cover, its corners rounder.
+    Logo,
+    /// A piece of music for a scene: a logo's size, on a tile.
+    Framed,
+    /// One that is drawn here, such as a room's icon: as it is.
+    Whole,
+}
+
 pub struct Row<'a> {
     pub title: &'a str,
     pub detail: &'a str,
     pub mark: Mark,
     /// A short value at the right edge, such as "On".
     pub value: &'a str,
-    /// A picture before the text, or what stands in for it.
+    /// A picture before the text, or what stands in for it, and its cut.
     pub thumb: Option<Thumb>,
+    pub cut: Cut,
     /// CR300's glyph before the text, where there is no picture: its index
     /// in `row_glyph`.
     pub glyph: Option<usize>,
@@ -533,13 +555,29 @@ fn draw_row(list: &mut DrawList, fonts: &mut Fonts, style: &Style, row: &Row, at
     } else if let Some(thumb) = row.thumb {
         let size = (ART * s).round();
         let rect = Rect::new(x(left).round(), (at.cy - size / 2.0).round(), size, size);
-        match thumb {
-            Thumb::Picture(id) => list.image(rect, id, fade),
-            Thumb::Clear(id) => {
-                list.fill(rect, 4.0 * s, style.surface(surface::DEFART).fade(fade));
-                list.image(rect, id, fade);
+        let corner = if row.cut == Cut::Round { size / 2.0 } else { ART_CORNER * s };
+        let picture = |list: &mut DrawList, id: ImageId| match row.cut {
+            Cut::Cover | Cut::Round => list.cut_image(rect, corner, id, fade),
+            Cut::Logo | Cut::Framed => {
+                let logo = (LOGO * s).round();
+                let at = Rect::new((rect.x + (size - logo) / 2.0).round(), (rect.y + (size - logo) / 2.0).round(), logo, logo);
+                list.cut_image(at, LOGO_CORNER * s, id, fade);
             }
-            Thumb::Stand(stand) => stand.draw(list, fonts, style, rect, 4.0 * s, s, fade),
+            Cut::Whole => list.image(rect, id, fade),
+        };
+        if row.cut == Cut::Framed && thumb != Thumb::Stand(StandIn::Disc) {
+            list.fill(rect, corner, style.surface(surface::TILE).fade(fade));
+        }
+        match thumb {
+            Thumb::Picture(id) => picture(list, id),
+            Thumb::Clear(id) => {
+                if row.cut != Cut::Framed {
+                    list.fill(rect, corner, style.surface(surface::DEFART).fade(fade));
+                }
+                picture(list, id);
+            }
+            Thumb::Stand(StandIn::Plain) if row.cut == Cut::Framed => {}
+            Thumb::Stand(stand) => stand.draw(list, fonts, style, rect, corner, s, fade),
             Thumb::Kept => {}
         }
         left += ART + GAP;
