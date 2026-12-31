@@ -22,6 +22,7 @@ mod pages;
 mod parity;
 mod pictures;
 mod places;
+mod playlist_edit;
 mod reach;
 mod search;
 mod sending;

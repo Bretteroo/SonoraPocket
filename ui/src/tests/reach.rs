@@ -958,3 +958,37 @@ fn levels(state: &State) -> Vec<(String, i32, i32, bool, bool, String)> {
     rooms.sort();
     rooms
 }
+
+#[test]
+fn what_waits_behind_a_change_is_not_sent_late() {
+    use super::playlist_edit::{choose, editing, page, sent};
+    let reply = |app: &mut App, token, body: String| app.event(Event::Reply { token, result: Ok(body) });
+    let mut app = on_wifi();
+    editing(&mut app, &["tide", "reef", "cove", "dune", "moss"]);
+    sent(&mut app);
+    choose(&mut app, 4, "Move Up");
+    let first = sent(&mut app).change("move-track 5 to 4");
+    choose(&mut app, 0, "Remove Song");
+    sent(&mut app).nothing();
+    // The player sleeps, and the first is answered for as it wakes.
+    let look = wake(&mut app);
+    reply(&mut app, first, "{}".into());
+    assert_eq!((app.toast.as_str(), titles(&app)[0]), (app.t(Key::NoticeNetwork), "tide"));
+    app.set_wifi(on(look));
+    let mut reads = 0;
+    for _ in 0..80 {
+        app.tick(0.1);
+        for request in app.take_requests() {
+            match request {
+                Request::PostFor { token, path, .. } if path.ends_with("/refresh") => read_answer(&mut app, token, &path),
+                Request::Get { token, path } if path.starts_with("/api/browse?object_id=SQ") => {
+                    reads += 1;
+                    reply(&mut app, token, page(&["tide", "reef", "cove", "moss", "dune"], 0));
+                }
+                Request::Get { .. } | Request::Art { .. } => {}
+                late => panic!("{late:?}"),
+            }
+        }
+    }
+    assert_eq!((reads, titles(&app)[..5].to_vec()), (1, vec!["tide", "reef", "cove", "moss", "dune"]));
+}

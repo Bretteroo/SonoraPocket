@@ -7,13 +7,13 @@ use crate::image::Arrival;
 use crate::list::{Entry, ListScreen};
 
 /// A page of a hundred of the 250 songs of something, from `start`.
-fn songs(start: usize) -> String {
+pub(super) fn songs(start: usize) -> String {
     let rows: Vec<String> = (start..250.min(start + 100)).map(|n| format!(r#"{{"id": "t{n}", "title": "Song {n}", "item_type": "track", "uri": "x-sample:t{n}"}}"#)).collect();
     format!(r#"{{"start": {start}, "returned": {}, "total": 250, "items": [{}]}}"#, rows.len(), rows.join(","))
 }
 
 /// The one read of the page on top that is under way, and where it begins.
-fn asked(app: &mut App) -> Option<(u64, usize)> {
+pub(super) fn asked(app: &mut App) -> Option<(u64, usize)> {
     let reads: Vec<(u64, usize)> = app.take_requests().into_iter().filter_map(|r| match r {
         Request::Get { token, path } if path.contains("count=100") => {
             let of = |name: &str| path.split(name).nth(1).map(|rest| rest.split('&').next().unwrap().parse().unwrap());
@@ -25,12 +25,12 @@ fn asked(app: &mut App) -> Option<(u64, usize)> {
     reads.first().copied()
 }
 
-fn answer(app: &mut App, token: u64, result: Result<String, String>) {
+pub(super) fn answer(app: &mut App, token: u64, result: Result<String, String>) {
     app.event(Event::Reply { token, result });
 }
 
 /// Open a made-up playlist whose first page is this.
-fn playlist(app: &mut App, first: String) {
+pub(super) fn playlist(app: &mut App, first: String) {
     open_music(app);
     let item: crate::model::Item = serde_json::from_value(serde_json::json!({ "id": "SQ:3", "title": "Long Way Home", "kind": "playlist", "uri": "x-sample:long", "is_container": true })).unwrap();
     app.act(Action::Item(Box::new(item), None), Kind::Playlists);
@@ -244,77 +244,6 @@ fn a_song_of_a_changed_queue_is_not_pressed_before_it_is_read_again() {
     answer(&mut app, token, Ok(changed(100)));
     keys(&mut app, &[Input::Select]);
     assert_eq!((list(&app).kind.clone(), list(&app).title.as_str()), (Kind::QueueRow(182), "Tune 181"));
-}
-
-/// Press the row of this title, choose this from what it asks, and return
-/// what is sent for it.
-fn edited(app: &mut App, row: usize, choice: &str) -> (String, serde_json::Value) {
-    let Some(Screen::List(l)) = app.stack.last_mut() else { panic!() };
-    l.jump(row);
-    keys(app, &[Input::Select]);
-    focus(app, choice);
-    keys(app, &[Input::Select]);
-    let sent = app.take_requests().into_iter().find_map(|r| match r { Request::PostFor { path, body, .. } => Some((path, body)), _ => None }).expect("something is sent");
-    (sent.0, serde_json::from_str(&sent.1).unwrap())
-}
-
-#[test]
-fn a_song_of_a_long_playlist_is_edited_where_it_is() {
-    let mut app = app();
-    let (mut token, _) = long_playlist(&mut app);
-    for start in [100, 200] {
-        answer(&mut app, token, Ok(songs(start)));
-        for _ in 0..100 {
-            app.input(Input::WheelClockwise);
-            app.tick(0.6);
-        }
-        token = asked(&mut app).map_or(0, |a| a.0);
-    }
-    focus(&mut app, "Edit");
-    keys(&mut app, &[Input::Select]);
-    let rows = titles(&app);
-    assert_eq!((rows.len(), rows[0], rows[249], rows[251]), (252, "Song 0", "Song 249", "Done"));
-    assert_eq!((list(&app).title.as_str(), list(&app).focused().unwrap().title.as_str()), ("Edit Long Way Home", "Done"));
-    let (path, body) = edited(&mut app, 150, "Remove Song");
-    assert_eq!((path.as_str(), &body["index"]), ("/api/playlists/remove-track", &151.into()));
-    let (path, body) = edited(&mut app, 220, "Move Down");
-    assert_eq!((path.as_str(), &body["index"], &body["to"]), ("/api/playlists/move-track", &221.into(), &222.into()));
-    // Back leaves the editing first, with the wheel where it was.
-    keys(&mut app, &[Input::Back]);
-    in_order(&app, 250);
-    assert_eq!((list(&app).title.as_str(), list(&app).focused().unwrap().title.as_str()), ("Long Way Home", "Song 220"));
-}
-
-#[test]
-fn a_song_a_playlist_has_twice_is_the_one_chosen() {
-    let mut app = app();
-    let song = |id: &str| format!(r#"{{"id": "{id}", "title": "{id}", "item_type": "track", "uri": "x-sample:{id}"}}"#);
-    playlist(&mut app, format!(r#"{{"start": 0, "total": 4, "items": [{}]}}"#, ["tide", "reef", "tide", "cove"].map(song).join(",")));
-    assert_eq!(titles(&app), ["All Songs", "tide", "reef", "tide", "cove", "", "Edit"]);
-    focus(&mut app, "Edit");
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(edited(&mut app, 2, "Remove Song").1["index"], 3);
-    keys(&mut app, &[Input::Back]);
-    let Some(Screen::List(l)) = app.stack.last_mut() else { panic!() };
-    l.jump(3);
-    keys(&mut app, &[Input::Select]);
-    focus(&mut app, "Play from Here");
-    keys(&mut app, &[Input::Select]);
-    let sent = posts(&mut app);
-    assert!(sent.iter().any(|(path, body)| path.ends_with("/source") && body.ends_with(r#""start_track":3}"#)), "{sent:?}");
-}
-
-#[test]
-fn a_list_opened_again_is_not_being_edited() {
-    let mut app = app();
-    for _ in 0..2 {
-        playlist(&mut app, r#"{"start": 0, "total": 1, "items": [{"id": "tide", "title": "Tide", "item_type": "track", "uri": "x-sample:tide"}]}"#.to_owned());
-        assert_eq!((titles(&app).as_slice(), list(&app).title.as_str()), (["All Songs", "Tide", "", "Edit"].as_slice(), "Long Way Home"));
-        focus(&mut app, "Edit");
-        keys(&mut app, &[Input::Select]);
-        assert_eq!((titles(&app).as_slice(), list(&app).title.as_str()), (["Tide", "", "Done"].as_slice(), "Edit Long Way Home"));
-        keys(&mut app, &[Input::Home]);
-    }
 }
 
 #[test]
@@ -642,5 +571,117 @@ fn only_the_rows_near_the_line_are_made() {
         page.draw(&mut DrawList::default(), &mut Fonts::new(), app.style(), &app.images, art, 480.0, 360.0, "", "");
         let asked = asked.into_inner();
         assert!(asked.len() < 20 && asked.contains(&format!("/art/{at}")), "{at}: {asked:?}");
+    }
+}
+
+/// What the row under the wheel says.
+fn on(app: &App) -> &str {
+    &list(app).focused().unwrap().title
+}
+
+/// A page of a queue of `total` songs, from `start`.
+fn queued(start: usize, total: usize) -> String {
+    let rows: Vec<String> = (start..total.min(start + 100)).map(|n| format!(r#"{{"id": "Q:0/{}", "title": "Song {}", "uri": "x-sample:q{n}"}}"#, n + 1, n + 1)).collect();
+    format!(r#"{{"start": {start}, "returned": {}, "total": {total}, "items": [{}]}}"#, rows.len(), rows.join(","))
+}
+
+/// The queue page, with this many songs and the wheel on this row.
+fn queue_on(row: &str, songs: usize) -> App {
+    let mut app = app();
+    let token = asked_token(&open_queue(&mut app));
+    answer(&mut app, token, Ok(queued(0, songs)));
+    let at = titles(&app).iter().position(|title| *title == row).unwrap();
+    let Some(Screen::List(list)) = app.stack.last_mut() else { panic!("a list is not on top") };
+    list.jump(at);
+    app
+}
+
+/// The queue has changed elsewhere, and its first page is here again, now of
+/// this many songs.
+fn queue_changed(app: &mut App, songs: usize) {
+    app.event(Event::Notice { kind: "queue".into(), zone: "RINCON_SAMPLE05".into() });
+    let (token, start) = asked(app).expect("the queue is read again");
+    assert_eq!(start, 0);
+    answer(app, token, Ok(queued(0, songs)));
+}
+
+#[test]
+fn the_wheel_stays_on_a_row_at_the_foot_of_a_list_read_again() {
+    for row in ["Edit Queue", "Save Queue", "Clear Queue"] {
+        let mut app = queue_on(row, 5);
+        for songs in [6, 3, 100] {
+            queue_changed(&mut app, songs);
+            assert_eq!((on(&app), list(&app).total), (row, songs));
+        }
+    }
+
+    // One of several pages, as the player comes back on the network.
+    let mut app = app();
+    playlist(&mut app, songs(0));
+    while on(&app) != "Edit" {
+        app.input(Input::WheelClockwise);
+        if let Some((token, start)) = asked(&mut app) {
+            answer(&mut app, token, Ok(songs(start)));
+        }
+    }
+    app.event(Event::Online(false));
+    app.event(Event::Online(true));
+    for from in [0, 200] {
+        let (token, start) = asked(&mut app).unwrap();
+        assert_eq!(start, from);
+        answer(&mut app, token, Ok(songs(start)));
+        assert_eq!(on(&app), "Edit");
+    }
+}
+
+#[test]
+fn a_press_on_the_foot_of_a_longer_list_waits_until_that_is_read_so_far() {
+    let mut app = queue_on("Edit Queue", 90);
+    queue_changed(&mut app, 230);
+    for start in [100, 200] {
+        // The row on the line is a song until then, which would be played.
+        app.input(Input::Select);
+        let sent = app.take_requests();
+        let [Request::Get { token, path }] = &sent[..] else { panic!("{sent:?}") };
+        assert!(path.contains(&format!("start={start}&")), "{path}");
+        answer(&mut app, *token, Ok(queued(start, 230)));
+    }
+    assert_eq!(on(&app), "Edit Queue");
+    app.input(Input::Select);
+    assert_eq!(on(&app), "Done");
+}
+
+#[test]
+fn turned_meanwhile_the_wheel_does_not_go_back_to_the_foot() {
+    let mut app = queue_on("Clear Queue", 90);
+    queue_changed(&mut app, 130);
+    app.input(Input::WheelCounterclockwise);
+    let row = on(&app).to_owned();
+    let (token, _) = asked(&mut app).unwrap();
+    answer(&mut app, token, Ok(queued(100, 130)));
+    assert_eq!(on(&app), row);
+}
+
+#[test]
+fn the_wheel_goes_with_its_alarm_when_the_alarms_change() {
+    let mut app = app();
+    // Each at the hour of its number.
+    let read = |app: &mut App, ids: &[u32]| {
+        let rows: Vec<String> = ids.iter().map(|id| format!(r#"{{"ID": "{id}", "StartTime": "0{id}:00:00", "Recurrence": "DAILY", "Enabled": "1", "RoomUUID": "RINCON_SAMPLE05", "room": "Study"}}"#)).collect();
+        let token = app.take_requests().into_iter().find_map(|r| match r {
+            Request::Get { token, path } if path.starts_with("/api/alarms") => Some(token),
+            _ => None,
+        });
+        answer(app, token.expect("the alarms are read"), Ok(format!(r#"{{"alarms": [{}]}}"#, rows.join(","))));
+    };
+    app.act(Action::Open(Kind::Alarms, "Alarms & Timers".into()), Kind::Settings);
+    read(&mut app, &[3, 7]);
+    for (row, before, after) in [("7:00 AM (On)", [1, 3, 7], [2, 7, 8]), ("New Alarm", [1, 2, 3], [4, 5, 6])] {
+        focus(&mut app, row);
+        for ids in [&before[..], &after[..], &[7]] {
+            app.event(Event::Notice { kind: "alarms".into(), zone: String::new() });
+            read(&mut app, ids);
+            assert_eq!(on(&app), row, "{ids:?}");
+        }
     }
 }

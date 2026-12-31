@@ -42,11 +42,10 @@ pub enum Kind {
     Queue,
     /// What can be done with one queue track.
     QueueRow(u32),
-    /// What to do with a row of a list being edited: the list, and the
-    /// row's place in it from 1.
-    LibRow(LibList, usize),
+    /// What to do with a row of a list being edited: the page's subject.
+    LibRow(LibList),
     /// Asked before a row of a list being edited is deleted.
-    LibDelete(LibList, usize),
+    LibDelete(LibList),
     Music,
     Favorites,
     Playlists,
@@ -616,9 +615,9 @@ pub enum Action {
     QueueEdit,
     /// Edit, or Done, at the foot of a list that can be edited.
     LibEdit,
-    /// Rename, delete, remove or move a row of a list being edited: the
-    /// list, the row's place from 1, and what to do.
-    LibDo(LibList, usize, LibDo),
+    /// Rename, delete, remove, or move the row of a list being edited that
+    /// the page is about: the list, and what to do.
+    LibDo(LibList, LibDo),
     /// Lock the controller.
     Lock,
     /// Ask for a postcode for local radio.
@@ -745,7 +744,7 @@ impl Action {
             | Action::AccountSignOut => Tells::Speakers,
 
             Action::SceneQuietEnd(end) => if *end { Tells::Speakers } else { Tells::Nobody },
-            Action::LibDo(_, _, what) => match what {
+            Action::LibDo(_, what) => match what {
                 LibDo::Remove | LibDo::Up | LibDo::Down => Tells::Speakers,
                 // A keyboard, or a question, comes first.
                 LibDo::Rename | LibDo::Delete => Tells::Nobody,
@@ -1196,6 +1195,8 @@ pub struct ListScreen {
     /// Where the next page starts, if there is one.
     pub next: Option<usize>,
     pub fetching: bool,
+    /// What it lists has changed since it was asked for.
+    pub stale: bool,
     /// Where the page last asked for starts.
     pub reading: usize,
     /// Rows of the list's own, before those of what it lists: Search, or
@@ -1237,6 +1238,9 @@ pub struct ListScreen {
     /// The letter last gone to, if its rows had not been read then, until the
     /// wheel leaves it.
     pub sought: Option<char>,
+    /// The row at the list's foot (Edit, Save Queue) the wheel was on as the
+    /// list was read again, until that is back or the wheel is turned.
+    pub foot: Option<Action>,
 }
 
 pub const STATUS_H: f32 = 28.0;
@@ -1254,6 +1258,7 @@ impl ListScreen {
             loading: false,
             next: None,
             fetching: false,
+            stale: false,
             reading: 0,
             heads: 0,
             shift: 0,
@@ -1271,6 +1276,7 @@ impl ListScreen {
             heading: std::cell::Cell::new(0),
             letters: Vec::new(),
             sought: None,
+            foot: None,
         }
     }
 
@@ -1346,8 +1352,9 @@ impl ListScreen {
         if self.fetching {
             return None;
         }
-        let f = self.drum.focus();
         let len = self.entries.len();
+        // For a row at the foot, it is read to its end.
+        let f = if self.foot.is_some() { len.saturating_sub(1) } else { self.drum.focus() };
         let lo = f.saturating_sub(ahead);
         let hi = (f + ahead).min(len);
         let near = (lo..hi).filter(|i| self.entries[*i].hole || self.entries[*i].old).min_by_key(|i| i.abs_diff(f));
@@ -1385,6 +1392,33 @@ impl ListScreen {
         self.off_heads(1);
     }
 
+    /// Note which row at the foot the wheel is on, before the rows are
+    /// replaced by those read again from the list's start. The foot is not
+    /// among these: `to_foot` puts the wheel back on it.
+    pub fn leave_foot(&mut self) {
+        let foot = |e: &&Entry| matches!(e.action, Action::LibEdit | Action::QueueEdit | Action::SaveQueue | Action::Open(Kind::ConfirmClear, _));
+        if let Some(row) = self.focused().filter(foot) {
+            self.foot = Some(row.action.clone());
+        }
+    }
+
+    /// Go to a row at the foot, or to the last there is until the list has
+    /// been read that far.
+    pub fn go_to_foot(&mut self, foot: Action) {
+        self.jump(self.entries.len().saturating_sub(1));
+        self.foot = Some(foot);
+        self.to_foot();
+    }
+
+    /// Put the wheel back on the row at the foot it was on, if that is there
+    /// again.
+    pub fn to_foot(&mut self) {
+        if let Some(foot) = self.foot.take() {
+            self.put_on(&foot);
+            self.foot = Some(foot).filter(|foot| self.focused().is_none_or(|e| e.action != *foot));
+        }
+    }
+
     /// Replace the rows by the same page's, made again as what they show has
     /// changed. The wheel stays on its row, wherever that is now, so that a
     /// press is never for a row that has just come under it.
@@ -1394,6 +1428,44 @@ impl ListScreen {
             self.drum.shift(now as i32 - at as i32);
         }
         self.set_entries(entries);
+    }
+
+    /// Take a row out. The wheel stays on its row, or as far down the page
+    /// where that is the one.
+    pub fn take_row(&mut self, row: usize) -> Entry {
+        let taken = self.entries.remove(row);
+        self.total = self.total.saturating_sub(1);
+        if row < self.drum.focus() {
+            self.drum.shift(-1);
+        }
+        self.drum.clamp(self.entries.len());
+        self.off_heads(1);
+        taken
+    }
+
+    /// Put a row in. The wheel stays on its row.
+    pub fn put_row(&mut self, row: usize, entry: Entry) {
+        self.entries.insert(row, entry);
+        self.total += 1;
+        if row <= self.drum.focus() {
+            self.drum.shift(1);
+        }
+        self.drum.clamp(self.entries.len());
+    }
+
+    /// Put a row in another place. The wheel stays on its row, wherever that
+    /// is then.
+    pub fn move_row(&mut self, from: usize, to: usize) {
+        let row = self.entries.remove(from);
+        self.entries.insert(to, row);
+        let at = self.drum.focus();
+        let now = match at {
+            _ if at == from => to,
+            _ if from < at && at <= to => at - 1,
+            _ if to <= at && at < from => at + 1,
+            _ => at,
+        };
+        self.drum.shift(now as i32 - at as i32);
     }
 
     /// Put the wheel on the row that does this, if there is one.
@@ -1408,7 +1480,7 @@ impl ListScreen {
     pub fn turn(&mut self, steps: i32) -> bool {
         let before = self.drum.focus();
         let len = self.entries.len();
-        self.sought = None;
+        (self.sought, self.foot) = (None, None);
         self.drum.turn(steps, len);
         self.off_heads(if steps < 0 { -1 } else { 1 });
         self.drum.focus() != before
@@ -1417,7 +1489,7 @@ impl ListScreen {
     /// Put the focus on a row, the turn shown, off any heading.
     pub fn glide(&mut self, at: usize) {
         let len = self.entries.len();
-        self.sought = None;
+        (self.sought, self.foot) = (None, None);
         self.drum.glide(at, len);
         self.off_heads(1);
     }
@@ -1425,7 +1497,7 @@ impl ListScreen {
     /// Put the focus on a row at once, off any heading.
     pub fn jump(&mut self, at: usize) {
         // Before its rows arrive a list may be put where they will be.
-        self.sought = None;
+        (self.sought, self.foot) = (None, None);
         self.drum.jump(at);
         self.off_heads(1);
     }

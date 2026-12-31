@@ -616,7 +616,7 @@ impl App {
             Screen::Picker(p) => format!("picker|{}", p.title),
             Screen::Entry(e) => format!("entry|{}", e.title),
         };
-        let depth = self.stack.len();
+        let depth = self.page_depth();
         let mut last = self.last_frame.borrow_mut();
         // What a page waited for takes the ring's place by the same fade, but
         // for a page still coming itself: its rows come with it.
