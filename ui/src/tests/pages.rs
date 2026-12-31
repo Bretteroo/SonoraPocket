@@ -3,6 +3,8 @@
 //! Long lists, read a page at a time.
 
 use super::*;
+use crate::image::Arrival;
+use crate::list::{Entry, ListScreen};
 
 /// A page of a hundred of the 250 songs of something, from `start`.
 fn songs(start: usize) -> String {
@@ -622,4 +624,23 @@ fn a_letter_with_nothing_there_is_not_asked_for_without_end() {
     // The library has shrunk since.
     answer(&mut app, token, Ok(r#"{"start": 200, "total": 100, "items": []}"#.to_owned()));
     assert!(asked(&mut app).is_none());
+}
+
+#[test]
+fn only_the_rows_near_the_line_are_made() {
+    // A list of 4,000 songs, each with a picture, wherever the wheel is.
+    let app = app();
+    let mut page = ListScreen::new(1, Kind::Queue, "Queue".into());
+    page.entries = (0..4000).map(|n| Entry { art: format!("/art/{n}"), ..Entry::new(format!("Song {n}"), Action::None) }).collect();
+    for at in [0, 5, 2000, 3999] {
+        page.jump(at);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let art = |art: &str| {
+            asked.borrow_mut().push(art.to_owned());
+            Arrival::Coming
+        };
+        page.draw(&mut DrawList::default(), &mut Fonts::new(), app.style(), &app.images, art, 480.0, 360.0, "", "");
+        let asked = asked.into_inner();
+        assert!(asked.len() < 20 && asked.contains(&format!("/art/{at}")), "{at}: {asked:?}");
+    }
 }

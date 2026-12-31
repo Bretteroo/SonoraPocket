@@ -360,6 +360,8 @@ pub(crate) struct Spin {
     /// The list, by its id.
     list: u64,
     pub(crate) letter: char,
+    /// Where each letter starts, as of the last detent.
+    pub(crate) starts: Vec<(char, usize)>,
     /// How long the letter has been coming in, and how long the wheel has
     /// rested.
     pub(crate) age: f32,
@@ -2430,7 +2432,8 @@ impl App {
         let collection = list.subject.as_deref().is_some_and(|page| matches!(collection(page), "album" | "playlist"));
         // In one laid out in shelves the rows are not where the letters are
         // said to be.
-        kind_ok && !collection && list.shift == list.heads && list.total.max(list.listed().count()) > crate::letters::LONG_LIST
+        let long = || list.total > crate::letters::LONG_LIST || list.listed().nth(crate::letters::LONG_LIST).is_some();
+        kind_ok && !collection && list.shift == list.heads && long()
     }
 
     /// Ask where each letter starts in a long list just read.
@@ -2470,7 +2473,7 @@ impl App {
         // Each fades in, as CR300's do, but not one after another faster than
         // that takes: none of them would be seen.
         let age = on.filter(|spin| spin.letter == letter || spin.rest < LETTER_IN).map_or(0.0, |spin| spin.age);
-        self.spin = Some(Spin { list: list.id, letter, age, rest: 0.0 });
+        self.spin = Some(Spin { list: list.id, letter, starts, age, rest: 0.0 });
         self.dirty = true;
         true
     }

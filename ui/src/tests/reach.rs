@@ -894,6 +894,10 @@ fn walk_about(walk: u64, steps: u32, seen: &mut std::collections::BTreeSet<Strin
             Screen::Clock => "Clock".into(),
             Screen::Game => "Game".into(),
         };
+        // (`ListScreen::waiting` and `explains` go by this.)
+        if let Screen::List(l) = app.top() {
+            assert!(!l.kind.fetched() || l.entries.iter().all(|e| !e.waits && e.say.is_empty()), "{page} is read from the backend, and has a row of the app's own");
+        }
         if roll(4) > 0 {
             app.input(key);
             take_all(&mut app);

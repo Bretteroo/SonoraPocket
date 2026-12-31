@@ -115,7 +115,7 @@ impl App {
                     let view = self.ring_view();
                     self.home.draw(list, &view, style, &self.images, RING_AT, ring_middle(), RING_LIST_AT + 12.0);
                     screen.draw_from(list, fonts, style, &self.images, art, RING_LIST_AT, screen_w(), screen_h(), loading, "");
-                } else if !words.is_empty() || screen.entries.iter().any(|e| !e.say.is_empty()) {
+                } else if !words.is_empty() || screen.explains() {
                     // A page whose settings say what they do: the words of
                     // the one on the line at the left, the list beside them.
                     screen.draw_from(list, fonts, style, &self.images, art, SIDE_LIST_AT, screen_w(), screen_h(), loading, "");
@@ -193,9 +193,8 @@ impl App {
                     list.shift_fade(list_from + screen.heading.get(), list.cmds.len(), 0.0, k);
                 }
                 if let Some(spin) = self.spinning() {
-                    let starts = screen.letter_starts();
-                    let at = starts.iter().position(|(l, _)| *l == spin.letter).unwrap_or(0);
-                    let near = [at.checked_sub(1), Some(at + 1)].map(|i| i.and_then(|i| starts.get(i)).map(|(l, _)| *l));
+                    let at = spin.starts.iter().position(|(l, _)| *l == spin.letter).unwrap_or(0);
+                    let near = [at.checked_sub(1), Some(at + 1)].map(|i| i.and_then(|i| spin.starts.get(i)).map(|(l, _)| *l));
                     self.draw_letter(list, fonts, style, spin.letter, near, spin.age);
                 } else if let Some(letter) = screen.awaited() {
                     // The press was taken, and its rows are on their way.

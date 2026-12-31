@@ -1308,13 +1308,30 @@ impl ListScreen {
 
     /// Whether the page has a row that says something is waited for.
     pub fn waiting(&self) -> bool {
-        (self.loading && self.entries.is_empty()) || self.entries.iter().any(|e| e.waits)
+        (self.loading && self.entries.is_empty()) || self.has_own(|e| e.waits)
+    }
+
+    /// Whether the page has settings that say what they do.
+    pub fn explains(&self) -> bool {
+        self.has_own(|e| !e.say.is_empty())
+    }
+
+    /// Whether the page has such a row, of a kind that only pages made by the
+    /// app have. One read from the backend has none, and is not looked
+    /// through: it may have thousands of rows, and this is asked at each
+    /// frame.
+    fn has_own(&self, such: impl Fn(&Entry) -> bool) -> bool {
+        !self.kind.fetched() && self.entries.iter().any(such)
     }
 
     /// Where each letter starts: the backend's places, or the rows'.
     pub fn letter_starts(&self) -> Vec<(char, usize)> {
         let given: Vec<(char, usize)> = self.letters.iter().map(|(letter, at)| (*letter, at + self.heads)).collect();
-        let rows: Vec<(usize, &str)> = self.listed().filter(|(_, e)| !e.hole).map(|(i, e)| (i, e.title.as_str())).collect();
+        let rows: Vec<(usize, &str)> = if given.is_empty() {
+            self.listed().filter(|(_, e)| !e.hole).map(|(i, e)| (i, e.title.as_str())).collect()
+        } else {
+            Vec::new()
+        };
         crate::letters::starts(&given, &rows)
     }
 
@@ -1527,7 +1544,8 @@ impl ListScreen {
         // A page that is waited for has one row, which says so.
         let wait = Entry::waits(loading_text);
         let entries = if self.loading && self.entries.is_empty() && self.message.is_empty() { std::slice::from_ref(&wait) } else { &self.entries };
-        let rows = entries.iter().map(|e| {
+        let row = |i: usize| {
+            let e = &entries[i];
             let thumb = e.thumb(images, &art);
             // What stands at a row's head where it has no picture, or one
             // that would not come.
@@ -1558,10 +1576,9 @@ impl ListScreen {
                 carry: self.kind == Kind::Lyrics,
                 waited: e.waits.then_some(self.waited),
             }
-        });
-        let rows: Vec<Row> = rows.collect();
-        if !rows.is_empty() {
-            return self.drum.draw(list, fonts, style, area, &rows);
+        };
+        if !entries.is_empty() {
+            return self.drum.draw(list, fonts, style, area, entries.len(), row);
         }
         let color = if self.failed { style.error() } else { style.ink.alpha(style.dim) };
         crate::drum::draw_words(list, fonts, style, area, &self.message, color);

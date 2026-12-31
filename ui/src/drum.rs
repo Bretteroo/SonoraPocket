@@ -363,9 +363,13 @@ impl Drum {
         from.min(to)..to
     }
 
-    /// Draw the rows inside `area`, the line at its middle, with the rail:
-    /// the arc the rows start on and the mark at the line.
-    pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, area: Rect, rows: &[Row]) {
+    /// Draw a list of `len` rows inside `area`, the line at its middle, with
+    /// the rail: the arc the rows start on and the mark at the line. `row`
+    /// makes one of them, and is asked only for those near enough to the line
+    /// to be drawn: a page may have thousands.
+    pub fn draw<'a>(&self, list: &mut DrawList, fonts: &mut Fonts, style: &Style, area: Rect, len: usize, row: impl Fn(usize) -> Row<'a>) {
+        let range = self.visible(len);
+        let rows: Vec<Row> = range.clone().map(row).collect();
         let line_y = area.y + area.h / 2.0;
         let area = draw_line(list, style, area, ROW_H, rows.iter().any(|row| row.waited.is_none()));
         if rows.is_empty() {
@@ -374,28 +378,22 @@ impl Drum {
 
         // Where the line is among the rows laid flat, measured from the
         // middle of the row the drum has passed.
-        let base = (self.position.floor().max(0.0) as usize).min(rows.len() - 1);
-        let frac = (self.position - base as f32).clamp(0.0, 1.0);
-        let step = |i: usize| if i + 1 < rows.len() { (height(&rows[i]) + height(&rows[i + 1])) / 2.0 } else { ROW_H };
+        let passed = (self.position.floor().max(0.0) as usize).min(len - 1);
+        let frac = (self.position - passed as f32).clamp(0.0, 1.0);
+        let base = passed - range.start;
+        let step = |n: usize| if n + 1 < rows.len() { (height(&rows[n]) + height(&rows[n + 1])) / 2.0 } else { ROW_H };
         let line = frac * step(base);
-        let range = self.visible(rows.len());
-        // Each visible row's middle, from the base row's.
-        let mut mids = vec![0.0f32; range.len()];
-        let mut at = 0.0;
-        for i in base..range.end {
-            if i >= range.start {
-                mids[i - range.start] = at;
-            }
-            at += step(i);
+        // Each row's middle, from that row's.
+        let mut mids = vec![0.0f32; rows.len()];
+        for n in base + 1..rows.len() {
+            mids[n] = mids[n - 1] + step(n - 1);
         }
-        let mut at = 0.0;
-        for i in (range.start..base).rev() {
-            at -= step(i);
-            mids[i - range.start] = at;
+        for n in (0..base).rev() {
+            mids[n] = mids[n + 1] - step(n);
         }
         let near = self.position.round() as usize;
-        for i in range.clone() {
-            let flat = mids[i - range.start] - line;
+        for ((i, row), mid) in range.zip(&rows).zip(mids) {
+            let flat = mid - line;
             let turn = flat / DRUM;
             if turn.abs() >= EDGE {
                 continue;
@@ -405,14 +403,14 @@ impl Drum {
             let x = along_arc(y);
             let scale = 0.36 + 0.64 * k;
             let cy = line_y + y;
-            let half = height(&rows[i]) * scale / 2.0;
+            let half = height(row) * scale / 2.0;
             let edge = (cy - half - area.y).min(area.y + area.h - cy - half);
             let alpha = k.powf(1.7) * (edge / EDGE_FADE).clamp(0.0, 1.0);
             if alpha <= 0.004 {
                 continue;
             }
             let place = Place { x: area.x + x, w: area.w, cy, scale, alpha, near: i == near };
-            draw_row(list, fonts, style, &rows[i], place, self.beat);
+            draw_row(list, fonts, style, row, place, self.beat);
         }
     }
 }
