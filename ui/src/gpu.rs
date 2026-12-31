@@ -4,9 +4,9 @@
 //!
 //! Everything samples a texture and multiplies it by a color. Glyphs and
 //! shape masks live in one atlas of coverage values; pictures have a texture
-//! each. Most of it is quads. A picture whose corners are cut round, and a
-//! large shape with small corners, are triangles that fade out over the last
-//! pixel of their edge. The fragment shader does no arithmetic on texture
+//! each. Most of it is quads. A picture whose corners are cut round, a large
+//! shape with small corners, and a list's arc are triangles that fade out over
+//! the last pixel of their edge. The fragment shader does no arithmetic on texture
 //! coordinates, which is what a Mali-400, as in the Y2, needs.
 //!
 //! This module only builds the vertices and says what to upload. The host
@@ -25,13 +25,16 @@ const DISC_SIZE: u32 = 64;
 const WHITE_SIZE: u32 = 4;
 /// Shapes up to this size are cached by size alone and drawn on whole
 /// pixels. Larger ones are rasterized where they stand, clipped to the
-/// screen, if their corners are large as well, as a list's arc is. All others
-/// are triangles, and so are smaller ones that are broad both ways: the mask
-/// of a cover's ground would take much of the atlas, and as it goes from one
-/// page to another it would take one for each frame.
+/// screen, if their corners are large as well, as those of Home's ring are.
+/// All others are triangles, and so are smaller ones that are broad both ways:
+/// the mask of a cover's ground would take much of the atlas, and as it goes
+/// from one page to another it would take one for each frame. So is a very
+/// large arc, for the same reason: a list's goes along with the pages, and the
+/// mask of all that it spans is not sent before the screen's next refresh.
 const SMALL_SHAPE: f32 = 128.0;
 const SMALL_CORNER: f32 = 32.0;
 const BROAD_SHAPE: f32 = 48.0;
+const GREAT_ARC: f32 = 256.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -280,7 +283,8 @@ impl Tessellator {
 
     fn shape(&mut self, rect: Rect, radius: f32, stroke: Option<f32>, color: Color) -> Result<(), Full> {
         let small = rect.w.max(rect.h) <= SMALL_SHAPE;
-        if radius <= SMALL_CORNER && (!small || rect.w.min(rect.h) > BROAD_SHAPE) {
+        let broad = radius <= SMALL_CORNER && (!small || rect.w.min(rect.h) > BROAD_SHAPE);
+        if broad || (stroke.is_some() && radius >= GREAT_ARC) {
             self.rounded(Texture::Atlas, rect, radius, stroke, color);
             return Ok(());
         }
@@ -347,6 +351,7 @@ impl Tessellator {
         // So many to a corner that no line is off its arc by a tenth of a
         // pixel.
         let steps = (2.0 * r.sqrt()).ceil().max(1.0) as usize;
+        let turns: Vec<(f32, f32)> = (0..=steps).map(|step| (step as f32 / steps as f32 * std::f32::consts::FRAC_PI_2).sin_cos()).collect();
         let white = self.white_uv();
         let vertex = |x: f32, y: f32, share: f32| Vertex {
             pos: [x, y],
@@ -357,14 +362,10 @@ impl Tessellator {
             let (middle, round) = (r.max(inside).min(half), (r - inside).max(0.0));
             let (left, top, right, bottom) = (rect.x + middle, rect.y + middle, rect.x + rect.w - middle, rect.y + rect.h - middle);
             let corners = [(right, bottom), (left, bottom), (left, top), (right, top)];
-            let at = |step: usize| {
-                let (sin, cos) = (step as f32 / steps as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
-                (cos * round, sin * round)
-            };
-            let turns = corners.iter().enumerate().flat_map(|(corner, middle)| (0..=steps).map(move |step| (corner, middle, step)));
-            turns
-                .map(|(corner, &(x, y), step)| {
-                    let (a, b) = at(step);
+            let places = corners.iter().enumerate().flat_map(|(corner, middle)| turns.iter().map(move |turn| (corner, middle, turn)));
+            places
+                .map(|(corner, &(x, y), &(sin, cos))| {
+                    let (a, b) = (cos * round, sin * round);
                     let (dx, dy) = [(a, b), (-b, a), (-a, -b), (b, -a)][corner];
                     vertex(x + dx, y + dy, share)
                 })
@@ -372,9 +373,15 @@ impl Tessellator {
         };
         let lines: Vec<(f32, Vec<Vertex>)> = lines.iter().map(|line| (line.1, around(line))).collect();
         let next = |n: usize| (n + 1) % (4 * (steps + 1));
+        // (Most of a list's arc is beyond the screen.)
+        let (w, h) = (crate::screen().0 as f32, crate::screen().1 as f32);
+        let beyond = |a: &Vertex, b: &Vertex, by: f32| a.pos[0].max(b.pos[0]) < -by || a.pos[1].max(b.pos[1]) < -by || a.pos[0].min(b.pos[0]) > w + by || a.pos[1].min(b.pos[1]) > h + by;
         for pair in lines.windows(2) {
             let (out, inside) = (&pair[0].1, &pair[1].1);
             for n in 0..out.len() {
+                if stroke.is_some_and(|width| beyond(&out[n], &out[next(n)], width + 1.0)) {
+                    continue;
+                }
                 self.triangle(texture, [out[n], out[next(n)], inside[n]]);
                 self.triangle(texture, [inside[n], out[next(n)], inside[next(n)]]);
             }
@@ -706,7 +713,7 @@ mod tests {
             }
         }
         // The large shapes that are drawn without a mask, thin and wide ones
-        // among them, and a pane that is broad but small.
+        // among them, a pane that is broad but small, and a list's arc.
         for (at, radius, width) in [
             (Rect::new(19.0, 47.0, 222.0, 222.0), 11.3, Some(1.0)),
             (Rect::new(40.2, 60.6, 210.5, 40.0), 6.0, Some(1.0)),
@@ -715,6 +722,7 @@ mod tests {
             (Rect::new(20.0, 300.0, 300.0, 0.6), 0.3, None),
             (Rect::new(12.0, 60.0, 240.0, 180.0), 8.0, None),
             (Rect::new(12.0, 60.0, 61.0, 61.0), 7.2, None),
+            (Rect::new(183.7, 210.6 - 521.6, 1043.2, 1043.2), 521.6, Some(1.0)),
         ] {
             let mut list = DrawList::default();
             match width {
@@ -778,6 +786,35 @@ mod tests {
             t.uploaded();
         }
         assert!(texels > 0 && texels < 10_000, "{texels}");
+    }
+
+    #[test]
+    fn pages_on_their_way_send_the_player_little() {
+        // From Now Playing to its menu and back, with the arc of the list and
+        // the cover going along: what has to be sent for a frame is ready
+        // long before the screen shows the next one.
+        let mut app = sample_app(crate::style::BASIC_BLACK);
+        let mut fonts = Fonts::new();
+        let mut t = Tessellator::new();
+        let mut frame = |app: &mut App, dt: f32| {
+            app.tick(dt);
+            let mut list = DrawList::default();
+            app.draw(&mut list, &mut fonts);
+            t.build(&list, &fonts);
+            assert!(!t.reset || dt > 0.1);
+            let texels = t.uploads.iter().map(|up| up.data.len()).sum::<usize>();
+            t.uploaded();
+            texels
+        };
+        frame(&mut app, 4.0);
+        app.input(crate::input::Input::Select);
+        frame(&mut app, 1.0);
+        for key in [crate::input::Input::Select, crate::input::Input::Back] {
+            app.input(key);
+            let sent: Vec<usize> = (0..24).map(|_| frame(&mut app, 1.0 / 64.0)).collect();
+            // (The first has the letters of the page that comes.)
+            assert!(sent[1..].iter().all(|texels| *texels < 8_000), "{sent:?}");
+        }
     }
 
     #[test]
