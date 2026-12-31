@@ -682,12 +682,18 @@ pub(crate) mod tests {
     #[test]
     fn a_playlist_says_how_each_of_its_pieces_is_locked() {
         // By its number, unless a first block is given; until another key.
-        let text = "#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:6,\na.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"k1\"\n#EXTINF:6,\nb.ts\n#EXTINF:6,\nc.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"/k2\",IV=0x0A\n#EXTINF:6,\nd.ts\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:6,\ne.ts\n";
+        let block = by_chance()[0];
+        let text = format!(
+            "#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:6,\na.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"k1\"\n#EXTINF:6,\nb.ts\n#EXTINF:6,\nc.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"/k2\",IV=0x0{block:X}\n#EXTINF:6,\nd.ts\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:6,\ne.ts\n"
+        );
         let named = |key: &str, iv| Some((key.to_owned(), iv));
-        assert_eq!(locks(text), Some(vec![None, named("k1", 8), named("k1", 9), named("k2", 10), None]));
-        assert_eq!(parse_media(text, "https://example.invalid/t/list.m3u8").pieces[1].lock.as_ref().unwrap().key, "https://example.invalid/t/k1");
-        let text = "#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=0xFFffFFffFFffFFffFFffFFffFFffFF01,KEYFORMAT=\"identity\"\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6,\na.m4s\n";
-        assert_eq!(locks(text), Some(vec![named("k", u128::MAX - 254); 2]));
+        assert_eq!(locks(&text), Some(vec![None, named("k1", 8), named("k1", 9), named("k2", block.into()), None]));
+        assert_eq!(parse_media(&text, "https://example.invalid/t/list.m3u8").pieces[1].lock.as_ref().unwrap().key, "https://example.invalid/t/k1");
+        // One of full length, in capitals and small letters.
+        let block = by_chance();
+        let digits: String = block.chunks(2).map(|two| format!("{:X}{:x}", two[0], two[1])).collect();
+        let text = format!("#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=0x{digits},KEYFORMAT=\"identity\"\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:6,\na.m4s\n");
+        assert_eq!(locks(&text), Some(vec![named("k", u128::from_be_bytes(block)); 2]));
     }
 
     #[test]
@@ -724,9 +730,9 @@ pub(crate) mod tests {
 
     #[test]
     fn attributes_are_read_with_their_quotes() {
-        let list = "METHOD=AES-128,URI=\"https://example.invalid/k?a=1,b=2\",IV=0x01";
+        let list = "METHOD=AES-128,URI=\"https://example.invalid/k?a=1,b=2\",KEYFORMATVERSIONS=1";
         assert_eq!(attribute(list, "URI").as_deref(), Some("https://example.invalid/k?a=1,b=2"));
-        assert_eq!(attribute(list, "IV").as_deref(), Some("0x01"));
+        assert_eq!(attribute(list, "KEYFORMATVERSIONS").as_deref(), Some("1"));
         assert_eq!(attribute(list, "KEYFORMAT"), None);
     }
 

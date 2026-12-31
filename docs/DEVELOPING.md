@@ -31,7 +31,7 @@ These are hard limits. A pull request that breaks one won't be merged.
 - Firmware the project may not redistribute (radio firmware, for example) never goes in the repository. The owner fetches it from its maker, as `devices/y2/INSTALL.md` does for the Y2's Wi-Fi firmware.
 - Never present another app's client ids, keys, or certificates. Prefer local control of the speakers over any cloud service.
 - No real household details anywhere, including tests, logs pasted into issues, and screenshots: no room names, speaker ids, serial numbers, network addresses, or people's names. Use made-up ones. Check snapshots before committing them; the simulator's made-up household is safe.
-- Never commit a private key. Never commit a change to `update/release-key.pub`.
+- Never commit a key of any kind, not even a made-up one for a test: a test makes its own each time it runs. The one key in the repository is the public half of the release key, `update/release-key.pub`, which players check updates with. Never commit a change to it.
 
 ## Safety with the user's player and speakers
 
