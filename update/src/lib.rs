@@ -320,13 +320,13 @@ fn notes_between(listed: &[u8], than: &str, to: &str) -> Result<String, String> 
 }
 
 /// A stretch of what `url` names, over the network.
-fn fetch_stretch(url: &str, stretch: Stretch) -> Result<Vec<u8>, String> {
+fn fetch_stretch(agent: &ureq::Agent, url: &str, stretch: Stretch) -> Result<Vec<u8>, String> {
     let refused = || "the release's host does not serve parts of a file".to_owned();
     let (at, most) = match stretch {
         // Not every host answers "the last n bytes", so the length is
         // asked for first, with the file's first byte.
         Stretch::Last(n) => {
-            let response = agent().get(url).set("Range", "bytes=0-0").call().map_err(short)?;
+            let response = agent.get(url).set("Range", "bytes=0-0").call().map_err(short)?;
             let whole = response.header("Content-Range").and_then(|h| h.rsplit('/').next()).and_then(|n| n.trim().parse::<u64>().ok()).filter(|_| response.status() == 206).ok_or_else(refused)?;
             (whole.saturating_sub(n), n.min(whole))
         }
@@ -335,7 +335,7 @@ fn fetch_stretch(url: &str, stretch: Stretch) -> Result<Vec<u8>, String> {
     if most > 8 * 1024 * 1024 {
         return Err("the package is not readable".into());
     }
-    let response = agent().get(url).set("Range", &format!("bytes={at}-{}", at + most.max(1) - 1)).call().map_err(short)?;
+    let response = agent.get(url).set("Range", &format!("bytes={at}-{}", at + most.max(1) - 1)).call().map_err(short)?;
     // The whole file in answer means the place does not give stretches.
     if response.status() != 206 {
         return Err(refused());
@@ -345,12 +345,16 @@ fn fetch_stretch(url: &str, stretch: Stretch) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The newest manifest at `url`, which names a package or a manifest.
+/// The newest manifest at `url`, which names a package or a manifest. It
+/// takes several requests to read one out of a package, and they share their
+/// connections: making one takes a player longer than the answer does. None
+/// is kept until the next look, since it could be dead by then.
 fn fetch_manifest(url: &str, device: &str, key: &str) -> Result<Manifest, String> {
+    let agent = agent();
     if url.ends_with(".zip") {
-        return package_manifest(url, device, key, &|stretch| fetch_stretch(url, stretch));
+        return package_manifest(url, device, key, &|stretch| fetch_stretch(&agent, url, stretch));
     }
-    let response = agent().get(url).call().map_err(short)?;
+    let response = agent.get(url).call().map_err(short)?;
     let mut text = String::new();
     response.into_reader().take(MANIFEST_LIMIT).read_to_string(&mut text).map_err(|e| e.kind().to_string())?;
     parse_manifest(&text, url, key)
@@ -890,6 +894,35 @@ mod tests {
         assert!(package_manifest(&url, "y2", &key, &|s| stretch_of(&short, s)).is_err());
     }
 
+    #[test]
+    fn an_update_is_read_out_of_a_package_over_one_connection() {
+        let (text, key) = made::manifest();
+        let zip = package(&[("sonora-pocket-y2-app-9.9.9.tar.gz", &[7]), ("manifest-y2.json", text.as_bytes()), ("sonora-pocket-y2-runtime-py3.13-1.tar.gz", &[9])]);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/update.zip", server.local_addr().unwrap());
+        // How many requests came over each connection.
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let count = asked.clone();
+        thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = std::io::BufReader::new(stream.unwrap());
+                count.lock().unwrap().push(0);
+                loop {
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") && std::io::BufRead::read_line(&mut stream, &mut head).is_ok_and(|n| n > 0) {}
+                    let Some(range) = head.lines().find_map(|line| line.strip_prefix("Range: bytes=")) else { break };
+                    let (from, to) = range.split_once('-').unwrap();
+                    let (from, to) = (from.parse::<usize>().unwrap(), to.parse::<usize>().unwrap().min(zip.len() - 1));
+                    *count.lock().unwrap().last_mut().unwrap() += 1;
+                    let answer = format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{to}/{}\r\nContent-Length: {}\r\n\r\n", zip.len(), to + 1 - from);
+                    stream.get_mut().write_all(&[answer.as_bytes(), &zip[from..=to]].concat()).unwrap();
+                }
+            }
+        });
+        assert_eq!(fetch_manifest(&url, "y2", &key).unwrap().version, "9.9.9");
+        assert_eq!(*asked.lock().unwrap(), [6]);
+    }
+
     /// Whether a host serves stretches of a file as the updater asks for
     /// them, redirects included. `SONORA_POCKET_PACKAGE_URL=https://...
     /// cargo test -p sonora-update a_host_serves -- --ignored`
@@ -897,8 +930,8 @@ mod tests {
     #[ignore]
     fn a_host_serves_stretches() {
         let url = std::env::var("SONORA_POCKET_PACKAGE_URL").expect("SONORA_POCKET_PACKAGE_URL names a file");
-        assert_eq!(fetch_stretch(&url, Stretch::Last(100)).unwrap().len(), 100);
-        assert_eq!(fetch_stretch(&url, Stretch::From(10, 30)).unwrap().len(), 30);
+        assert_eq!(fetch_stretch(&agent(), &url, Stretch::Last(100)).unwrap().len(), 100);
+        assert_eq!(fetch_stretch(&agent(), &url, Stretch::From(10, 30)).unwrap().len(), 30);
     }
 
     /// The newest release of a project on the host, found as the updater

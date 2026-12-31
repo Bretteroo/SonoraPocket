@@ -50,14 +50,19 @@ enum Got {
 }
 
 struct Pacer {
+    api: String,
     agent: ureq::Agent,
     next: Instant,
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(8)).timeout(Duration::from_secs(20)).build()
 }
 
 impl Pacer {
     fn ask(&mut self, path: &str, params: &[(&str, &str)]) -> Got {
         let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect();
-        let url = format!("{API}{path}?{}", query.join("&"));
+        let url = format!("{}{path}?{}", self.api, query.join("&"));
         for attempt in 1..=2 {
             let now = Instant::now();
             if self.next > now {
@@ -123,7 +128,11 @@ impl Pacer {
 /// Look songs up as they are asked for, one at a time, answering each
 /// through `answer`. A song already answered is answered again from memory.
 pub fn run(queue: Receiver<(u64, Song)>, answer: impl Fn(u64, Answer)) {
-    let mut pacer = Pacer { agent: ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(8)).timeout(Duration::from_secs(20)).build(), next: Instant::now() };
+    look_up(API, queue, answer);
+}
+
+fn look_up(api: &str, queue: Receiver<(u64, Song)>, answer: impl Fn(u64, Answer)) {
+    let mut pacer = Pacer { api: api.to_owned(), agent: agent(), next: Instant::now() };
     let mut kept: HashMap<String, Answer> = HashMap::new();
     while let Ok((token, song)) = queue.recv() {
         let key = song.key();
@@ -131,6 +140,9 @@ pub fn run(queue: Receiver<(u64, Song)>, answer: impl Fn(u64, Answer)) {
             answer(token, found.clone());
             continue;
         }
+        // A connection kept since the song before may have died in the
+        // player's sleep, and asking over it would wait in vain.
+        pacer.agent = agent();
         let mut found = pacer.find(&song.title, &song.artist, &song.album, song.duration);
         if found.is_none() {
             if let Some((title, artist)) = &song.turned {
@@ -143,5 +155,38 @@ pub fn run(queue: Receiver<(u64, Song)>, answer: impl Fn(u64, Answer)) {
             kept.insert(key, found.clone());
         }
         answer(token, found);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn a_connection_that_died_since_the_last_song_is_not_waited_on() {
+        // One answer comes over each connection, and then nothing more, as
+        // over one that was lost while the player slept.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", server.local_addr().unwrap());
+        thread::spawn(move || {
+            let mut silent = Vec::new();
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 2048]);
+                let words = r#"{"plainLyrics":"La la"}"#;
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{words}", words.len()).unwrap();
+                silent.push(stream);
+            }
+        });
+        let (songs, queue) = channel();
+        let (found, heard) = channel();
+        thread::spawn(move || look_up(&api, queue, |token, answer| found.send((token, answer)).unwrap()));
+        for token in 1..=2 {
+            let song = Song { title: format!("Song {token}"), artist: "The Gulls".into(), album: "Low Tide".into(), duration: 200.0, unmeasured: false, turned: None };
+            songs.send((token, song)).unwrap();
+            assert_eq!(heard.recv_timeout(Duration::from_secs(8)), Ok((token, Answer::Plain("La la".into()))));
+        }
     }
 }

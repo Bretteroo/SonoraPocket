@@ -33,6 +33,10 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(65);
 const ART_TIMEOUT: Duration = Duration::from_secs(15);
 const ART_LIMIT: u64 = 12 * 1024 * 1024;
+/// How long a connection waits for the next picture. One kept for longer may
+/// be gone without a word, and a picture asked for over it would wait its
+/// whole time in vain.
+const LINE_KEPT: Duration = Duration::from_secs(10);
 /// The backend pings every 20 seconds; this much silence means the link
 /// is dead, as it is after the player has slept.
 const STREAM_SILENCE: Duration = Duration::from_secs(50);
@@ -59,6 +63,7 @@ pub struct Client {
     lyrics: Sender<(u64, sonora_ui::lyrics::Song)>,
     pub events: Receiver<Event>,
     kick: Arc<AtomicBool>,
+    lines: Arc<Lines>,
 }
 
 #[derive(Clone)]
@@ -85,8 +90,8 @@ impl Client {
         let kick = Arc::new(AtomicBool::new(false));
 
         let commands = {
-            let (base, out, agent) = (base.clone(), out.clone(), agent(COMMAND_TIMEOUT));
-            Commands::start(move |request| command(&agent, &base, request, &out))
+            let (base, out) = (base.clone(), out.clone());
+            Commands::start(move |request| command(&base, request, &out))
         };
 
         let (fetches, fetch_queue) = channel::<Request>();
@@ -105,15 +110,16 @@ impl Client {
         let (arts, art_queue) = channel::<Request>();
         let art_queue = Arc::new(Mutex::new(art_queue));
         let kept: Arc<Mutex<Vec<(String, Arc<Image>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let lines = Arc::new(Lines::default());
         for _ in 0..ART_THREADS {
-            let (base, out, queue, kept) = (base.clone(), out.clone(), art_queue.clone(), kept.clone());
+            let (base, out, queue, kept, lines) = (base.clone(), out.clone(), art_queue.clone(), kept.clone(), lines.clone());
             thread::spawn(move || loop {
                 let request = match queue.lock().unwrap().recv() {
                     Ok(request) => request,
                     Err(_) => return,
                 };
                 if let Request::Art { id, path, size, square } = request {
-                    let image = art(&base, &path, size, square, &kept);
+                    let image = art(&lines, &base, &path, size, square, &kept);
                     out.send(Event::Art { id, image });
                 }
             });
@@ -132,7 +138,7 @@ impl Client {
             });
         }
 
-        Client { commands, fetches, arts, lyrics, events: inbox, kick }
+        Client { commands, fetches, arts, lyrics, events: inbox, kick, lines }
     }
 
     pub fn send(&self, request: Request) {
@@ -152,14 +158,41 @@ impl Client {
 
     /// Drop the event stream and connect again at once. Call after the
     /// machine wakes from sleep, when the old connection is dead but has
-    /// not noticed.
+    /// not noticed. The ones that pictures came over are dead as well.
     pub fn reconnect(&self) {
         self.kick.store(true, Ordering::Relaxed);
+        self.lines.let_go();
     }
 }
 
+/// Makes a connection for one request. A request that changes something needs
+/// one of its own: the backend closes a connection it has heard nothing on
+/// for five seconds, and what is sent over it at that very moment is lost
+/// and can't be sent twice. To the backend it takes less than a millisecond.
 fn agent(timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(4)).timeout(timeout).build()
+}
+
+/// The connections pictures come over, kept for the next one. Most of a
+/// page's pictures are one service's, and connecting to it can take as long
+/// as the picture itself.
+#[derive(Default)]
+struct Lines(Mutex<Option<(ureq::Agent, Instant)>>);
+
+impl Lines {
+    fn agent(&self) -> ureq::Agent {
+        let mut kept = self.0.lock().unwrap();
+        let agent = match kept.take() {
+            Some((agent, asked)) if asked.elapsed() < LINE_KEPT => agent,
+            _ => ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(4)).timeout(ART_TIMEOUT).max_idle_connections_per_host(ART_THREADS).build(),
+        };
+        *kept = Some((agent.clone(), Instant::now()));
+        agent
+    }
+
+    fn let_go(&self) {
+        *self.0.lock().unwrap() = None;
+    }
 }
 
 /// What the backend said of a failed request to `path`.
@@ -213,7 +246,8 @@ fn answer(out: &Out, token: u64, path: &str, body: &str, sent: Result<ureq::Resp
 /// Send a command. Its answer is of interest only if it failed, except for
 /// a level and a mute, which the app shows before the speaker has taken them,
 /// and for music, which may have more to come after it.
-fn command(agent: &ureq::Agent, base: &str, request: Request, out: &Out) {
+fn command(base: &str, request: Request, out: &Out) {
+    let agent = agent(COMMAND_TIMEOUT);
     let (path, body, result) = match request {
         Request::Post { path, body } => {
             let request = agent.post(&format!("{base}{path}"));
@@ -273,14 +307,14 @@ fn run_fetch(base: &str, request: Request, out: &Out) {
 /// A provider's picture the backend will not fetch (it fetches only the
 /// ones it knows, the playing songs' among them) is fetched from the
 /// provider, as Sonora's pages fetch it in the browser.
-fn art(base: &str, path: &str, size: u32, square: bool, kept: &Mutex<Vec<(String, Arc<Image>)>>) -> Option<Image> {
+fn art(lines: &Lines, base: &str, path: &str, size: u32, square: bool, kept: &Mutex<Vec<(String, Arc<Image>)>>) -> Option<Image> {
     let key = format!("{size} {square} {path}");
     if let Some((_, image)) = kept.lock().unwrap().iter().find(|(k, _)| *k == key) {
         return Some(Image { w: image.w, h: image.h, rgba: image.rgba.clone() });
     }
     let image = match provider_url(path) {
-        Some(url) => fetch_art(&format!("{base}{path}"), size, square).or_else(|| fetch_art(&url, size, square)),
-        None => fetch_art(&format!("{base}{path}"), size, square),
+        Some(url) => fetch_art(lines, &format!("{base}{path}"), size, square).or_else(|| fetch_art(lines, &url, size, square)),
+        None => fetch_art(lines, &format!("{base}{path}"), size, square),
     }?;
     let mut kept = kept.lock().unwrap();
     kept.push((key, Arc::new(Image { w: image.w, h: image.h, rgba: image.rgba.clone() })));
@@ -324,9 +358,9 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn fetch_art(url: &str, size: u32, square: bool) -> Option<Image> {
+fn fetch_art(lines: &Lines, url: &str, size: u32, square: bool) -> Option<Image> {
     let started = Instant::now();
-    let response = match agent(ART_TIMEOUT).get(url).call() {
+    let response = match lines.agent().get(url).call() {
         Ok(response) => response,
         Err(error) => {
             log(&format!("art not fetched after {:.1} s: {}", started.elapsed().as_secs_f32(), reason(error)));
@@ -559,7 +593,7 @@ mod tests {
         let (events, heard) = channel();
         let out = Out { events, wake: Arc::new(|| {}) };
         let ask = |path: &str| {
-            command(&agent(Duration::from_secs(5)), &base, Request::Post { path: path.into(), body: "{\"level\":9}".into() }, &out);
+            command(&base, Request::Post { path: path.into(), body: "{\"level\":9}".into() }, &out);
             heard.try_iter().collect::<Vec<Event>>()
         };
         let volume = "/api/zones/RINCON_X/volume";
@@ -569,6 +603,79 @@ mod tests {
         assert!(matches!(&ask("/api/zones/RINCON_X/source")[..], [Event::Answered { taken: true, .. }]));
         assert!(ask("/api/zones/RINCON_X/transport/play").is_empty());
         speaking.join().unwrap();
+    }
+
+    /// Answers with `status`, and with a picture where that is 200. Returns
+    /// where it is, and how many requests came over each connection to it.
+    fn pictures(status: u16) -> (String, Arc<Mutex<Vec<usize>>>) {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgba8(2, 2).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let body = if status == 200 { png } else { b"{}".to_vec() };
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", server.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let count = asked.clone();
+        thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                count.lock().unwrap().push(0);
+                while stream.read(&mut [0; 2048]).is_ok_and(|n| n > 0) {
+                    *count.lock().unwrap().last_mut().unwrap() += 1;
+                    let head = format!("HTTP/1.1 {status} Said\r\nContent-Length: {}\r\n\r\n", body.len());
+                    std::io::Write::write_all(&mut stream, &[head.as_bytes(), &body].concat()).unwrap();
+                }
+            }
+        });
+        (at, asked)
+    }
+
+    #[test]
+    fn pictures_share_a_connection_until_it_may_be_dead() {
+        let ((backend, turned_down), (service, given)) = (pictures(404), pictures(200));
+        let kept = Mutex::new(Vec::new());
+        // Nobody answers this one, and it is asked for no picture itself.
+        let client = Client::start("http://127.0.0.1:1", || {});
+        let fetch = |n: u32| {
+            let path = format!("/api/art?u={}%2F{n}.png&s=64", service.replace(':', "%3A").replace('/', "%2F"));
+            assert!(art(&client.lines, &backend, &path, 64, true, &kept).is_some());
+        };
+        let each = |counts: &[usize]| {
+            assert_eq!(*turned_down.lock().unwrap(), counts);
+            assert_eq!(*given.lock().unwrap(), counts);
+        };
+        (0..3).for_each(fetch);
+        each(&[3]);
+        // The player has slept.
+        client.reconnect();
+        (3..5).for_each(fetch);
+        each(&[3, 2]);
+        // No picture was asked for in a while.
+        client.lines.0.lock().unwrap().as_mut().unwrap().1 -= LINE_KEPT;
+        fetch(5);
+        each(&[3, 2, 1]);
+    }
+
+    #[test]
+    fn a_command_is_not_lost_with_a_connection_that_closes_as_it_is_sent() {
+        // The backend closes a connection that has been quiet for five
+        // seconds. This one is quiet until the next command begins.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 1024]);
+                std::io::Write::write_all(&mut stream, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+                let _ = stream.read(&mut [0; 1]);
+            }
+        });
+        let (events, heard) = channel();
+        let out = Out { events, wake: Arc::new(|| {}) };
+        let commands = Commands::start(move |request| command(&base, request, &out));
+        for level in 1..=3 {
+            commands.send(Request::Post { path: "/api/zones/RINCON_X/volume".into(), body: format!("{{\"level\":{level}}}") });
+            assert!(matches!(heard.recv_timeout(Duration::from_secs(5)), Ok(Event::Answered { taken: true, .. })), "level {level}");
+        }
     }
 
     #[test]
