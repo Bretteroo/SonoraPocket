@@ -147,7 +147,7 @@ pub fn reply(path: &str) -> Result<String, String> {
           "available": [{"id": 254, "name": "Harbor Radio", "auth": "Anonymous", "capabilities": 513},
                         {"id": 9, "name": "Tidewater Music", "auth": "AppLink", "capabilities": 513},
                         {"id": 33, "name": "Cove Podcasts", "auth": "DeviceLink", "capabilities": 512},
-                        {"id": 41, "name": "Reef Sounds", "auth": "AppLink", "capabilities": 513, "pairable": false}]}]}"#
+                        {"id": 41, "name": "Reef Sounds", "auth": "AppLink", "capabilities": 513}]}]}"#
     } else {
         r#"{"items": [], "total": 0}"#
     };

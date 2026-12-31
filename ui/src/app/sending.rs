@@ -14,6 +14,9 @@ use super::*;
 
 /// One press to play or to queue something.
 pub(super) struct Sending {
+    /// What was pressed, and for which room. Nothing, where a second press is
+    /// a request of its own.
+    press: String,
     /// The room it is for: a speaker's, or this player's own.
     room: String,
     /// The song the room has been asked to take, and those that follow it,
@@ -46,14 +49,23 @@ pub(super) fn source_body(item: &Item, extra: &str) -> String {
 }
 
 impl App {
+    /// Whether what this press asked for is still on its way. Pressed again
+    /// meanwhile, it is the same request and not another (Sonora's Library).
+    pub(super) fn is_sending(&self, press: &str) -> bool {
+        // This player's own room lets go of a song when it is stopped, or when
+        // something else is chosen.
+        let asked = self.local_asked(0);
+        self.sending.iter().any(|s| s.press == press && (s.room != LOCAL_UUID || s.asks.iter().any(|ask| asked.contains(ask))))
+    }
+
     /// Send the room in hand these songs, in this order. `words` are said of
     /// them all.
-    pub(super) fn send_music(&mut self, songs: Vec<String>, plays: bool, words: String) {
+    pub(super) fn send_music(&mut self, press: String, songs: Vec<String>, plays: bool, words: String) {
         let Some(room) = self.controlled().map(|z| z.uuid.clone()) else { return };
         if plays {
             self.show_toast(words.clone());
         }
-        self.send_song(Sending { room, song: String::new(), left: songs.into(), asks: Vec::new(), plays, begun: false, words });
+        self.send_song(Sending { press, room, song: String::new(), left: songs.into(), asks: Vec::new(), plays, begun: false, words });
     }
 
     fn send_song(&mut self, mut sending: Sending) {

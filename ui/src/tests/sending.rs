@@ -161,3 +161,49 @@ fn a_playlist_this_device_cannot_play_says_so_once() {
         assert!(!matches!(app.top(), Screen::List(l) if l.title == "This device can't play that"), "{way}");
     }
 }
+
+/// Pressed again while it is still on its way, it is the same request. Once
+/// the room has all of it, or has refused it, it is another.
+#[test]
+fn a_second_press_is_the_same_one_until_the_room_has_answered() {
+    let add = |app: &mut App| {
+        press(app, "All Songs");
+        press(app, "Add to Queue");
+    };
+    let mut app = app();
+    open_playlist(&mut app);
+    keys(&mut app, &[Input::Back]);
+    add(&mut app);
+    add(&mut app);
+    assert_eq!(song(&mut app, true), "1 enqueue");
+    // However long the rest of it takes.
+    app.tick(20.0);
+    add(&mut app);
+    assert_eq!([song(&mut app, true), song(&mut app, true)], ["2 enqueue", "3 enqueue"]);
+    assert!(posts(&mut app).is_empty());
+    for taken in [false, true] {
+        add(&mut app);
+        assert_eq!(song(&mut app, taken), "1 enqueue");
+    }
+
+    // The same in This device's own room,
+    let play = |app: &mut App, row: &str| {
+        press(app, row);
+        press(app, "Play Now");
+        asked(app).map(|(token, _, number)| (token, number))
+    };
+    let mut app = this_device(&["3"]);
+    open_playlist(&mut app);
+    keys(&mut app, &[Input::Back]);
+    let (token, number) = play(&mut app, "Song 1").expect("the backend is asked for it");
+    assert_eq!(number, "1");
+    assert_eq!(play(&mut app, "Song 1"), None);
+    let refused = serde_json::json!({ "url": "", "reason": "service-refused", "service": "Tidewater Music" });
+    app.event(Event::Reply { token, result: Ok(refused.to_string()) });
+    assert_eq!(list(&app).title, "This device can't play that");
+    keys(&mut app, &[Input::Select]);
+    // which lets go of a song when another one is chosen.
+    for number in ["1", "2", "1"] {
+        assert_eq!(play(&mut app, &format!("Song {number}")).expect("the backend is asked for it").1, number);
+    }
+}

@@ -1493,15 +1493,28 @@ impl App {
             let detail = self.refusal(&answer.reason, &answer.service);
             return self.local_refused(detail);
         };
-        // A service that signs nobody in from here plays on speakers only.
-        if self.service(&household, sid, "", false).and_then(|s| s.get("pairable")) == Some(&serde_json::Value::Bool(false)) {
-            let detail = strings::fill(self.t(Key::LocalServiceRefused), &[("service", &answer.service)]);
+        // A service that has refused a sign-in from here plays on speakers only.
+        if self.no_sign_in.contains(&(household.clone(), sid)) {
+            let detail = self.refusal("service-refused", &answer.service);
             return self.local_refused(detail);
         }
         let named = if crate::info::sid_of(uri) == sid { crate::info::account_of(uri) } else { "" };
         let held = self.accounts_held(&household, sid).into_iter().find(|a| !a.is_empty() && a == named);
         let account = held.unwrap_or_else(|| self.account_here(&household, sid));
         self.local_cannot_play(Kind::LocalNeedsLink { service: answer.service.clone(), household, sid, account });
+    }
+
+    /// A service has refused to sign anyone in from here. Where that was
+    /// asked for by something this room was to play, the page says so in
+    /// place of the offer: it plays on speakers only.
+    pub(super) fn local_sign_in_refused(&mut self, service: &str) {
+        let offers = |s: &Screen| matches!(s, Screen::List(l) if matches!(l.kind, Kind::LocalNeedsLink { .. }));
+        if !self.stack.iter().any(offers) {
+            return;
+        }
+        self.stack.retain(|s| !offers(s) && !matches!(s, Screen::List(l) if matches!(l.kind, Kind::ServiceLink(..))));
+        let detail = self.refusal("service-refused", service);
+        self.local_refused(detail);
     }
 
     /// A track of the list that the room goes on past, or stops at, is told

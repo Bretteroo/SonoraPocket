@@ -99,15 +99,36 @@ fn done_with_the_sign_in_the_music_is_there_to_be_chosen() {
 
 #[test]
 fn a_service_that_plays_only_on_speakers_offers_no_sign_in() {
-    // It said so itself, or it signs nobody in but the Sonos apps.
-    for (answer, pairable) in [(r#"{"url": "", "reason": "service-refused", "service": "Tidewater Music"}"#, true), (NEEDS_LINK, false)] {
-        let mut app = this_device(&["3"]);
-        app.services[0]["available"][0]["pairable"] = pairable.into();
-        play(&mut app, "x-sonos-http:song%3a1.mp4?sid=9&sn=3", answer);
-        assert_eq!(list(&app).title, "This device can't play that");
-        assert!(app.prose(list(&app)).starts_with("Tidewater Music does not allow"), "{}", app.prose(list(&app)));
-        assert_eq!(titles(&app), ["OK"]);
+    const SONG: &str = "x-sonos-http:song%3a1.mp4?sid=9&sn=3";
+    fn says_so(app: &App) {
+        assert_eq!(list(app).title, "This device can't play that");
+        assert!(app.prose(list(app)).starts_with("Tidewater Music does not allow Sonora to stream this"), "{}", app.prose(list(app)));
+        assert_eq!(titles(app), ["OK"]);
     }
+    // It says so when it is asked for the song,
+    let mut app = this_device(&["3"]);
+    play(&mut app, SONG, r#"{"url": "", "reason": "service-refused", "service": "Tidewater Music"}"#);
+    says_so(&app);
+    // or when it is asked for a sign-in, which is offered only once then.
+    let mut app = this_device(&["3"]);
+    play(&mut app, SONG, NEEDS_LINK);
+    keys(&mut app, &[Input::Select, Input::Select]);
+    let link = |app: &mut App, answer: &str| {
+        let token = app.take_requests().into_iter().find_map(|r| match r { Request::PostFor { token, path, .. } if path == "/api/services/9/link" => Some(token), _ => None }).expect("a sign-in begins");
+        app.event(Event::Reply { token, result: Ok(answer.to_owned()) });
+    };
+    link(&mut app, r#"{"linked": false, "method": "app", "service": "Tidewater Music"}"#);
+    says_so(&app);
+    keys(&mut app, &[Input::Select]);
+    assert_eq!(titles(&app), ["High Tide"], "where the music was chosen");
+    play(&mut app, SONG, NEEDS_LINK);
+    says_so(&app);
+    // One that comes to sign in after all is offered it again.
+    app.act(Action::Open(Kind::ServiceLink("Sonos_SAMPLE".into(), 9, "3".into(), false), "Tidewater Music".into()), Kind::Settings);
+    keys(&mut app, &[Input::Select]);
+    link(&mut app, r#"{"linked": true, "registered": true}"#);
+    play(&mut app, SONG, NEEDS_LINK);
+    assert_eq!(titles(&app), ["Set up Tidewater Music", "OK"]);
 }
 
 /// What this player played last is there again after a start, with its cover,

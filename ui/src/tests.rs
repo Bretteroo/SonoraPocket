@@ -2534,26 +2534,6 @@ fn clearing_the_queue_and_stopping_the_last_room_ask_first() {
 }
 
 #[test]
-fn the_same_press_again_while_starting_is_not_sent_twice() {
-    let mut app = app();
-    open_music(&mut app);
-    focus(&mut app, "Sonos Favorites");
-    keys(&mut app, &[Input::Select]);
-    serve(&mut app);
-    keys(&mut app, &[Input::Select]);
-    focus(&mut app, "Play Next");
-    keys(&mut app, &[Input::Select, Input::Select]);
-    focus(&mut app, "Play Next");
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(posts(&mut app).len(), 1);
-    app.tick(4.0);
-    keys(&mut app, &[Input::Select]);
-    focus(&mut app, "Play Next");
-    keys(&mut app, &[Input::Select]);
-    assert_eq!(posts(&mut app).len(), 1, "later, it is a new request");
-}
-
-#[test]
 fn a_queue_row_moves_and_the_queue_is_saved_by_name() {
     let mut app = app();
     let asked = open_queue(&mut app);
@@ -2827,7 +2807,7 @@ fn a_music_service_is_added_with_the_code_shown_and_removed_once_asked() {
     keys(&mut app, &[Input::Select]);
     serve(&mut app);
     assert_eq!(titles(&app), ["Cove Podcasts", "Reef Sounds", "Tidewater Music"], "a service with no account to add is left out once in use");
-    assert_eq!(list(&app).entries[1].detail, "Sonos app only");
+    assert_eq!(list(&app).entries[1].detail, "Sign in on the provider\u{2019}s site, if offered");
     assert_eq!(list(&app).entries[2].detail, "Another account");
     keys(&mut app, &[Input::Select]);
     assert_eq!(titles(&app), ["Set up Cove Podcasts"]);
@@ -2889,6 +2869,33 @@ fn a_music_service_is_added_with_the_code_shown_and_removed_once_asked() {
     keys(&mut app, &[Input::Select]);
     serve(&mut app);
     assert_eq!(titles(&app), ["Harbor Radio"], "back on My Services, the removed service is gone");
+}
+
+/// Whether a service signs anyone in from here is learned when it is picked.
+#[test]
+fn a_service_that_refuses_a_sign_in_says_so_once_it_is_asked() {
+    let mut app = app();
+    for (row, asks) in [("Settings", false), ("Manage Music Sources", false), ("Manage Music Services", false), ("Available Services", true), ("Reef Sounds", false), ("Set up Reef Sounds", false)] {
+        focus(&mut app, row);
+        keys(&mut app, &[Input::Select]);
+        if asks {
+            serve(&mut app);
+        }
+    }
+    let token = app.take_requests().into_iter().find_map(|r| match r {
+        Request::PostFor { token, path, .. } if path == "/api/services/41/link" => Some(token),
+        _ => None,
+    });
+    app.event(Event::Reply { token: token.expect("the service is asked for a link"), result: Ok(r#"{"linked": false, "method": "app", "service": "Reef Sounds"}"#.into()) });
+    assert!(app.prose(list(&app)).starts_with("Reef Sounds does not allow signing in from Sonora"), "{}", app.prose(list(&app)));
+    assert_eq!(app.link_address(), None);
+    let mut fonts = Fonts::new();
+    for locale in crate::strings::LOCALES {
+        app.settings.locale = locale.to_owned();
+        app.draw(&mut DrawList::default(), &mut fonts);
+        let (lines, fit) = list(&app).lines.get();
+        assert!(lines > 1 && fit == lines, "{locale}: {fit} of {lines} lines shown");
+    }
 }
 
 #[test]

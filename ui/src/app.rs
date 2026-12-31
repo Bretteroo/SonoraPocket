@@ -409,9 +409,6 @@ const SOURCE: &str = "https://github.com/Bretteroo/SonoraPocket";
 pub const PLAYER_PICTURE: u32 = 150;
 /// The focused row's picture at the left of a list.
 pub const PREVIEW_ART: u32 = 100;
-/// Seconds a source is taken to be starting, during which the same press
-/// again is not sent again.
-const PLAY_GUARD: f32 = 3.0;
 /// How long Now Playing's menu stays up untouched before the cover takes
 /// the screen again (CR300's STAGE_AFTER_MS).
 const MENU_PUT_AWAY: f32 = 8.0;
@@ -837,8 +834,6 @@ pub struct App {
     highlight: Option<(crate::color::Color, f32)>,
     /// The style the wheel rests on in a kind's list, worn before it is kept.
     tried: Option<usize>,
-    /// The last thing asked to play, and how long ago.
-    play_guard: Option<(String, f32)>,
     /// The source the search keyboard searches, the kind of thing looked for,
     /// and that kind in words; both empty for everything there is.
     search_target: Option<(Option<i64>, String, String)>,
@@ -1078,6 +1073,9 @@ pub struct App {
     removal: Option<Result<(), String>>,
     link_code: String,
     link: Option<Link>,
+    /// The services that have refused a sign-in from here, by system and id.
+    /// That is learned when one is picked, and no service is asked before.
+    no_sign_in: HashSet<(String, i64)>,
     link_tokens: HashMap<u64, LinkStep>,
     /// The music library's settings as last read, by household; the reads
     /// awaited; when to read again; and a share being typed in.
@@ -1341,7 +1339,6 @@ impl App {
             worn_from: (usize::MAX, None),
             highlight: None,
             tried: None,
-            play_guard: None,
             search_target: None,
             search_all: false,
             all_found: Vec::new(),
@@ -1455,6 +1452,7 @@ impl App {
             services: serde_json::Value::Null,
             removing_service: String::new(),
             removal: None,
+            no_sign_in: HashSet::new(),
             link_code: String::new(),
             link: None,
             link_tokens: HashMap::new(),
@@ -6159,13 +6157,10 @@ impl App {
         if item.uri.is_empty() && item.songs.is_empty() {
             return;
         }
-        // A second press on the same row while its source is still starting
-        // is the same request, not another (Sonora's Library).
-        let key = format!("{}|{how:?}|{}|{}", self.room, item.uri, item.id);
-        if self.play_guard.as_ref().is_some_and(|(k, age)| *k == key && *age < PLAY_GUARD) {
+        let press = format!("{}|{how:?}|{}|{}", self.room, item.uri, item.id);
+        if self.is_sending(&press) {
             return;
         }
-        self.play_guard = Some((key, 0.0));
         if matches!(how, How::Now | How::Replace) {
             self.queue_edited = false;
         }
@@ -6186,7 +6181,7 @@ impl App {
         let from = if self.is_local() { format!(",\"from_zone\":{}", json_string(&self.browse_room())) } else { String::new() };
         let sent = sent.into_iter().map(|(song, extra)| sending::source_body(song, &format!("{extra}{from}"))).collect();
         let words = strings::fill(self.t(key), &[("title", &item.title)]);
-        self.send_music(sent, matches!(how, How::Now | How::Replace), words);
+        self.send_music(press, sent, matches!(how, How::Now | How::Replace), words);
     }
 
     /// The album or playlist page a song's menu was opened from, and the
@@ -6231,7 +6226,7 @@ impl App {
         }
         let start = if self.is_local() { format!(",\"start\":{}", json_string(&song.id)) } else { format!(",\"start_track\":{number}") };
         let words = strings::fill(self.t(Key::PlayingNow), &[("title", &song.title)]);
-        self.send_music(vec![sending::source_body(page, &format!(",\"replace\":true{start}"))], true, words);
+        self.send_music(String::new(), vec![sending::source_body(page, &format!(",\"replace\":true{start}"))], true, words);
     }
 
     fn toggle_member(&mut self, uuid: &str) {
@@ -7362,10 +7357,7 @@ impl App {
                     .iter()
                     .map(|s| {
                         let sid = s.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
-                        let unpairable = s.get("pairable") == Some(&serde_json::Value::Bool(false));
-                        let detail = if unpairable {
-                            t(Key::AppOnly).to_owned()
-                        } else if used.contains(&sid) {
+                        let detail = if used.contains(&sid) {
                             t(Key::AnotherAccount).to_owned()
                         } else {
                             match text(s, "auth").as_str() {
@@ -7375,8 +7367,7 @@ impl App {
                                 _ => String::new(),
                             }
                         };
-                        let mut row = if unpairable { Entry::new(text(s, "name"), Action::None) } else { Entry::opens_plain(text(s, "name"), Kind::ServiceLink(household.clone(), sid, String::new(), false)) };
-                        row.dim = unpairable;
+                        let mut row = Entry::opens_plain(text(s, "name"), Kind::ServiceLink(household.clone(), sid, String::new(), false));
                         row.art = icon(s);
                         row.initials = text(s, "initials");
                         row.detail(detail)
@@ -7494,7 +7485,13 @@ impl App {
             (LinkStep::Complete, true) => link.poll_in = LINK_POLL,
             (LinkStep::Remove, _) => {}
         }
-        if matches!(self.link.as_ref().map(|l| &l.state), Some(LinkState::Done { .. })) {
+        let service = (link.household.clone(), link.sid);
+        if let LinkState::NeedsApp = link.state {
+            let name = link.name.clone();
+            self.no_sign_in.insert(service);
+            self.local_sign_in_refused(&name);
+        } else if let LinkState::Done { .. } = link.state {
+            self.no_sign_in.remove(&service);
             // The page that asked for the sign-in has said what it had to:
             // Done leads back to where the music was chosen.
             self.stack.retain(|s| !matches!(s, Screen::List(l) if matches!(l.kind, Kind::LocalNeedsLink { .. })));
@@ -10921,9 +10918,6 @@ impl App {
         }
         self.tick_link(real_dt);
         self.tick_library(real_dt);
-        if let Some((_, age)) = &mut self.play_guard {
-            *age += real_dt;
-        }
         self.ask_time(real_dt);
         self.doom_tick(real_dt);
         self.lyrics_hand += real_dt;

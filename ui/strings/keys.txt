@@ -380,7 +380,6 @@ RemoveSonosSub = services.removeSonosSub
 RemoveFromSonos = services.removeFromSonos
 RefusesSonora = services.refusesSonora
 SystemLoginRefused = services.systemLoginRefused
-AppOnly = desk.add.appOnly
 AnotherAccount = desk.add.another
 AuthAnonymous = desk.add.auth.Anonymous
 AuthAppLink = desk.add.auth.AppLink
