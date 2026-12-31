@@ -756,6 +756,36 @@ struct Lens {
     size: f32,
 }
 
+/// The lenses of a row. A pixel that several drops cover has the one that
+/// covers the most of it.
+struct Lenses {
+    all: Vec<Lens>,
+    /// Which of them each pixel has, counted from one. Zero is none.
+    at: Vec<u16>,
+}
+
+impl Lenses {
+    fn new(many: usize) -> Lenses {
+        // With room from the start for what most rows have. (A list that grows
+        // is moved each time.)
+        Lenses { all: Vec::with_capacity(many / 8), at: vec![0; many] }
+    }
+
+    #[inline(always)]
+    fn put(&mut self, lens: Lens) {
+        let at = &mut self.at[lens.i];
+        if *at > 0 {
+            let had = &mut self.all[usize::from(*at) - 1];
+            if lens.over > had.over {
+                *had = lens;
+            }
+        } else if lens.over > 0.0 {
+            self.all.push(lens);
+            *at = self.all.len() as u16;
+        }
+    }
+}
+
 /// The sine of what is not less than nothing, near enough for a ripple.
 #[inline(always)]
 fn wave(x: f32) -> f32 {
@@ -766,7 +796,7 @@ fn wave(x: f32) -> f32 {
 impl Drop {
     /// What it does to a row: its thread to `water`, which is how much of a
     /// thread there is and how far to the side it shows what is there.
-    fn row(&self, strip: &Strip, lean: f32, water: &mut [V2], lenses: &mut Vec<Lens>) {
+    fn row(&self, strip: &Strip, lean: f32, water: &mut [V2], lenses: &mut Lenses) {
         let (x, down) = (self.u - lean, strip.y - self.y);
         // Long, and narrower above than below.
         let (tall, reach) = (down * if down < 0.0 { 0.55 } else { 0.85 }, self.size + 0.3);
@@ -776,9 +806,7 @@ impl Drop {
             for i in strip.within(x - half, x + half) {
                 let across = strip.at(i) - x;
                 let over = smoothstep(reach, self.size - 0.8, v2(across * narrow, tall).length());
-                if over > lenses.iter().rev().find(|lens| lens.i == i).map_or(0.0, |lens| lens.over) {
-                    lenses.push(Lens { i, over, n: v2(across, down * 0.7) * (1.0 / self.size), size: self.size });
-                }
+                lenses.put(Lens { i, over, n: v2(across, down * 0.7) * (1.0 / self.size), size: self.size });
             }
         }
         let above = -down;
@@ -840,7 +868,7 @@ pub fn row(s: &Stage, row: &mut Row) {
     // The rain on the glass. In the thread after a drop, what is there is
     // seen to the side of where it is.
     let mut water = vec![V2::default(); many];
-    let mut lenses = Vec::new();
+    let mut lenses = Lenses::new(many);
     let leans: [f32; 4] = std::array::from_fn(|sheet| lean(sheet, y));
     for drop in frame.bands.at(y).iter().map(|n| &frame.drops[*n as usize]) {
         drop.row(&strip, leans[drop.sheet], &mut water, &mut lenses);
@@ -872,11 +900,7 @@ pub fn row(s: &Stage, row: &mut Row) {
     }
     // A drop is a lens: the street in it, small and the wrong way up, dark at
     // the brim, with a glint.
-    for (k, lens) in lenses.iter().enumerate() {
-        let Lens { i, over, n, size } = *lens;
-        if lenses[k + 1..].iter().any(|later| later.i == i) {
-            continue;
-        }
+    for Lens { i, over, n, size } in lenses.all {
         let l = min(n.length(), 1.0);
         let (seen, hot) = frame.street(s, v2(strip.at(i) + frame.aside.x - n.x * (60.0 + 11.0 * size), 236.0 - n.y * 150.0), SOFT_DROP);
         let (col, lit) = (&mut strip.col[i], &mut strip.spark[i]);
@@ -899,4 +923,22 @@ pub fn row(s: &Stage, row: &mut Row) {
     along::times(&mut strip.col, &frame.seen);
     along::times(&mut strip.spark, &frame.shines);
     strip.finish(s, row);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where drops lie over one another, the one that covers the most of a
+    /// pixel is seen there, whichever came first, and no other. Of two that
+    /// cover it alike, it is the first.
+    #[test]
+    fn a_pixel_has_one_lens() {
+        let mut lenses = Lenses::new(6);
+        for (size, i, over) in [(1.0, 2, 0.2), (1.0, 3, 0.5), (1.0, 4, 0.0), (2.0, 2, 0.7), (2.0, 3, 0.1), (2.0, 5, 1.0), (3.0, 2, 0.6), (3.0, 5, 1.0)] {
+            lenses.put(Lens { i, over, n: V2::default(), size });
+        }
+        let has: Vec<_> = lenses.all.iter().map(|lens| (lens.i, lens.over, lens.size)).collect();
+        assert_eq!(has, [(2, 0.7, 2.0), (3, 0.5, 1.0), (5, 1.0, 2.0)]);
+    }
 }
