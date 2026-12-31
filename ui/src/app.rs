@@ -862,8 +862,8 @@ pub struct App {
     local: Option<local_room::Local>,
     /// The last speaker in hand, through which the player's room browses.
     last_speaker: String,
-    /// The room in hand is this player's own, taken only because no
-    /// speakers were known yet: the first speakers found replace it.
+    /// The room in hand is in the place of the one that was chosen, which is
+    /// not there now.
     room_stand_in: bool,
     /// The wheel has been turned at Home since a room was last taken in hand.
     /// Until it is, it goes with the room in hand.
@@ -5826,23 +5826,27 @@ impl App {
         }
     }
 
-    /// Make sure the controlled room exists, falling back to the one
-    /// remembered by name, then to the first group.
+    /// The room in hand is the one chosen last. While that one is not there,
+    /// another is in its place: one of the same name, else the first, and
+    /// this player's own only while there are no speakers. Only choosing a
+    /// room changes which one was chosen, as in Sonora (`useShellSelection`),
+    /// so it is in hand again as soon as it is there: after its speaker has
+    /// started again, or when its system is found later than the other.
     fn settle_room(&mut self) {
-        let speakers = self.state.zones.iter().any(|z| z.uuid != LOCAL_UUID);
-        if self.zone(&self.room).is_some() && !(self.room_stand_in && speakers) {
+        let here = self.zone(&self.room).is_some();
+        if here && !self.room_stand_in {
             return;
         }
-        // The speaker in hand last time, else the first room; this player's
-        // own room only while there are no speakers, and only until they
-        // are found.
         let speaker = |uuid: &str| uuid != LOCAL_UUID;
-        let saved = self.zone(&self.settings.room).map(|z| z.uuid.clone()).filter(|u| speaker(u));
+        let speakers = self.state.zones.iter().any(|z| speaker(&z.uuid));
+        // The one in its place stays the same, wherever it comes in the list.
+        let same = Some(self.room.clone()).filter(|u| here && (speaker(u) || !speakers));
+        let chosen = self.zone(&self.settings.room).map(|z| z.uuid.clone());
         let by_name = self.state.zones.iter().find(|z| !self.settings.room_name.is_empty() && z.name == self.settings.room_name).map(|z| z.uuid.clone()).filter(|u| speaker(u));
         let first_speaker = self.home_groups().0.iter().map(|g| g.coordinator.clone()).find(|u| speaker(u));
-        let fallback = saved.or(by_name).or(first_speaker).or_else(|| self.state.groups.first().map(|g| g.coordinator.clone()));
-        self.room = fallback.unwrap_or_default();
-        self.room_stand_in = !speakers && self.room == LOCAL_UUID;
+        self.room_stand_in = chosen.is_none();
+        let room = chosen.or(by_name).or(same).or(first_speaker).or_else(|| self.state.groups.first().map(|g| g.coordinator.clone()));
+        self.room = room.unwrap_or_default();
     }
 
     fn sync_position(&mut self) {
@@ -8821,7 +8825,7 @@ impl App {
         let key = sounding.as_ref().map(|(room, id)| format!("{room}|{id}")).unwrap_or_default();
         if let Some((room, id)) = sounding {
             if key != self.rang && self.shows_clock(&id) {
-                if self.room != room {
+                if self.room != room || self.room_stand_in {
                     self.set_room(room);
                 }
                 if !matches!(self.top(), Screen::Clock) {
@@ -9532,7 +9536,9 @@ impl App {
                 let Screen::List(list) = self.top() else { return };
                 if let Some(Action::Room(uuid)) = list.focused().map(|e| e.action.clone()) {
                     if self.zone(&uuid).is_some_and(|z| z.transport.is_playing) {
-                        self.set_room(uuid);
+                        if self.controlled().is_none_or(|z| z.uuid != uuid) {
+                            self.set_room(uuid);
+                        }
                         self.stack.push(Screen::Now);
                     }
                 }

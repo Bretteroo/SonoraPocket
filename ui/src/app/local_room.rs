@@ -789,6 +789,7 @@ impl App {
         }
         if self.settings.room == LOCAL_UUID && self.room != LOCAL_UUID {
             self.room = LOCAL_UUID.to_owned();
+            self.room_stand_in = false;
             self.sync_position();
         }
         self.refresh(|k| *k == Kind::Rooms);
