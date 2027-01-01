@@ -3254,6 +3254,11 @@ impl App {
         if clock != self.clock {
             self.clock = clock;
             self.dirty = true;
+            // Alarms & Timers has it in a row as well, which goes over with
+            // the status line's.
+            if self.stack.iter().any(|s| matches!(s, Screen::List(l) if matches!(l.kind, Kind::AlarmsTimers(_)))) {
+                self.refresh(|_| false);
+            }
         }
     }
 
@@ -4063,10 +4068,8 @@ impl App {
                 Entry::new(t(Key::Cancel), Action::Cancel),
             ],
             Kind::AlarmsTimers(every) => {
-                let (time, half, _) = self.clock_face();
-                let now = if half.is_empty() { time } else { format!("{time} {half}") };
                 let clock = sleep_clock;
-                let mut rows = vec![Entry::new(format!("{} ({now})", t(Key::ViewClock)), Action::OpenClock)];
+                let mut rows = vec![Entry::new(format!("{} ({})", t(Key::ViewClock), self.clock), Action::OpenClock)];
                 if *every {
                     // Every room with a timer running, then the room in hand
                     // if it has none, to set one.
@@ -9663,8 +9666,7 @@ impl App {
             Input::VolumeUp => return self.change_volume(KEY_VOLUME_STEP),
             Input::VolumeDown => return self.change_volume(-KEY_VOLUME_STEP),
             Input::PlayPause | Input::Next | Input::Previous => return self.transport(input),
-            // At Home already, it goes to the first room that plays, where
-            // CR300's key opens Now Playing of the room the wheel is on.
+            // At Home already, it goes to the first room that plays.
             Input::Home if self.stack.len() == 1 => return self.go_to_playing(),
             Input::Home => {
                 if self.scene_form.is_some() {

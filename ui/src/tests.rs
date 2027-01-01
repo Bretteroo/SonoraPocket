@@ -2722,6 +2722,7 @@ fn scenes_list_those_on_first_and_ask_before_one_is_deleted() {
 fn alarms_and_timers_show_the_clock_and_the_sleep_timer_left() {
     let mut app = app();
     app.set_clock(1_797_198_090);
+    app.set_time(21, 41);
     focus(&mut app, "Settings");
     keys(&mut app, &[Input::Select]);
     focus(&mut app, "Alarms & Timers");
@@ -2736,6 +2737,7 @@ fn alarms_and_timers_show_the_clock_and_the_sleep_timer_left() {
     keys(&mut app, &[Input::Select]);
     assert_eq!(titles(&app)[1], "Sleep Timer (15:00)");
     app.set_clock(1_797_198_090 + 61);
+    app.set_time(21, 42);
     assert_eq!(titles(&app)[1], "Sleep Timer (13:59)", "the timer counts down between readings");
     keys(&mut app, &[Input::WheelCounterclockwise]);
     focus(&mut app, "View Clock (9:42 PM)");
@@ -2744,6 +2746,30 @@ fn alarms_and_timers_show_the_clock_and_the_sleep_timer_left() {
     assert_eq!(app.clock_face(), ("9:42".to_owned(), "PM".to_owned(), "Sunday, December 13".to_owned()));
     keys(&mut app, &[Input::Select]);
     assert!(matches!(app.top(), Screen::List(_)), "a press leaves the clock when no alarm sounds");
+}
+
+#[test]
+fn the_clocks_row_goes_on_to_the_next_minute_as_the_status_line_does() {
+    // No sleep timer runs, so nothing else has this page made again.
+    for every in [true, false] {
+        let mut app = app();
+        app.set_time(8, 44);
+        app.act(Action::Open(Kind::AlarmsTimers(every), "Alarms & Timers".into()), Kind::Rooms);
+        serve(&mut app);
+        assert_eq!(titles(&app)[..2], ["View Clock (8:44 AM)", "Sleep Timer (Off)"]);
+        app.set_time(8, 45);
+        assert_eq!((titles(&app)[0], app.clock.as_str()), ("View Clock (8:45 AM)", "8:45 AM"));
+        focus(&mut app, "Sleep Timer (Off)");
+        app.set_time(8, 46);
+        assert_eq!(titles(&app)[0], "View Clock (8:46 AM)");
+        assert_eq!(list(&app).focused().unwrap().title, "Sleep Timer (Off)", "the wheel stays on its row");
+        // With another page over it, too.
+        focus(&mut app, "Alarms");
+        keys(&mut app, &[Input::Select]);
+        app.set_time(8, 47);
+        keys(&mut app, &[Input::Back]);
+        assert_eq!(titles(&app)[0], "View Clock (8:47 AM)");
+    }
 }
 
 #[test]
