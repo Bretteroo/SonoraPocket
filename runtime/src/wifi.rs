@@ -50,8 +50,12 @@ const LOOK_RESTING: Duration = Duration::from_secs(60);
 const RETRY_FIRST: Duration = Duration::from_secs(60);
 const RETRY_MOST: Duration = Duration::from_secs(600);
 const JOIN_LIMIT: Duration = Duration::from_secs(30);
-/// How long a page just opened waits for a first network to be heard.
+/// How long a page just opened waits for a first network to be heard, once
+/// there is a radio to hear it.
 const FIRST_LOOK: Duration = Duration::from_secs(12);
+/// How long a radio may take to start. It takes longest when its owner has
+/// only just copied its firmware: some twelve seconds on an Innioasis Y2.
+const RADIO_STARTS: Duration = Duration::from_secs(45);
 
 pub enum Command {
     /// Look for networks, and keep looking while `watch` stays true.
@@ -145,8 +149,10 @@ struct Worker {
     last_scan: Option<Instant>,
     /// When the networks were last asked for, until they came.
     asked: Option<Instant>,
-    /// When their page was last opened.
+    /// When their page was last opened, and when the radio was first there to
+    /// hear them since.
     opened: Option<Instant>,
+    ready: Option<Instant>,
     /// When a network given up on was last tried again, and how long to
     /// leave it before the next try.
     retried: Option<Instant>,
@@ -161,6 +167,30 @@ fn given_up(status: &str) -> bool {
     status.lines().any(|l| matches!(l.trim(), "wpa_state=DISCONNECTED" | "wpa_state=INACTIVE"))
 }
 
+/// Whether the networks' page, opened so long ago, still waits for the first of
+/// them to be heard. `radio`: how long there has been one to hear them.
+fn waits_for_first(opened: Duration, radio: Option<Duration>) -> bool {
+    radio.map_or(opened < RADIO_STARTS, |there| there < FIRST_LOOK)
+}
+
+/// wpa_supplicant, as soon as it answers: a radio that is still starting is
+/// waited for, and Wi-Fi switched on once there is one to take it.
+fn radio() -> Option<Control> {
+    let until = Instant::now() + RADIO_STARTS;
+    loop {
+        if !switched_on() {
+            switch_on();
+        }
+        if let Some(control) = Control::open().filter(|c| c.ask("PING").is_some()) {
+            return Some(control);
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
 impl Worker {
     fn publish(&mut self, state: Wifi) {
         if state != self.state {
@@ -172,6 +202,11 @@ impl Worker {
     }
 
     fn look(&mut self) {
+        // Asked for until it is so: nobody answers while a radio whose
+        // firmware has only just been copied is starting.
+        if self.watching && !switched_on() {
+            switch_on();
+        }
         let control = Control::open();
         let ask = |command: &str| control.as_ref().and_then(|c| c.ask(command));
         let mut state = self.state.clone();
@@ -182,6 +217,10 @@ impl Worker {
             self.offline_since = Instant::now();
         }
         let listed = ask("LIST_NETWORKS").map(|t| parse_saved(&t));
+        let opened = self.opened.map_or(Duration::ZERO, |at| at.elapsed());
+        if listed.is_some() && self.ready.is_none() && waits_for_first(opened, None) {
+            self.ready = Some(Instant::now());
+        }
         // With nothing saved there is nothing to wait for; no answer, as from
         // a wpa_supplicant that is just starting, does not say so.
         let nothing_saved = listed.as_ref().is_some_and(Vec::is_empty);
@@ -236,7 +275,7 @@ impl Worker {
         }
         // With none heard a while after the page opened, there may be none
         // that announce themselves: the page stops saying it is loading.
-        state.scanning = self.watching && state.networks.is_empty() && self.opened.is_none_or(|at| at.elapsed() < FIRST_LOOK);
+        state.scanning = self.watching && state.networks.is_empty() && waits_for_first(opened, self.ready.map(|at| at.elapsed()));
         if let Some(asked) = self.asked.take() {
             if state.networks.len() > 1 {
                 eprintln!("wifi: {} networks {} ms after the page opened", state.networks.len(), asked.elapsed().as_millis());
@@ -287,7 +326,7 @@ impl Worker {
         if name.is_empty() || name.len() > 32 {
             return false;
         }
-        let Some(control) = Control::open() else { return false };
+        let Some(control) = radio() else { return false };
         let old = control.ask("LIST_NETWORKS").map(|t| parse_saved(&t)).unwrap_or_default().into_iter().find(|(_, n)| n == name).map(|(id, _)| id);
         let (id, added) = match (password, old) {
             (None, Some(id)) => (id, false),
@@ -373,7 +412,7 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
     let (commands, inbox) = channel();
     let (out, states) = channel();
     thread::spawn(move || {
-        let mut worker = Worker { state: Wifi::default(), out, wake: Box::new(wake), watching: false, resting: false, offline_since: Instant::now(), last_scan: None, asked: None, opened: None, retried: None, retry_after: RETRY_FIRST, question: None };
+        let mut worker = Worker { state: Wifi::default(), out, wake: Box::new(wake), watching: false, resting: false, offline_since: Instant::now(), last_scan: None, asked: None, opened: None, ready: None, retried: None, retry_after: RETRY_FIRST, question: None };
         loop {
             worker.look();
             let soon = worker.state.connected.is_none() && worker.question.is_some_and(|(_, at)| at.elapsed() < SOON);
@@ -390,13 +429,11 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
             };
             match command {
                 Ok(Command::Scan) => {
-                    if !switched_on() {
-                        switch_on();
-                    }
                     worker.watching = true;
                     worker.last_scan = None;
                     worker.asked = Some(Instant::now());
                     worker.opened = Some(Instant::now());
+                    worker.ready = None;
                 }
                 Ok(Command::Watch(watch)) => worker.watching = watch,
                 Ok(Command::Join { name, password, hidden }) => worker.join(name, password, hidden),
@@ -414,4 +451,119 @@ pub fn start(network: Arc<dyn Network>, scratch: &str, wake: impl Fn() + Send + 
         }
     });
     (commands, states)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+
+    #[test]
+    fn nothing_heard_counts_only_once_there_is_a_radio() {
+        let s = Duration::from_secs;
+        assert!(waits_for_first(s(30), None), "nobody was listening");
+        assert!(waits_for_first(s(30), Some(s(3))));
+        assert!(!waits_for_first(s(30), Some(FIRST_LOOK)), "there may be none that announce themselves");
+        assert!(!waits_for_first(RADIO_STARTS, None), "a radio that never comes is not waited for without end");
+    }
+
+    /// A new player: its Wi-Fi is off, and what would switch it on is not
+    /// there to be asked until `up`.
+    struct NewPlayer {
+        socket: &'static str,
+        up: AtomicBool,
+        on: AtomicBool,
+    }
+
+    impl NewPlayer {
+        /// The radio as it is right after the player was started.
+        fn start_again(&self) {
+            self.up.store(false, Ordering::SeqCst);
+            self.on.store(false, Ordering::SeqCst);
+            let _ = fs::remove_file(self.socket);
+        }
+
+        /// Stands in for wpa_supplicant, which knows no network and hears one.
+        fn supplicant_starts(&self) {
+            let socket = UnixDatagram::bind(self.socket).unwrap();
+            thread::spawn(move || {
+                let mut buffer = [0u8; 4096];
+                let (mut scanned, mut joined) = (false, false);
+                while let Ok((n, from)) = socket.recv_from(&mut buffer) {
+                    let asked = String::from_utf8_lossy(&buffer[..n]).into_owned();
+                    let answer = match asked.split(' ').next().unwrap() {
+                        "PING" => "PONG\n",
+                        "LIST_NETWORKS" => "network id / ssid / bssid / flags\n",
+                        "STATUS" if joined => "wpa_state=COMPLETED\nssid=Cafe Open\nkey_mgmt=NONE\n",
+                        "STATUS" => "wpa_state=INACTIVE\n",
+                        "SCAN_RESULTS" if scanned => "bssid / frequency / signal level / flags / ssid\n02:00:00:00:00:01\t2412\t-48\t[ESS]\tCafe Open\n",
+                        "SCAN_RESULTS" => "bssid / frequency / signal level / flags / ssid\n",
+                        "SIGNAL_POLL" => "RSSI=-48\nLINKSPEED=72\n",
+                        "ADD_NETWORK" => "0\n",
+                        _ => "OK\n",
+                    };
+                    scanned |= asked == "SCAN";
+                    joined |= asked.starts_with("SELECT_NETWORK");
+                    let _ = from.as_pathname().map(|to| socket.send_to(answer.as_bytes(), to));
+                }
+            });
+        }
+    }
+
+    impl Network for NewPlayer {
+        fn supplicant(&self) -> &'static str {
+            self.socket
+        }
+        fn switched_on(&self) -> bool {
+            self.on.load(Ordering::SeqCst)
+        }
+        fn switch_on(&self) {
+            if self.up.load(Ordering::SeqCst) && !self.on.swap(true, Ordering::SeqCst) {
+                self.supplicant_starts();
+            }
+        }
+    }
+
+    /// (Everything there is to see of this in one test: watching starts once
+    /// in a program.)
+    #[test]
+    fn a_radio_that_is_still_starting_is_waited_for() {
+        let folder = std::env::temp_dir().join(format!("sonora-wifi-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let socket = folder.join("wlan0").to_str().unwrap().to_owned().leak();
+        let player = Arc::new(NewPlayer { socket, up: AtomicBool::new(false), on: AtomicBool::new(false) });
+        let (commands, states) = start(player.clone(), folder.to_str().unwrap(), || {});
+        let until = |what: &str, seen: &dyn Fn(&Wifi) -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                let state = states.recv_timeout(end.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("never seen: {what}"));
+                if seen(&state) {
+                    return state;
+                }
+            }
+        };
+
+        // The networks' page is opened before the radio is there.
+        commands.send(Command::Scan).unwrap();
+        until("loading", &|s| s.scanning);
+        assert!(states.recv_timeout(Duration::from_millis(1500)).is_err(), "it goes on loading");
+        // Once it is, the networks come without another word from the page.
+        player.up.store(true, Ordering::SeqCst);
+        let state = until("the networks", &|s| !s.networks.is_empty());
+        assert_eq!((state.networks[0].name.as_str(), state.scanning), ("Cafe Open", false));
+
+        // So does a network whose name was typed in too early.
+        commands.send(Command::Watch(false)).unwrap();
+        player.start_again();
+        commands.send(Command::Join { name: "Cafe Open".into(), password: Some(String::new()), hidden: true }).unwrap();
+        until("joining", &|s| s.joining.is_some());
+        assert!(states.recv_timeout(Duration::from_millis(1200)).is_err(), "it goes on connecting");
+        player.up.store(true, Ordering::SeqCst);
+        let state = until("joined", &|s| s.joining.is_none() && s.connected.is_some());
+        assert_eq!((state.connected.as_deref(), state.failed), (Some("Cafe Open"), None));
+        drop(commands);
+        let _ = fs::remove_dir_all(&folder);
+    }
 }

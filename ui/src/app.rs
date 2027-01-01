@@ -3465,12 +3465,10 @@ impl App {
     pub fn open_wifi(&mut self) {
         if !self.wants_networks() {
             let title = self.t(Key::Wifi).to_owned();
-            self.push(Kind::Wifi, title, None);
             self.wifi_requests.push(wifi::Request::Scan);
-            let scanning = self.wifi.scanning || self.wifi.networks.is_empty();
-            if let Some(Screen::List(list)) = self.stack.last_mut() {
-                list.loading = list.entries.is_empty() && scanning;
-            }
+            self.wifi.scanning = self.wifi.networks.is_empty();
+            self.push(Kind::Wifi, title, None);
+            self.say_wifi_loading();
             self.dirty = true;
         }
     }

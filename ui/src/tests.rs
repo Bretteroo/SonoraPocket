@@ -1541,10 +1541,12 @@ mod wifi {
     fn a_network_that_does_not_announce_itself_is_typed_in_by_name() {
         let mut app = App::new(Settings::default(), crate::device::TEST);
         app.skip_boot();
-        app.set_wifi(Wifi { needed: true, scanning: true, ..Default::default() });
+        app.set_wifi(Wifi { needed: true, ..Default::default() });
         keys(&mut app, &[Input::Select]);
         assert_eq!(list(&app).kind, Kind::Wifi);
-        assert!(titles(&app).is_empty(), "nothing but Loading while the first look runs");
+        assert!(titles(&app).is_empty() && list(&app).loading, "nothing but Loading before the first look");
+        app.set_wifi(Wifi { needed: true, scanning: true, ..Default::default() });
+        assert!(titles(&app).is_empty() && list(&app).loading, "and while it runs");
         // None heard: the row is there alone.
         app.set_wifi(Wifi { needed: true, ..Default::default() });
         assert_eq!(titles(&app), ["Other Network..."]);
