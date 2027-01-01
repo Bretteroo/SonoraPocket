@@ -19,6 +19,8 @@ pub struct Song {
     pub duration: f32,
     /// It has a length and has not said it yet, but is about to.
     pub unmeasured: bool,
+    /// It has no length, but the place in it is known all the same.
+    pub placed: bool,
     /// A station's "Song - Artist" read the other way round, to try when
     /// the first reading finds nothing.
     pub turned: Option<(String, String)>,
@@ -29,13 +31,19 @@ impl Song {
     pub fn key(&self) -> String {
         format!("{}\u{1}{}\u{1}{}\u{1}{}", self.title, self.artist, self.album, self.duration.round())
     }
+
+    /// Whether its words can follow the music.
+    pub fn followed(&self) -> bool {
+        self.duration > 0.0 || self.placed
+    }
 }
 
 /// What came of looking a song up.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     /// Words timed to the recording: when each line starts, and its words.
-    Timed(Vec<(f32, String)>),
+    /// Then the same without the times, for a song that can't be followed.
+    Timed(Vec<(f32, String)>, String),
     /// Words alone.
     Plain(String),
     Instrumental,
@@ -54,9 +62,10 @@ pub fn song_of(t: &Transport) -> Option<Song> {
     if title.is_empty() || artist.is_empty() {
         return stream_song(&t.stream_content);
     }
-    let duration = crate::now_lines::duration(t);
-    let unmeasured = duration <= 0.0 && !crate::now_lines::live(t);
-    Some(Song { title: title.to_owned(), artist: artist.to_owned(), album: t.album.trim().to_owned(), duration, unmeasured, turned: None })
+    let (duration, live) = (crate::now_lines::duration(t), crate::now_lines::live(t));
+    let unmeasured = duration <= 0.0 && !live;
+    let placed = live && t.song_before.is_some();
+    Some(Song { title: title.to_owned(), artist: artist.to_owned(), album: t.album.trim().to_owned(), duration, unmeasured, placed, turned: None })
 }
 
 /// What most stations put on their information line: "Artist - Song".
@@ -73,6 +82,7 @@ fn stream_song(text: &str) -> Option<Song> {
         album: String::new(),
         duration: 0.0,
         unmeasured: false,
+        placed: false,
         turned: Some((first.to_owned(), second.to_owned())),
     })
 }
@@ -187,21 +197,23 @@ pub fn first_artist(artist: &str) -> String {
 /// How far, in seconds, an entry's length may be from the track's for its
 /// timings to be trusted.
 const TIMING_SLACK: f32 = 3.0;
+/// How far apart, in seconds, the lengths of two entries of one recording may
+/// be.
+const SAME_LENGTH: f32 = 1.5;
 
 fn answer(entry: &Value, timed: bool) -> Answer {
     let text = |k: &str| entry.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
     if entry.get("instrumental").and_then(Value::as_bool).unwrap_or(false) {
         return Answer::Instrumental;
     }
-    let synced = if timed { parse_lrc(&text("syncedLyrics")) } else { Vec::new() };
-    if !synced.is_empty() {
-        return Answer::Timed(synced);
-    }
+    let synced = parse_lrc(&text("syncedLyrics"));
     let mut plain = text("plainLyrics").trim().to_owned();
     if plain.is_empty() {
-        plain = parse_lrc(&text("syncedLyrics")).into_iter().map(|(_, w)| w).collect::<Vec<_>>().join("\n");
+        plain = synced.iter().map(|(_, w)| w.as_str()).collect::<Vec<_>>().join("\n");
     }
-    if plain.is_empty() {
+    if timed && !synced.is_empty() {
+        Answer::Timed(synced, plain)
+    } else if plain.is_empty() {
         Answer::None
     } else {
         Answer::Plain(plain)
@@ -213,11 +225,13 @@ pub fn from_get(entry: &Value) -> Answer {
     answer(entry, true)
 }
 
-/// The best of a search's entries for a track `duration` seconds long (0
-/// when unknown): timed lyrics of the right length first, then any words.
+/// The best of a search's entries for a track `duration` seconds long: timed
+/// lyrics of the right length first, then any words. With a length of 0 (not
+/// known), timed lyrics of the length most entries have.
 pub fn pick(results: &Value, duration: f32, album: &str) -> Option<Answer> {
     let results = results.as_array().filter(|r| !r.is_empty())?;
-    let off = |e: &Value| e.get("duration").and_then(Value::as_f64).map_or(f32::INFINITY, |d| (d as f32 - duration).abs());
+    let apart = |e: &Value, from: f32| e.get("duration").and_then(Value::as_f64).map_or(f32::INFINITY, |d| (d as f32 - from).abs());
+    let off = |e: &Value| apart(e, duration);
     let same_album = album.to_lowercase();
     let other = |e: &Value| e.get("albumName").and_then(Value::as_str).unwrap_or("").to_lowercase() != same_album;
     let rank = |a: &&Value, b: &&Value| {
@@ -225,12 +239,17 @@ pub fn pick(results: &Value, duration: f32, album: &str) -> Option<Answer> {
         by_length.then(other(a).cmp(&other(b)))
     };
     let has = |e: &Value, k: &str| e.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
-    if duration > 0.0 {
-        let mut fitting: Vec<&Value> = results.iter().filter(|e| has(e, "syncedLyrics") && off(e) <= TIMING_SLACK).collect();
-        fitting.sort_by(rank);
-        if let Some(best) = fitting.first() {
-            return Some(answer(best, true));
-        }
+    let mut timed: Vec<&Value> = results.iter().filter(|e| has(e, "syncedLyrics")).collect();
+    timed.sort_by(rank);
+    let best = if duration > 0.0 {
+        timed.first().filter(|e| off(e) <= TIMING_SLACK).copied()
+    } else {
+        let alike = |e: &Value| e.get("duration").and_then(Value::as_f64).map_or(0, |d| timed.iter().filter(|o| apart(o, d as f32) <= SAME_LENGTH).count());
+        // (The first of those with the most.)
+        timed.iter().rev().max_by_key(|e| alike(e)).copied()
+    };
+    if let Some(best) = best {
+        return Some(answer(best, true));
     }
     let mut worded: Vec<&Value> = results.iter().filter(|e| has(e, "plainLyrics") || has(e, "syncedLyrics") || e.get("instrumental").and_then(Value::as_bool).unwrap_or(false)).collect();
     worded.sort_by(rank);
@@ -240,7 +259,7 @@ pub fn pick(results: &Value, duration: f32, album: &str) -> Option<Answer> {
 /// The answer as the host hands it back: a small JSON object.
 pub fn encode(answer: &Answer) -> String {
     let value = match answer {
-        Answer::Timed(lines) => serde_json::json!({ "timed": lines.iter().map(|(t, w)| serde_json::json!([t, w])).collect::<Vec<_>>() }),
+        Answer::Timed(lines, plain) => serde_json::json!({ "timed": lines.iter().map(|(t, w)| serde_json::json!([t, w])).collect::<Vec<_>>(), "plain": plain }),
         Answer::Plain(text) => serde_json::json!({ "plain": text }),
         Answer::Instrumental => serde_json::json!({ "instrumental": true }),
         Answer::None => serde_json::json!({}),
@@ -251,10 +270,12 @@ pub fn encode(answer: &Answer) -> String {
 
 pub fn decode(text: &str) -> Answer {
     let value: Value = serde_json::from_str(text).unwrap_or_default();
+    let plain = value.get("plain").and_then(Value::as_str);
     if let Some(lines) = value.get("timed").and_then(Value::as_array) {
-        return Answer::Timed(lines.iter().filter_map(|l| Some((l.get(0)?.as_f64()? as f32, l.get(1)?.as_str()?.to_owned()))).collect());
+        let lines = lines.iter().filter_map(|l| Some((l.get(0)?.as_f64()? as f32, l.get(1)?.as_str()?.to_owned()))).collect();
+        return Answer::Timed(lines, plain.unwrap_or("").to_owned());
     }
-    if let Some(text) = value.get("plain").and_then(Value::as_str) {
+    if let Some(text) = plain {
         return Answer::Plain(text.to_owned());
     }
     if value.get("instrumental").is_some() {
@@ -338,10 +359,32 @@ mod tests {
             { "duration": 200.0, "syncedLyrics": "[00:01.00] wrong edit", "plainLyrics": "wrong edit" },
             { "duration": 181.0, "albumName": "Glass Harbor", "syncedLyrics": "[00:02.00] right one", "plainLyrics": "right one" },
         ]);
-        assert_eq!(pick(&results, 180.0, "Glass Harbor"), Some(Answer::Timed(vec![(2.0, "right one".into())])));
+        assert_eq!(pick(&results, 180.0, "Glass Harbor"), Some(Answer::Timed(vec![(2.0, "right one".into())], "right one".into())));
         let far: Value = serde_json::json!([{ "duration": 260.0, "syncedLyrics": "[00:01.00] words", "plainLyrics": "words" }]);
         assert_eq!(pick(&far, 180.0, ""), Some(Answer::Plain("words".into())));
-        assert_eq!(decode(&encode(&Answer::Timed(vec![(1.5, "a".into())]))), Answer::Timed(vec![(1.5, "a".into())]));
+        let timed = Answer::Timed(vec![(1.5, "a".into())], "A".into());
+        assert_eq!(decode(&encode(&timed)), timed);
+    }
+
+    #[test]
+    fn with_no_length_to_go_by_the_timings_are_of_the_length_most_entries_have() {
+        let entry = |duration: f64, words: &str| serde_json::json!({ "duration": duration, "syncedLyrics": format!("[00:01.00] {words}"), "plainLyrics": words });
+        let timed = |words: &str| Some(Answer::Timed(vec![(1.0, words.into())], words.into()));
+        let takes = Value::Array(vec![entry(369.0, "one"), entry(249.0, "two"), entry(250.0, "three"), entry(184.0, "four")]);
+        assert_eq!(pick(&takes, 0.0, ""), timed("two"), "the first of the two that agree");
+        assert_eq!(pick(&serde_json::json!([entry(369.0, "one")]), 0.0, ""), timed("one"));
+        let untimed = serde_json::json!([{ "duration": 200.0, "syncedLyrics": null, "plainLyrics": "words" }]);
+        assert_eq!(pick(&untimed, 0.0, ""), Some(Answer::Plain("words".into())), "and where none are timed, the words alone");
+    }
+
+    #[test]
+    fn a_song_with_no_length_is_followed_where_the_place_in_it_is_known() {
+        let song = |length: &str, before: Option<f32>| {
+            song_of(&Transport { title: "Window Seat".into(), artist: "The Low Tides".into(), track_duration: length.into(), song_before: before, ..Transport::default() }).unwrap()
+        };
+        let followed = [("0:00:00", Some(0.0)), ("0:00:00", Some(29.7)), ("0:00:00", None), ("0:03:58", None)].map(|(length, before)| song(length, before).followed());
+        assert_eq!(followed, [true, true, false, true]);
+        assert_eq!(song("0:00:00", Some(29.7)).key(), song("0:00:00", None).key(), "it is the same song all the while");
     }
 
     #[test]

@@ -111,7 +111,7 @@ impl Room {
 
     fn playing_time(&self) -> (f32, String) {
         let t = &self.app.controlled().unwrap().transport;
-        (model::parse_time(&t.rel_time).unwrap() + t.position_age, t.track_duration.clone())
+        (t.song_before.unwrap_or(0.0) + model::parse_time(&t.rel_time).unwrap() + t.position_age, t.track_duration.clone())
     }
 }
 
@@ -279,6 +279,8 @@ fn a_song_in_pieces_counts_as_one() {
     room.is("High Tide", PLAYS, "");
     room.hears(5.0, 130.0);
     assert_eq!(room.playing_time(), (25.0, "0:00:00".to_owned()), "the second piece counts on from the first");
+    let before = |room: &Room| room.app.controlled().unwrap().transport.song_before;
+    assert_eq!((before(&room), room.app.position), (Some(20.0), 25.0), "and its words can follow it");
     room.pause();
     assert_eq!(line(&room).2, 0.0, "a pause is seen too");
     room.play();
@@ -289,6 +291,7 @@ fn a_song_in_pieces_counts_as_one() {
     room.ends();
     room.hears(4.0, 200.0);
     assert_eq!(room.playing_time(), (4.0, "0:03:20".to_owned()), "and the next song from its own start");
+    assert_eq!(before(&room), None, "whose length is known");
 }
 
 #[test]

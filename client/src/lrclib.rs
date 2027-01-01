@@ -184,7 +184,7 @@ mod tests {
         let (found, heard) = channel();
         thread::spawn(move || look_up(&api, queue, |token, answer| found.send((token, answer)).unwrap()));
         for token in 1..=2 {
-            let song = Song { title: format!("Song {token}"), artist: "The Gulls".into(), album: "Low Tide".into(), duration: 200.0, unmeasured: false, turned: None };
+            let song = Song { title: format!("Song {token}"), artist: "The Gulls".into(), album: "Low Tide".into(), duration: 200.0, unmeasured: false, placed: false, turned: None };
             songs.send((token, song)).unwrap();
             assert_eq!(heard.recv_timeout(Duration::from_secs(8)), Ok((token, Answer::Plain("La la".into()))));
         }

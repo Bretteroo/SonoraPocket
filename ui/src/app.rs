@@ -2097,11 +2097,11 @@ impl App {
     }
 
     /// The lines of timed words, with a line of music before the singing
-    /// when the singing starts late.
+    /// when the singing starts late. None for a song they can't follow.
     fn timed_lines(&self) -> Option<Vec<(f32, String)>> {
-        let key = self.lyrics_song()?.key();
+        let song = self.lyrics_song().filter(lyrics::Song::followed)?;
         match &self.lyrics {
-            Some((k, Answer::Timed(lines))) if *k == key => {
+            Some((k, Answer::Timed(lines, _))) if *k == song.key() => {
                 let mut lines = lines.clone();
                 if lines.first().is_some_and(|l| l.0 >= LYRICS_LEAD) {
                     lines.insert(0, (0.0, String::new()));
@@ -2127,7 +2127,7 @@ impl App {
             _ => return vec![Entry::waits(t(Key::LyricsLoading))],
         };
         match answer {
-            Answer::Timed(_) => {
+            Answer::Timed(..) if song.followed() => {
                 self.timed_lines()
                     .unwrap_or_default()
                     .into_iter()
@@ -2139,7 +2139,7 @@ impl App {
                     })
                     .collect()
             }
-            Answer::Plain(text) => {
+            Answer::Plain(text) | Answer::Timed(_, text) => {
                 // That these are not timed, and where they came from, is said
                 // in the left column.
                 let mut rows = Vec::new();
@@ -2162,11 +2162,10 @@ impl App {
     /// does: that the words are not timed, when they are not, and where
     /// words of either kind came from.
     pub(crate) fn lyrics_notes(&self) -> (Option<&'static str>, Option<&'static str>) {
-        let song = self.lyrics_song().map(|s| s.key());
-        match &self.lyrics {
-            Some((k, a)) if self.settings.lyrics_agreed && Some(k) == song.as_ref() => match a {
-                Answer::Plain(_) => (Some(self.t(Key::LyricsUntimed)), Some(self.t(Key::LyricsCredit))),
-                Answer::Timed(_) => (None, Some(self.t(Key::LyricsCredit))),
+        match (&self.lyrics, self.lyrics_song()) {
+            (Some((k, a)), Some(song)) if self.settings.lyrics_agreed && *k == song.key() => match a {
+                Answer::Timed(..) if song.followed() => (None, Some(self.t(Key::LyricsCredit))),
+                Answer::Plain(_) | Answer::Timed(..) => (Some(self.t(Key::LyricsUntimed)), Some(self.t(Key::LyricsCredit))),
                 _ => (None, None),
             },
             _ => (None, None),
@@ -5944,7 +5943,9 @@ impl App {
             // on average half a second past the reading, unless the backend
             // read it as the second ticked over (Sonora's positionNow).
             let part = if t.position_exact { 0.0 } else { 0.5 };
-            self.position = if t.is_playing && !t.position_waiting { base + t.position_age + part } else { base };
+            // A song that comes as several tracks is counted through them.
+            let before = t.song_before.unwrap_or(0.0);
+            self.position = before + if t.is_playing && !t.position_waiting { base + t.position_age + part } else { base };
         }
     }
 
@@ -9842,8 +9843,12 @@ impl App {
             }
             Action::SeekTo(seconds) => {
                 // The line being sung is where the song already is: a
-                // press on it does nothing (CR300).
+                // press on it does nothing (CR300). Nor does one in a song
+                // that can't be moved within, as a station's often can't.
                 if from == Kind::Lyrics {
+                    if !self.controlled().is_some_and(|z| now_lines::seekable(&z.transport)) {
+                        return;
+                    }
                     let lines = self.timed_lines().unwrap_or_default();
                     let sung = self.line_sung(&lines).map(|i| lines[i].0);
                     if sung == Some(seconds) {
@@ -11626,6 +11631,7 @@ fn show_picked(t: &mut Transport, picked: &Picked) {
     t.position_age = 0.0;
     t.position_exact = true;
     t.position_waiting = false;
+    t.song_before = None;
     t.next_title.clear();
     t.next_artist.clear();
 }

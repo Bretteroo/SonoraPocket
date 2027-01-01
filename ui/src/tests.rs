@@ -2326,7 +2326,7 @@ fn lyrics_ask_first_then_follow_the_song_and_a_line_seeks() {
     assert_eq!(app.lyrics_notes(), (None, None), "nothing to credit until words come");
 
     let lines = vec![(12.0, "First line".to_owned()), (100.0, "".to_owned()), (106.0, "The line being sung".to_owned()), (130.0, "Later".to_owned())];
-    app.event(Event::Reply { token, result: Ok(encode(&Answer::Timed(lines))) });
+    app.event(Event::Reply { token, result: Ok(encode(&Answer::Timed(lines, String::new()))) });
     // A line of music before the late singing, and a note for the break.
     // The credit is under the song at the left, not a row.
     assert_eq!(titles(&app), ["\u{266a}", "First line", "\u{266a}", "The line being sung", "Later"]);
@@ -2360,6 +2360,53 @@ fn lyrics_ask_first_then_follow_the_song_and_a_line_seeks() {
     assert_eq!(credit, Some("Lyrics from LRCLIB"));
 }
 
+/// The song in hand with its words open, `lines` of them, and the same as
+/// plain text.
+fn words_open(app: &mut App, lines: &[(f32, &str)], plain: &str) {
+    use crate::lyrics::{encode, Answer};
+    app.settings.lyrics_agreed = true;
+    app.act(Action::Open(Kind::Lyrics, "Lyrics".into()), Kind::NowMenu);
+    app.tick(0.02);
+    let token = app.take_requests().into_iter().find_map(|r| if let Request::Lyrics { token, .. } = r { Some(token) } else { None }).unwrap();
+    let lines = lines.iter().map(|(at, words)| (*at, (*words).to_owned())).collect();
+    app.event(Event::Reply { token, result: Ok(encode(&Answer::Timed(lines, plain.into()))) });
+}
+
+#[test]
+fn the_words_of_a_song_in_pieces_follow_it_from_one_to_the_next() {
+    let mut app = app();
+    keys(&mut app, &[Input::Select]);
+    let piece = |app: &mut App, number: u32, before: Option<f32>, at: &str| {
+        report(app, "Study", |z| {
+            let t = &mut z.transport;
+            (t.source, t.media_uri, t.track_uri) = ("service_track".into(), "x-sonosapi-radio:harbor".into(), format!("x-sonos-http:piece{number}.mp4"));
+            (t.track_duration, t.rel_time, t.position_age, t.position_exact) = ("0:00:00".into(), at.into(), 0.0, true);
+            (t.song_before, t.can_seek) = (before, false);
+        });
+    };
+    piece(&mut app, 1, Some(0.0), "0:00:12");
+    words_open(&mut app, &[(0.0, "One"), (10.0, "Two"), (30.0, "Three"), (34.0, "Four")], "One\nTwo and more");
+    let on = |app: &App| list(app).focused().unwrap().title.clone();
+    assert_eq!((titles(&app).len(), on(&app).as_str()), (4, "Two"));
+    // The next piece counts from its own start, and the song goes on.
+    piece(&mut app, 2, Some(29.5), "0:00:01");
+    assert!((app.position - 30.52).abs() < 0.01, "{}", app.position);
+    for _ in 0..8 {
+        app.tick(0.25);
+    }
+    assert_eq!((titles(&app).len(), on(&app).as_str()), (4, "Three"));
+    assert!(!app.take_requests().iter().any(|r| matches!(r, Request::Lyrics { .. })), "its words are here already");
+    // It can't be moved within, so a press on a line does nothing.
+    keys(&mut app, &[Input::WheelClockwise, Input::Select]);
+    assert_eq!((on(&app).as_str(), posts(&mut app).len(), app.lyrics_jump.is_none()), ("Four", 0, true));
+    assert_eq!(app.lyrics_notes().0, None);
+
+    // Where the place in the song is not known, the words stand still.
+    piece(&mut app, 3, None, "0:00:02");
+    assert_eq!(titles(&app), ["One", "Two and more"]);
+    assert!(app.lyrics_notes().0.is_some(), "and the page says that they are not timed");
+}
+
 #[test]
 fn the_words_turn_to_the_next_line_and_the_turn_is_shown() {
     use crate::lyrics::{encode, Answer};
@@ -2371,7 +2418,7 @@ fn the_words_turn_to_the_next_line_and_the_turn_is_shown() {
     keys(&mut app, &[Input::Select]);
     let token = app.take_requests().into_iter().find_map(|r| if let Request::Lyrics { token, .. } = r { Some(token) } else { None }).unwrap();
     let lines = vec![(0.0, "One".to_owned()), (106.0, "Two".to_owned()), (130.0, "Three".to_owned())];
-    app.event(Event::Reply { token, result: Ok(encode(&Answer::Timed(lines))) });
+    app.event(Event::Reply { token, result: Ok(encode(&Answer::Timed(lines, String::new()))) });
     assert_eq!(list(&app).focused().unwrap().title, "Two");
     // Long enough since a hand was on the words.
     for _ in 0..40 {

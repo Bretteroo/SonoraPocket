@@ -177,5 +177,5 @@ pub fn lyrics() -> String {
         "Say the word and I'll stay right here", "Window seat for another year",
     ];
     let lines = (0..60).map(|i| (8.0 + i as f32 * 4.0, words[i % words.len()].to_owned())).collect();
-    crate::lyrics::encode(&crate::lyrics::Answer::Timed(lines))
+    crate::lyrics::encode(&crate::lyrics::Answer::Timed(lines, words.join("\n")))
 }

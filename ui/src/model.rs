@@ -158,6 +158,11 @@ pub struct Transport {
     pub position_waiting: bool,
     /// The reading was taken as the speaker's second ticked over.
     pub position_exact: bool,
+    /// The seconds of the song that went before this track, where its service
+    /// states no length for it: such a song can come as several tracks, each
+    /// counted from its own start. None for any other, and where the song was
+    /// not seen to begin.
+    pub song_before: Option<f32>,
     pub track_duration: String,
     pub track_number: u32,
     pub queue_length: u32,

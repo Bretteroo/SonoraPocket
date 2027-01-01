@@ -1336,7 +1336,9 @@ impl App {
         if !loaded || lapsed {
             t.track_uri.clear();
         }
-        if let Some(p) = position.map(|p| p + offset) {
+        // A song in pieces is counted through them, each from its own start.
+        t.song_before = (unsaid && loaded && !lapsed).then_some(offset);
+        if let Some(p) = position {
             // The clock reads whole seconds; the part of a second is kept
             // as time since the reading, so a report never sets the
             // position back (a lyric line would turn back, then on).
@@ -2529,8 +2531,7 @@ impl App {
                 if local.program.as_ref().is_some_and(|program| !program.seek) {
                     return;
                 }
-                let to = to.clamp(0.0, length) - local.offset;
-                self.local_move_to(to.max(0.0));
+                self.local_move_to(to.clamp(0.0, length));
             }
             "volume" => {
                 if let Some(level) = value.get("level").and_then(|v| v.as_i64()) {
