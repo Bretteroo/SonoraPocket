@@ -141,7 +141,7 @@ impl App {
         // names.
         let middle = match (house_glyph(&shown), zone) {
             (Some(glyph), _) => Middle::Glyph(glyph, 56.0),
-            (_, Some(z)) if z.transport.source == "tv" => Middle::Glyph("Tv", 64.0),
+            (_, Some(z)) if z.transport.source == "tv" => Middle::Glyph("Tv", crate::ring::TV),
             (_, Some(z)) if model::has_music(&z.transport) => Middle::Cover(self.cover_in(z)),
             _ => Middle::Glyph("Note", 56.0),
         };

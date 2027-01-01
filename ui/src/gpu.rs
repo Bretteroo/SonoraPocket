@@ -807,13 +807,13 @@ mod tests {
             texels
         };
         frame(&mut app, 4.0);
-        app.input(crate::input::Input::Select);
-        frame(&mut app, 1.0);
-        for key in [crate::input::Input::Select, crate::input::Input::Back] {
+        // From Home and back to it as well.
+        use crate::input::Input::{Back, Select};
+        for key in [Select, Select, Back, Back] {
             app.input(key);
-            let sent: Vec<usize> = (0..24).map(|_| frame(&mut app, 1.0 / 64.0)).collect();
+            let sent: Vec<usize> = (0..60).map(|_| frame(&mut app, 1.0 / 64.0)).collect();
             // (The first has the letters of the page that comes.)
-            assert!(sent[1..].iter().all(|texels| *texels < 8_000), "{sent:?}");
+            assert!(sent[1..].iter().all(|texels| *texels < 8_000), "{key:?}: {sent:?}");
         }
     }
 

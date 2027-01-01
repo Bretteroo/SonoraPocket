@@ -33,6 +33,7 @@ pub mod notices;
 pub mod now_lines;
 pub mod raster;
 pub mod ring;
+mod seam;
 pub mod room_icon;
 pub mod row_glyph;
 pub mod flag;

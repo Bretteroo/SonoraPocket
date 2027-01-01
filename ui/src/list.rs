@@ -1254,6 +1254,8 @@ pub struct ListScreen {
     /// How many of the drawing's commands are its heading's, which come
     /// first.
     pub heading: std::cell::Cell<usize>,
+    /// Where among them its rows are, with the arc they hang on.
+    pub rows: std::cell::Cell<(usize, usize)>,
     /// What `letter_starts` found, until more of the list is here.
     pub(crate) starts: std::cell::OnceCell<Vec<(char, usize)>>,
     /// Where each letter starts, as the backend gave it.
@@ -1298,6 +1300,7 @@ impl ListScreen {
             wrapped: Default::default(),
             prose_drop: std::cell::Cell::new(0.0),
             heading: std::cell::Cell::new(0),
+            rows: std::cell::Cell::new((0, 0)),
             letters: Vec::new(),
             starts: Default::default(),
             sought: None,
@@ -1630,6 +1633,7 @@ impl ListScreen {
             top += HEADING_H;
         }
         self.heading.set(list.cmds.len() - from);
+        self.rows.set((list.cmds.len(), list.cmds.len()));
         if self.kind.plain() {
             // Facts, a row each: the name dim at the left, the value at the right.
             let name = TextStyle { size: 13.0, weight: 400, color: style.ink.alpha(0.6) };
@@ -1696,6 +1700,7 @@ impl ListScreen {
             area = Rect::new(column, top, w - column, h - top);
         }
 
+        let rows = list.cmds.len();
         // A page that is waited for has one row, which says so.
         let wait = Entry::waits(loading_text);
         let entries = if self.loading && self.entries.is_empty() && self.message.is_empty() { std::slice::from_ref(&wait) } else { &self.entries };
@@ -1736,10 +1741,12 @@ impl ListScreen {
                 waited: e.waits.then_some(self.waited),
             }
         };
-        if !entries.is_empty() {
-            return self.drum.draw(list, fonts, style, area, entries.len(), row);
+        if entries.is_empty() {
+            let color = if self.failed { style.error() } else { style.ink.alpha(style.dim) };
+            crate::drum::draw_words(list, fonts, style, area, &self.message, color);
+        } else {
+            self.drum.draw(list, fonts, style, area, entries.len(), row);
         }
-        let color = if self.failed { style.error() } else { style.ink.alpha(style.dim) };
-        crate::drum::draw_words(list, fonts, style, area, &self.message, color);
+        self.rows.set((rows, list.cmds.len()));
     }
 }

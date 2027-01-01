@@ -124,7 +124,7 @@ pub fn index_of(name: &str) -> Option<usize> {
 /// The ids a style's backdrops go by among the app's pictures: the ground
 /// alone, the one behind a list, and the one behind Home.
 pub fn calm_id(index: usize) -> ImageId {
-    0x5354_594c_0000_0000 | (index as u64) << 2
+    0x5354_594c_0000_0000 | (index as u64) << 3
 }
 
 pub fn wall_id(index: usize) -> ImageId {
@@ -133,6 +133,13 @@ pub fn wall_id(index: usize) -> ImageId {
 
 pub fn home_id(index: usize) -> ImageId {
     calm_id(index) | 2
+}
+
+/// And those of what is drawn about the arc, of what else Home has otherwise
+/// than the lists, and of the ground with nothing about the arc, where that is
+/// not the first of those above (`seam.rs`).
+pub fn seam_ids(index: usize) -> [ImageId; 3] {
+    [3, 4, 5].map(|n| calm_id(index) | n)
 }
 
 pub(crate) fn luminance(c: Color) -> f32 {

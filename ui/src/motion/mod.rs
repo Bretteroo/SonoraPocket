@@ -567,6 +567,17 @@ impl Engine {
         (self.about, self.at, self.ring_at, self.out) = (was.about, was.at, was.ring_at, was.out);
     }
 
+    /// The cover the picture goes by: whether it is the one among the rooms at
+    /// Home, and where it is, as `Want` has it.
+    #[cfg(test)]
+    pub(crate) fn cover_at(&self) -> Option<(bool, (f32, f32, f32))> {
+        let on_screen = |(x, y, r): (f32, f32, f32)| {
+            let (zero, k) = (on_sonoras((0.0, 0.0, 0.0)), scale());
+            ((x - zero.0) * k, (y - zero.1) * k, r * k)
+        };
+        (self.ring > 0.0).then(|| (true, on_screen(self.ring_at))).or_else(|| (self.art > 0.0).then(|| (false, on_screen(self.at))))
+    }
+
     /// How far the picture is moved over, by the rows gone by.
     #[cfg(test)]
     pub(crate) fn pan(&self) -> (f32, f32) {

@@ -28,6 +28,7 @@ mod search;
 mod sending;
 mod side_words;
 mod this_device;
+mod turning;
 
 fn app() -> App {
     // The motor's ticks are left out, so that a test sees only what the
@@ -1971,18 +1972,44 @@ fn a_picture_set_about_the_cover_goes_as_its_page_does() {
     // Long Play's record is about the cover: at Home, and on Now Playing.
     let (mut app, mut fonts) = (wearing("long-play"), Fonts::new());
     assert!(went(&mut app, &mut fonts, 60).iter().all(|k| *k == 0.0));
-    for (key, takes) in [(Input::Select, 9), (Input::Back, 5)] {
+    for (key, takes, after) in [(Input::Select, 9, 20..28), (Input::Back, 5, 0..5)] {
         app.input(key);
-        let there = went(&mut app, &mut fonts, 40);
+        let there = went(&mut app, &mut fonts, 60);
         // The last picture there was goes from over the first of the new page,
-        // which is a few refreshes on its way.
+        // which is a few refreshes on its way. (Home is seen leaving for Now
+        // Playing before that.)
         let from = there.iter().position(|k| *k > 0.0).unwrap();
         let left: Vec<f32> = there[from..].iter().copied().take_while(|k| *k > 0.0).collect();
-        assert!(from <= 4 && left[0] == 1.0 && left.is_sorted_by(|a, b| a >= b), "{there:?}");
+        assert!(after.contains(&from) && left[0] == 1.0 && left.is_sorted_by(|a, b| a >= b), "{there:?}");
         assert_eq!(left.len(), takes, "{there:?}");
         assert!(there[from + takes..].iter().all(|k| *k == 0.0), "{there:?}");
     }
     assert!(app.ring_shown());
+}
+
+#[test]
+fn a_picture_goes_along_with_the_cover_that_grows_out_of_homes_ring() {
+    for style in ["orrery", "long-play"] {
+        let (mut app, mut fonts) = (wearing(style), Fonts::new());
+        went(&mut app, &mut fonts, 60);
+        let (of_home, at) = app.motion.as_ref().unwrap().cover_at().unwrap();
+        assert!(of_home && (at.2 - 59.2).abs() < 0.1, "{at:?}");
+        app.input(Input::Select);
+        let mut way = Vec::new();
+        for _ in 0..40 {
+            went(&mut app, &mut fonts, 1);
+            let (of_home, at) = app.motion.as_ref().unwrap().cover_at().unwrap();
+            let goal = app.now_cover_place().unwrap();
+            assert!([at.0 - goal.0, at.1 - goal.1, at.2 - goal.2].iter().all(|by| by.abs() < 0.01), "{style}: {at:?} for a cover at {goal:?}");
+            way.push((of_home, at.2));
+        }
+        // It is the cover among the rooms until it has got there, and is never
+        // hidden on the way.
+        let there = way.iter().position(|(of_home, _)| !of_home).unwrap();
+        assert!((19..25).contains(&there) && way[there..].iter().all(|(of_home, r)| !of_home && *r == 110.0), "{style}: {way:?}");
+        assert!(way[..there].windows(2).all(|w| w[1].1 >= w[0].1) && way[there - 1].1 > 109.9, "{style}: {way:?}");
+        assert_eq!(app.motion_veil(), 1.0);
+    }
 }
 
 #[test]
@@ -4877,6 +4904,28 @@ fn the_light_on_an_arc_goes_wherever_the_arc_does() {
     assert!(lit > 40, "lit in {lit} frames");
     let rest = lit_arcs(&app, &mut fonts);
     assert!(rest.iter().all(|(_, light)| light.is_some_and(|(_, shown)| shown > 0.9)), "{rest:?}");
+    // And from a list to Home and back, where it has no reason to go out.
+    keys(&mut app, &[Input::Home]);
+    focus(&mut app, "Settings");
+    for _ in 0..40 {
+        lit_arcs(&app, &mut fonts);
+        app.tick(1.0 / 60.0);
+    }
+    for (key, goes) in [(Input::Select, -1.0), (Input::Back, 1.0)] {
+        let (mut last, mut way) = (lit_arcs(&app, &mut fonts)[0].0, 0);
+        app.input(key);
+        for _ in 0..40 {
+            let arcs = lit_arcs(&app, &mut fonts);
+            let [(x, Some((at, shown)))] = arcs[..] else { panic!("{arcs:?}") };
+            assert!((at - x - app.glint().unwrap().0.0).abs() < 0.01 && shown > 0.9, "{arcs:?}");
+            assert!((x - last) * goes >= 0.0, "{last}, then {x}");
+            way += (x != last) as usize;
+            last = x;
+            app.tick(1.0 / 60.0);
+        }
+        assert!(way > 15, "{way}");
+    }
+    assert_eq!(lit_arcs(&app, &mut fonts)[0].0, home[0].0);
 }
 
 #[test]

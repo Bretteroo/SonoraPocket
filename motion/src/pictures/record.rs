@@ -92,8 +92,9 @@ fn lies(s: &Stage) -> Lies {
     // on its own page, it is the size of the cover, and out of it to the
     // right by `look[2]`, as out of its sleeve. Going to the big player, the
     // cover among the rooms grows into the player's place before that is
-    // there, and the record shrinks behind it as it grows.
-    let grown = clamp((s.ring[2] - 74.0) / 76.0, 0.0, 1.0);
+    // there, and the record shrinks behind it as it grows. (That place is a
+    // little smaller here than on Sonora's screen.)
+    let grown = clamp((s.ring[2] - 74.0) / 63.5, 0.0, 1.0);
     let mid = v2(s.ring[0], s.ring[1]).mix(v2(s.art[0] + s.look[2], s.art[1]), s.mv[0]);
     let edge = max(mix(mix(322.0, 0.95 * s.ring[2], grown), 0.95 * s.art[2], s.mv[0]), 1.0);
     Lies { mid, edge, unit: edge / 322.0, seed: s.seed }

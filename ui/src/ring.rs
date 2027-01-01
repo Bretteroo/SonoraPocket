@@ -46,9 +46,12 @@ const HALO_TIME: f32 = 2.4;
 /// How far it grows from one drawing of it to the next, as a share of all it
 /// grows: a third of a pixel, which can't be seen.
 const HALO_STEP: f32 = 1.0 / (3.0 * 1.1 * HALO);
-/// The cover in the middle, and with two rings.
+/// The cover in the middle, and with two rings; how round its corners are; and
+/// the glyph that stands for the television.
 pub const COVER: f32 = 148.0 * S;
 pub const COVER_SPLIT: f32 = 132.0 * S;
+pub const CORNER: f32 = 10.0 * S;
+pub const TV: f32 = 64.0;
 /// From the mark at the ring's right, this far out, the lead to the row.
 const LEAD_GAP: f32 = 16.0 * S;
 /// How long the ring takes to turn to a new mark.
@@ -285,8 +288,9 @@ impl Home {
     }
 
     /// Draw the ring about (cx, cy); `lead_to` is where the list's line
-    /// begins, which the lead runs to.
-    pub fn draw(&self, list: &mut DrawList, view: &View, style: &Style, images: &Images, cx: f32, cy: f32, lead_to: f32) {
+    /// begins, which the lead runs to. Returns where among what is drawn the
+    /// cover begins, which comes last.
+    pub fn draw(&self, list: &mut DrawList, view: &View, style: &Style, images: &Images, cx: f32, cy: f32, lead_to: f32) -> usize {
         let split = view.split();
         let polar = |r: f32, deg: f32| {
             let a = deg.to_radians();
@@ -368,17 +372,24 @@ impl Home {
             }
         }
         // What the room in view is playing, in the middle.
-        let side = if split { COVER_SPLIT } else { COVER };
-        let cover = Rect::new((cx - side / 2.0).round(), (cy - side / 2.0).round(), side.round(), side.round());
+        let from = list.cmds.len();
+        let cover = cover_rect(split, cx, cy);
         let place = style.surface(surface::COVER);
         match view.middle {
-            Middle::Cover(at) => crate::view::draw_cover(list, images, cover, 8.0, place, at),
+            Middle::Cover(at) => crate::view::draw_cover(list, images, cover, CORNER, place, at),
             Middle::Glyph(name, size) => {
-                list.fill(cover, 8.0, place);
+                list.fill(cover, CORNER, place);
                 draw_glyph(list, name, size * S, cx, cy, 1.0);
             }
         }
+        from
     }
+}
+
+/// Where the cover is in a ring about (cx, cy), or in two.
+pub(crate) fn cover_rect(split: bool, cx: f32, cy: f32) -> Rect {
+    let side = if split { COVER_SPLIT } else { COVER };
+    Rect::new((cx - side / 2.0).round(), (cy - side / 2.0).round(), side.round(), side.round())
 }
 
 /// The gauge and, over it, the level as far as it goes, as a picture of

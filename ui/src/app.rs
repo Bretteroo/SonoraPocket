@@ -179,6 +179,8 @@ pub(crate) fn marquee_due(t: f32, runs: &[Option<f32>]) -> Option<f32> {
 /// How long Now Playing takes to move between the whole screen and its
 /// place beside its menu (CR300's STAGE_MOVE).
 pub(crate) const STAGE_MOVE: f32 = 0.32;
+/// And how long Home's ring takes to fade as Home leaves for Now Playing.
+pub(crate) const RING_GOES: f32 = 0.18;
 /// The size a service's logo is fetched at.
 pub(crate) const LOGO_ART: u32 = 32;
 /// Now Playing asks for the services again this long after a list that
@@ -237,7 +239,30 @@ pub(crate) struct LastFrame {
     /// The page had something to wait for.
     pub(crate) waiting: bool,
     pub(crate) cmds: Vec<crate::draw::Cmd>,
+    /// Where among that its rows were, with the arc they hang on.
+    pub(crate) rows: std::ops::Range<usize>,
     pub(crate) backdrop: Option<u64>,
+    /// Another that was seen over it, and how much of that.
+    pub(crate) over: Option<(u64, f32)>,
+}
+
+/// The page turned from, fading as the new one comes: what was on it, its rows
+/// among that, the time left, and the whole time.
+pub(crate) struct Ghost {
+    pub(crate) cmds: Vec<crate::draw::Cmd>,
+    pub(crate) rows: std::ops::Range<usize>,
+    pub(crate) left: f32,
+    pub(crate) time: f32,
+}
+
+/// A list's arc on its way from where the page before had it (its leftmost
+/// point), for how long it has been, and whether Home leaves for Now Playing
+/// with it.
+#[derive(Clone, Copy)]
+pub(crate) struct ArcMove {
+    pub(crate) from: (f32, f32),
+    pub(crate) age: f32,
+    pub(crate) leaves: bool,
 }
 
 /// How long a tick may spend drawing the picture in motion, in milliseconds.
@@ -1220,10 +1245,8 @@ pub struct App {
     /// Where the light that runs along the song's progress is in its
     /// round, in seconds.
     pub(crate) glint: f32,
-    /// The page turned from, fading as the new one comes: what was on it,
-    /// the time left, and the whole time. The last frame drawn, and the
-    /// page it was.
-    pub(crate) ghost: std::cell::RefCell<Option<(Vec<crate::draw::Cmd>, f32, f32)>>,
+    /// The page turned from, while it fades.
+    pub(crate) ghost: std::cell::RefCell<Option<Ghost>>,
     /// Frames the page turned from waits, whole, before it fades: the new
     /// page is drawn first (CR300 waits two).
     pub(crate) ghost_wait: std::cell::Cell<u8>,
@@ -1232,9 +1255,15 @@ pub struct App {
     pub(crate) scroll_lines: std::cell::RefCell<String>,
     pub(crate) scroll_time: std::cell::Cell<f32>,
     pub(crate) scroll_runs: std::cell::RefCell<Vec<Option<f32>>>,
+    /// The last frame drawn, and the page it was.
     pub(crate) last_frame: std::cell::RefCell<LastFrame>,
-    /// The still backdrop behind the page turned from.
-    pub(crate) ghost_ground: std::cell::Cell<Option<u64>>,
+    /// The arc, where the page turned to has it elsewhere than the last.
+    pub(crate) arc_move: std::cell::Cell<Option<ArcMove>>,
+    /// Where in this frame's drawing the rows are, with the arc they hang on.
+    pub(crate) rows_cmds: std::cell::Cell<Option<(usize, usize)>>,
+    /// The still backdrop behind the page turned from, and how much of it was
+    /// seen then.
+    pub(crate) ghost_ground: std::cell::Cell<Option<(u64, f32)>>,
     /// Seconds since Now Playing came in from Home, while its lines come in.
     pub(crate) came_in: f32,
     last_top: (usize, bool),
@@ -1536,6 +1565,8 @@ impl App {
             scroll_time: Default::default(),
             scroll_runs: Default::default(),
             last_frame: Default::default(),
+            arc_move: Default::default(),
+            rows_cmds: Default::default(),
             ghost_ground: Default::default(),
             came_in: f32::MAX,
             last_top: (1, false),
@@ -1711,10 +1742,16 @@ impl App {
             Screen::Now => (false, false),
             Screen::Entry(_) | Screen::Clock | Screen::Slider(_) | Screen::Picker(_) | Screen::Game => (false, true),
         };
-        // While a record is in its sleeve for the move, its cover is
-        // already where it is going; it comes out once the cover is there.
-        let art = if self.veil_until.is_some() && self.motion.as_ref().is_some_and(|e| e.sleeves()) { self.now_cover_goal() } else { self.now_cover_place() };
-        motion::Want { lens, quiet, art, ring: self.home_cover_place(), playing, song, hours: (self.local_now().rem_euclid(86_400), self.locale() == 0), utc: self.now_utc, waiting: self.connecting() }
+        let (art, ring) = match self.now_cover_place() {
+            // While a record is in its sleeve for the move, its cover is
+            // already where it is going; it comes out once the cover is there.
+            Some(_) if self.veil_until.is_some() && self.motion.as_ref().is_some_and(|e| e.sleeves()) => (self.now_cover_goal(), None),
+            // As Home leaves for Now Playing, the cover among the rooms is the
+            // one there is until it has grown into that page's place.
+            place if self.leaving().is_some() => (None, place),
+            place => (place, self.home_cover_place()),
+        };
+        motion::Want { lens, quiet, art, ring, playing, song, hours: (self.local_now().rem_euclid(86_400), self.locale() == 0), utc: self.now_utc, waiting: self.connecting() }
     }
 
     /// What plays, for a style in motion: its cover once that is here, its
@@ -3151,7 +3188,12 @@ impl App {
             self.highlight = None;
         }
         self.panes += 1;
-        for (id, image) in [(style::calm_id(index), fitted.calm), (style::wall_id(index), fitted.wall), (style::home_id(index), fitted.home), (self.pane(), fitted.pane)] {
+        let seams = match fitted.seams {
+            Some(seams) => [Some(seams.seam), seams.rest, seams.bare],
+            None => [None, None, None],
+        };
+        let backdrops = [(style::calm_id(index), fitted.calm), (style::wall_id(index), fitted.wall), (style::home_id(index), fitted.home), (self.pane(), fitted.pane)];
+        for (id, image) in backdrops.into_iter().chain(style::seam_ids(index).into_iter().zip(seams)) {
             match image {
                 Some(image) => self.images.insert(id, image),
                 None => self.images.remove(id),
@@ -3183,7 +3225,7 @@ impl App {
         self.images.remove(motion::GONE_ID);
         self.images.remove(self.pane() ^ 1);
         if let Some((gone, _)) = self.fading.take().filter(|(gone, _)| *gone != self.worn_from.0) {
-            for id in [style::calm_id(gone), style::wall_id(gone), style::home_id(gone)] {
+            for id in [style::calm_id(gone), style::wall_id(gone), style::home_id(gone)].into_iter().chain(style::seam_ids(gone)) {
                 self.images.remove(id);
             }
         }
@@ -9241,14 +9283,46 @@ impl App {
         } else if menu && self.last_top.1 && top.0 == self.last_top.0 + 1 {
             self.stage_move = Some((false, 0.0));
             self.sleeve_record();
+        } else if !top.1 && !menu {
+            // From there to Home, say, the page turns as any other.
+            self.stage_move = None;
         }
         self.menu_was = menu;
         if top.1 && !self.last_top.1 && self.last_top.0 == 1 {
             self.came_in = 0.0;
-        } else if !top.1 {
+        } else if !top.1 && self.stage_move.is_none() {
             self.came_in = f32::MAX;
         }
         self.last_top = top;
+    }
+
+    /// The page turned to, a step on: the one before fades from over it, and
+    /// the arc goes to its place. True while there is something to show.
+    fn turn_on(&mut self, dt: f32) -> bool {
+        let mut ghost = self.ghost.borrow_mut();
+        let arc = self.arc_move.get();
+        if ghost.is_none() && arc.is_none() {
+            return false;
+        }
+        if ghost.is_some() && self.ghost_wait.get() > 0 {
+            self.ghost_wait.set(self.ghost_wait.get() - 1);
+            return true;
+        }
+        // A slow frame (the new page's first, as a rule) takes no more than
+        // its share, so that all of this is seen on a player that draws a page
+        // in a good part of its time.
+        let most = GHOST_STEP.max(1.5 * drawing(self.settings.frame_rate, self.refresh));
+        let on = arc.map(|arc| ArcMove { age: arc.age + dt.min(most), ..arc }).filter(|arc| arc.age < STAGE_MOVE);
+        self.arc_move.set(on);
+        if let Some(was) = ghost.as_mut() {
+            was.left -= dt.min(GHOST_STEP);
+            // Home, leaving for Now Playing, goes with the arc.
+            let gone = if arc.is_some_and(|arc| arc.leaves) { on.is_none() } else { was.left <= 0.0 };
+            if gone {
+                *ghost = None;
+            }
+        }
+        true
     }
 
     fn input_here(&mut self, input: Input) {
@@ -10840,24 +10914,7 @@ impl App {
             self.spin_dim = if dim_to > self.spin_dim { (self.spin_dim + step).min(1.0) } else { (self.spin_dim - step).max(0.0) };
             dirty = true;
         }
-        // The page turned from fades from over the new one.
-        {
-            let mut ghost = self.ghost.borrow_mut();
-            if let Some((_, left, _)) = ghost.as_mut() {
-                // A slow frame (the new page's first, as a rule) takes no
-                // more than its share, so the fade is seen on a player
-                // that draws a page in a good part of its time.
-                if self.ghost_wait.get() > 0 {
-                    self.ghost_wait.set(self.ghost_wait.get() - 1);
-                } else {
-                    *left -= real_dt.min(GHOST_STEP);
-                }
-                dirty = true;
-                if *left <= 0.0 {
-                    *ghost = None;
-                }
-            }
-        }
+        dirty |= self.turn_on(real_dt);
         if let Some((id, left, _)) = &mut self.motion_page.left {
             *left -= real_dt.min(GHOST_STEP);
             dirty = true;
@@ -10866,9 +10923,10 @@ impl App {
                 self.motion_page.left = None;
             }
         }
-        // Now Playing's lines come in when it is gone to from Home.
+        // Now Playing's lines come in when it is gone to from Home, once that
+        // has left.
         self.note_top();
-        if self.came_in < COME_IN_ALL {
+        if self.came_in < COME_IN_ALL && self.leaving().is_none() {
             self.came_in += real_dt;
             dirty = true;
         }
@@ -11129,7 +11187,7 @@ impl App {
         // a message coming or going, the audio's tags opening: all drawn at
         // the glide's pace.
         let toast_moving = self.toast_left > TOAST_SHOWN - TOAST_IN || self.toast_leaving.is_some();
-        let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || toast_moving || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || (self.spin_dim > 0.0 && self.spin_dim < 1.0);
+        let turning = self.ghost.borrow().is_some() || self.arc_move.get().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || toast_moving || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || (self.spin_dim > 0.0 && self.spin_dim < 1.0);
         moving || turning || self.reach_fading() || self.fading.is_some() || self.covers.fading() || self.highlight.is_some() || self.motion_page.left.is_some()
     }
 
@@ -11153,7 +11211,7 @@ impl App {
         if matches!(self.top(), Screen::Game) {
             return Some(if self.dirty { 0.0 } else { 0.01 });
         }
-        let turning = self.ghost.borrow().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || self.spin_dim > 0.0 || (self.say_on.0 != 0 && self.say_age < SAY_IN);
+        let turning = self.ghost.borrow().is_some() || self.arc_move.get().is_some() || self.stage_move.is_some() || self.came_in < COME_IN_ALL || (self.format_open > 0.0 && self.format_open < 1.0) || (self.volume_rise > 0.0 && self.volume_rise < 1.0) || (self.percent_open > 0.0 && self.percent_open < 1.0) || self.spin.is_some() || self.spin_dim > 0.0 || (self.say_on.0 != 0 && self.say_age < SAY_IN);
         if self.dirty || moving || turning || self.reach_fading() || self.fading.is_some() || self.covers.fading() || self.highlight.is_some() || self.motion_page.left.is_some() || self.boot.is_some() || self.setup.as_ref().is_some_and(|s| s.moving()) {
             return Some(0.0);
         }

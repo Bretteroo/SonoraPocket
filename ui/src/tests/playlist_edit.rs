@@ -536,7 +536,7 @@ fn a_list_being_edited_opens_and_closes_as_a_page_does() {
         *app.ghost.borrow_mut() = None;
         app.input(key);
         app.draw(&mut DrawList::default(), &mut fonts);
-        let time = app.ghost.borrow().as_ref().map(|(_, _, time)| *time);
+        let time = app.ghost.borrow().as_ref().map(|was| was.time);
         time
     };
     let (opens, closes) = (Some(crate::app::PAGE_OPEN), Some(crate::app::PAGE_CLOSE));

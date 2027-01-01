@@ -214,13 +214,13 @@ pub fn build(dir: &Path, own: &Path, out: &Path) -> Vec<String> {
         writeln!(code, "    pub const {}: f32 = {share:.4};", name.replace('-', "_").to_uppercase()).unwrap();
     }
     writeln!(code, "}}").unwrap();
-    // Where the pictures have the wheel's middle, on the screen, for a test to
-    // hold against the lists there are.
+    // Where the pictures have the wheel's middle, on the screen: what is drawn
+    // about an arc goes along with it from the one place to the other.
     for (name, layout) in json["layouts"].as_object().expect("the layouts") {
         let k = H as f64 / FROM_H as f64;
         let at = |place: &str| layout[place].as_f64().expect("a place") * k;
         let left = (FROM_W as f64 * k - W as f64) / 2.0;
-        writeln!(code, "#[cfg(test)]\npub const WHEEL_{}: (f32, f32) = ({:.3}, {:.3});", name.to_uppercase(), at("WX") - left, at("WY")).unwrap();
+        writeln!(code, "pub const WHEEL_{}: (f32, f32) = ({:.3}, {:.3});", name.to_uppercase(), at("WX") - left, at("WY")).unwrap();
     }
     fs::write(out.join("styles.rs"), code).unwrap();
     styles.iter().map(|(style, _)| style["id"].as_str().unwrap().to_owned()).collect()

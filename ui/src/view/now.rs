@@ -4,7 +4,8 @@
 //! the arc its menu hangs on waiting at the right edge, or in the column
 //! beside its menu; and moving from the one place to the other. The cover
 //! travels, the words travel and fade as they cross it, and the menu's
-//! rows and arc go off to the right or come back.
+//! rows and arc go off to the right or come back. From Home, the cover grows
+//! out of the ring into its place, and the words come in after it.
 //!
 //! Sizes are CR300's at four fifths, fitted to this screen's width.
 
@@ -27,8 +28,8 @@ const STAGE_RAIL_X: f32 = 454.0;
 /// The column beside the menu.
 const COLUMN_COVER: f32 = 120.0;
 const COLUMN_LEFT: f32 = 21.0;
-/// How far the menu's rows go to the right as they leave.
-const ROWS_AWAY: f32 = 480.0 * 0.8;
+/// How far the menu's rows go to the right as they leave, and Home's.
+pub(super) const ROWS_AWAY: f32 = 480.0 * 0.8;
 /// The words fade as they set off, are gone from here, and come back from
 /// here as they arrive (CR300's offsets 0.22 and 0.4).
 const WORDS_GONE: f32 = 0.22;
@@ -50,14 +51,15 @@ impl App {
     }
 
     /// How much of Now Playing is on the stage: all of it, none, or part of
-    /// the way to its menu or back.
+    /// the way to its menu or back, or from Home.
     pub(super) fn stage_share(&self) -> f32 {
         match self.stage_move {
             Some((to_stage, age)) => {
-                let e = crate::ease::bezier((age / crate::app::STAGE_MOVE).clamp(0.0, 1.0), 0.3, 0.7, 0.2, 1.0);
+                let e = pace(age / crate::app::STAGE_MOVE);
                 if to_stage { e } else { 1.0 - e }
             }
-            None => matches!(self.top(), Screen::Now) as u8 as f32,
+            None if matches!(self.top(), Screen::Now) => self.leaving().map_or(1.0, |age| pace(age / crate::app::STAGE_MOVE)),
+            None => 0.0,
         }
     }
 
@@ -67,12 +69,17 @@ impl App {
         }
         let s = match self.stage_move {
             Some((to_stage, _)) if goal => to_stage as u8 as f32,
-            _ => self.stage_share(),
+            Some(_) => self.stage_share(),
+            None => matches!(self.top(), Screen::Now) as u8 as f32,
         };
-        let (column, stage) = (cover_rect(false), cover_rect(true));
-        let side = mix(column.w, stage.w, s);
-        Some((mix(column.x, stage.x, s) + side / 2.0, mix(column.y, stage.y, s) + side / 2.0, side / 2.0))
+        let rect = between(cover_rect(false), cover_rect(true), s);
+        let rect = if goal { rect } else { self.from_home(rect) };
+        Some((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, rect.w / 2.0))
     }
+}
+
+fn between(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect::new(mix(a.x, b.x, t), mix(a.y, b.y, t), mix(a.w, b.w, t), mix(a.h, b.h, t))
 }
 
 pub(super) fn cover_rect(stage: bool) -> Rect {
@@ -96,10 +103,6 @@ pub(super) fn corner(side: f32) -> f32 {
 fn rail_y() -> f32 {
     let top = STATUS_H + crate::list::HEADING_H;
     top + (screen_h() - top) / 2.0
-}
-
-fn mix(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 /// A group of words as drawn: its commands, and where its first line is.
@@ -137,6 +140,10 @@ const TAGS: usize = 3;
 const SOURCE: usize = 4;
 const NEXT: usize = 5;
 const RATINGS: usize = 6;
+/// How long each waits before it comes in from Home, and the place in the
+/// song (CR300's np-come-in).
+const WAITS: [f32; PARTS] = [0.06, 0.11, 0.11, 0.06, 0.06, 0.11, 0.06];
+const SEEK_WAITS: f32 = 0.15;
 
 struct Words {
     parts: [Option<Part>; PARTS],
@@ -155,7 +162,7 @@ impl App {
             // lyrics page.
             let rect = match self.cover_fly {
                 Some((false, age)) if !on_stage => super::fly(super::lyrics_cover(), cover_rect(false), age),
-                _ => cover_rect(on_stage),
+                _ => self.from_home(cover_rect(on_stage)),
             };
             let from = list.cmds.len();
             self.draw_cover(list, style, rect, &t);
@@ -163,14 +170,15 @@ impl App {
                 self.cover_cmds.set(Some((from, list.cmds.len())));
             }
             let words = self.draw_words(list, fonts, style, &t, on_stage);
+            let seek = list.cmds.len();
             self.draw_seek(list, fonts, style, words.seek, &t);
             if on_stage {
-                crate::drum::draw_rail(list, style, STAGE_RAIL_X, rail_y(), true);
-                self.come_in(list, &words);
+                self.come_in(list, &words, seek);
+                self.draw_stage_rail(list, style, 1.0);
             }
             return;
         };
-        let e = crate::ease::bezier((age / crate::app::STAGE_MOVE).clamp(0.0, 1.0), 0.3, 0.7, 0.2, 1.0);
+        let e = pace(age / crate::app::STAGE_MOVE);
         // How far along from the column to the stage.
         let s = if to_stage { e } else { 1.0 - e };
         // The menu's rows, gone already, leave from where they were.
@@ -180,9 +188,7 @@ impl App {
             list.cmds.extend(rows.iter().cloned());
             list.shift_fade(from, list.cmds.len(), ROWS_AWAY * s, 1.0 - s);
         }
-        let (column, stage) = (cover_rect(false), cover_rect(true));
-        let rect = Rect::new(mix(column.x, stage.x, s), mix(column.y, stage.y, s), mix(column.w, stage.w, s), mix(column.h, stage.h, s));
-        self.draw_cover(list, style, rect, &t);
+        self.draw_cover(list, style, self.from_home(between(cover_rect(false), cover_rect(true), s)), &t);
         let staged = self.draw_words(list, fonts, style, &t, true);
         let beside = self.draw_words(list, fonts, style, &t, false);
         // Where the words were, and where they are going.
@@ -191,7 +197,9 @@ impl App {
             let (a, b) = (from.parts[i], to.parts[i]);
             if let Some(a) = a {
                 let (tx, ty) = b.map_or((a.x, a.y), |b| (b.x, b.y));
-                list.shift_fade(a.from, a.to, (tx - a.x) * e, 1.0 - (e / WORDS_GONE).min(1.0));
+                // (Those that had not come in from Home yet are not seen going.)
+                let here = if to_stage { 1.0 } else { self.come(WAITS[i]) };
+                list.shift_fade(a.from, a.to, (tx - a.x) * e, here * (1.0 - (e / WORDS_GONE).min(1.0)));
                 list.shift_y(a.from, a.to, (ty - a.y) * e);
             }
             if let Some(b) = b {
@@ -200,8 +208,19 @@ impl App {
                 list.shift_y(b.from, b.to, (oy - b.y) * (1.0 - e));
             }
         }
+        let seek = list.cmds.len();
         self.draw_seek(list, fonts, style, beside.seek.mix(staged.seek, s), &t);
+        if !to_stage {
+            list.shift_fade(seek, list.cmds.len(), 0.0, mix(1.0, self.come(SEEK_WAITS), s));
+        }
+        self.draw_stage_rail(list, style, s);
+    }
+
+    /// The menu's arc, `s` of the way from there to the screen's right edge.
+    fn draw_stage_rail(&self, list: &mut DrawList, style: &Style, s: f32) {
+        let from = list.cmds.len();
         crate::drum::draw_rail(list, style, mix(SIDE_LIST_AT + crate::drum::RAIL_X, STAGE_RAIL_X, s), rail_y(), true);
+        self.rows_cmds.set(Some((from, list.cmds.len())));
     }
 
     /// The menu's rows as just drawn from `from`: its heading stays where it
@@ -219,7 +238,7 @@ impl App {
         let at = list.cmds.len();
         match self.stage_move {
             Some((to_stage, age)) => {
-                let e = crate::ease::bezier((age / crate::app::STAGE_MOVE).clamp(0.0, 1.0), 0.3, 0.7, 0.2, 1.0);
+                let e = pace(age / crate::app::STAGE_MOVE);
                 let s = if to_stage { e } else { 1.0 - e };
                 list.cmds.extend(rows.into_iter().filter(|c| !crate::drum::is_rail(c)));
                 list.shift_fade(at, list.cmds.len(), ROWS_AWAY * s, 1.0 - s);
@@ -227,17 +246,22 @@ impl App {
             None => {
                 *self.menu_rows.borrow_mut() = rows.iter().filter(|c| !crate::drum::is_rail(c)).cloned().collect();
                 list.cmds.extend(rows);
+                self.rows_cmds.set(Some((at, list.cmds.len())));
             }
         }
     }
 
     /// The cover in `rect`, or a television for a soundbar on TV.
     fn draw_cover(&self, list: &mut DrawList, style: &Style, rect: Rect, t: &Transport) {
-        let (radius, place) = (corner(rect.w), style.surface(style::surface::COVER));
+        // (In the ring it lies flat, and the television is larger in it.)
+        let e = self.leaving().map_or(1.0, |age| pace(age / crate::app::STAGE_MOVE));
+        let (radius, place) = (mix(crate::ring::CORNER, corner(rect.w), e), style.surface(style::surface::COVER));
+        let from = list.cmds.len();
         super::stand_off(list, style, rect, radius);
+        list.shift_fade(from, list.cmds.len(), 0.0, e);
         if t.source == "tv" {
             list.fill(rect, radius, place);
-            crate::ring::draw_glyph(list, "Tv", rect.w * 0.29, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, 1.0);
+            crate::ring::draw_glyph(list, "Tv", mix(crate::ring::TV * 0.8, rect.w * 0.29, e), rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, 1.0);
         } else {
             super::draw_cover(list, &self.images, rect, radius, place, self.cover());
         }
@@ -599,21 +623,21 @@ impl App {
     }
 
     /// Coming in from Home: each group from a little to the right and from
-    /// nothing, after its own wait (CR300's np-come-in).
-    fn come_in(&self, list: &mut DrawList, words: &Words) {
+    /// nothing, after its own wait (CR300's np-come-in). `seek` is where the
+    /// place in the song begins.
+    fn come_in(&self, list: &mut DrawList, words: &Words, seek: usize) {
         if self.came_in == f32::MAX {
             return;
         }
-        let come = |wait: f32| {
-            let p = ((self.came_in - wait) / crate::app::COME_IN).clamp(0.0, 1.0);
-            let e = crate::ease::bezier(p, 0.3, 0.7, 0.2, 1.0);
-            (18.0 * 0.8 * (1.0 - e), e)
-        };
-        for (i, wait) in [(SOURCE, 0.06), (TITLE, 0.06), (ARTIST, 0.11), (ALBUM, 0.11), (TAGS, 0.06), (NEXT, 0.11)] {
-            if let Some(part) = words.parts[i] {
-                let (dx, k) = come(wait);
-                list.shift_fade(part.from, part.to, dx, k);
-            }
+        let parts = words.parts.iter().zip(WAITS).filter_map(|(part, wait)| part.map(|part| (part.from, part.to, wait)));
+        for (from, to, wait) in parts.chain([(seek, list.cmds.len(), SEEK_WAITS)]) {
+            let e = self.come(wait);
+            list.shift_fade(from, to, 18.0 * 0.8 * (1.0 - e), e);
         }
+    }
+
+    /// How far something has come in that waited so long.
+    fn come(&self, wait: f32) -> f32 {
+        pace((self.came_in - wait) / crate::app::COME_IN)
     }
 }

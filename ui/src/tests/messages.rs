@@ -384,7 +384,7 @@ fn rows_that_come_with_their_page_do_not_fade_in_twice() {
     let token = open_service(&mut app);
     app.tick(1.0 / 60.0);
     drawn(&app, &mut fonts);
-    let left = |app: &App| app.ghost.borrow().as_ref().map(|(was, ..)| was.len());
+    let left = |app: &App| app.ghost.borrow().as_ref().map(|was| was.cmds.len());
     let was = left(&app).expect("the page turns");
     answer(&mut app, token, r#"{"items": [{"id": "a", "title": "Glass Harbor", "is_container": true}], "total": 1}"#);
     app.tick(1.0 / 60.0);

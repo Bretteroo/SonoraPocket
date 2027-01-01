@@ -7,6 +7,7 @@
 
 use super::{Engine, Want};
 use crate::image::{Image, ImageId};
+use crate::seam::Seams;
 use crate::style::{self, Style};
 
 /// A style to make ready, and what it goes by.
@@ -33,6 +34,8 @@ pub struct Fitted {
     pub calm: Option<Image>,
     pub wall: Option<Image>,
     pub home: Option<Image>,
+    /// What those two have drawn about the arc.
+    pub seams: Option<Seams>,
     /// The pane of glass behind a list, for one that has it.
     pub pane: Option<Image>,
     pub motion: Option<Engine>,
@@ -56,10 +59,18 @@ impl Fitting {
             let (w, h) = engine.size(crate::view::screen_w() as u32, crate::view::screen_h() as u32);
             engine.first(w, h, scene.want.quiet, ground, threads)
         });
+        let [calm, wall, home] = [style.calm, style.wall, style.home].map(|picture| picture.and_then(style::decode));
+        // (Where the two are alike there is nothing that goes with the arc.)
+        let seams = match (&calm, &wall, &home) {
+            (Some(calm), Some(wall), Some(home)) if style.wall != style.home => Some(Seams::of(calm, wall, home)),
+            (Some(list), None, Some(home)) => Seams::in_picture(list, home),
+            _ => None,
+        };
         Fitted {
-            calm: style.calm.and_then(style::decode),
-            wall: style.wall.and_then(style::decode),
-            home: style.home.and_then(style::decode),
+            calm,
+            wall,
+            home,
+            seams,
             pane: (style.glass > 0.0).then(|| crate::drum::pane(style)),
             motion,
             first,

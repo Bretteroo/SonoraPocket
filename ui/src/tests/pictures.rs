@@ -35,7 +35,7 @@ fn answer_page(app: &mut App, items: &str) {
 
 /// Answer every picture asked for, with `None` for one that will not come,
 /// and say which were.
-fn pictures(app: &mut App, image: impl Fn() -> Option<Image>) -> Vec<String> {
+pub(super) fn pictures(app: &mut App, image: impl Fn() -> Option<Image>) -> Vec<String> {
     app.take_requests()
         .into_iter()
         .filter_map(|request| match request {
@@ -48,7 +48,7 @@ fn pictures(app: &mut App, image: impl Fn() -> Option<Image>) -> Vec<String> {
         .collect()
 }
 
-fn some() -> Option<Image> {
+pub(super) fn some() -> Option<Image> {
     all_of([255, 255, 255])
 }
 
@@ -57,7 +57,7 @@ fn all_of([r, g, b]: [u8; 3]) -> Option<Image> {
 }
 
 /// What plays in the room in hand is from this album now.
-fn song(app: &mut App, art: &str) {
+pub(super) fn song(app: &mut App, art: &str) {
     report(app, "Study", |zone| {
         zone.transport.album_art_uri = format!("https://example.com/{art}.png");
         zone.transport.provider_art_uri = String::new();
@@ -66,7 +66,7 @@ fn song(app: &mut App, art: &str) {
 }
 
 /// Its cover's name among the app's pictures.
-fn cover_of(art: &str) -> u64 {
+pub(super) fn cover_of(art: &str) -> u64 {
     App::art_id(&crate::app::art_path(&format!("https://example.com/{art}.png"), 256))
 }
 

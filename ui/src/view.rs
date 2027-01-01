@@ -64,6 +64,19 @@ impl App {
         (self.ring_shown() && !self.connecting_shown()).then(|| (RING_AT, ring_middle(), side / 2.0))
     }
 
+    /// The cover on its way from there to `rect` while Home leaves for Now
+    /// Playing; there otherwise.
+    fn from_home(&self, rect: Rect) -> Rect {
+        self.leaving().map_or(rect, |age| fly(crate::ring::cover_rect(self.rings_split(), RING_AT, ring_middle()), rect, age))
+    }
+
+    /// For how long Home has been leaving for Now Playing, if it is. Until the
+    /// first frame of that is drawn, what was drawn last is Home.
+    pub(crate) fn leaving(&self) -> Option<f32> {
+        let sets_off = || matches!(self.top(), Screen::Now) && self.last_frame.borrow().depth == 1 && self.last_cover.get().is_some();
+        self.arc_move.get().filter(|arc| arc.leaves).map(|arc| arc.age).or_else(|| sets_off().then_some(0.0))
+    }
+
     pub fn draw(&self, list: &mut DrawList, fonts: &mut Fonts) {
         list.clear();
         list.gradient(Rect::new(0.0, 0.0, screen_w(), screen_h()), self.style().ground_top, self.style().ground_bottom);
@@ -117,7 +130,8 @@ impl App {
                 if self.ring_shown() {
                     // The ring at the left, the rooms beside it.
                     let view = self.ring_view();
-                    self.home.draw(list, &view, style, &self.images, RING_AT, ring_middle(), RING_LIST_AT + 12.0);
+                    let cover = self.home.draw(list, &view, style, &self.images, RING_AT, ring_middle(), RING_LIST_AT + 12.0);
+                    self.cover_cmds.set(Some((cover, list.cmds.len())));
                     screen.draw_from(list, fonts, style, &self.images, art, RING_LIST_AT, screen_w(), screen_h(), loading, "");
                 } else if !words.is_empty() || screen.explains() {
                     // A page whose settings say what they do: the words of
@@ -184,6 +198,9 @@ impl App {
                         }
                     }
                 }
+                if screen.kind != Kind::NowMenu {
+                    self.rows_cmds.set(Some(screen.rows.get()));
+                }
                 // With no rooms to list, say why above the row that is
                 // always there.
                 if screen.kind == Kind::Rooms && (!self.have_state || self.state.zones.is_empty()) {
@@ -207,8 +224,9 @@ impl App {
                 }
             }
         }
-        let (ground, backdrop) = self.line_backdrop(list, ground);
-        self.turn_page(list, (ground, backdrop));
+        let drawn_at = ground;
+        let (ground, backdrop, over) = self.line_backdrop(list, ground);
+        let ground = self.turn_page(list, (ground, backdrop, over), ground - drawn_at);
         self.light_arcs(list, ground);
         self.glaze(list, ground);
         self.draw_reach(list, fonts, style);
@@ -574,13 +592,14 @@ impl App {
     /// about a list's arc, if there is one on the page: they end at `ground` in
     /// the list. Now Playing's own arc, at the right, has nothing about it, and
     /// as its menu comes or goes, so does what is about the menu's. Returns
-    /// where they end now, and the one of the style that is on, if it has one.
-    fn line_backdrop(&self, list: &mut DrawList, mut ground: usize) -> (usize, Option<u64>) {
+    /// where they end now, and the one of the style that is on, if it has one,
+    /// with the one that is seen over it and how much of that.
+    fn line_backdrop(&self, list: &mut DrawList, mut ground: usize) -> (usize, Option<u64>, Option<(u64, f32)>) {
         use crate::draw::Cmd;
         let arc = list.cmds[ground..].iter().find_map(crate::drum::arc_of).map(|(x, ..)| x);
         let part = if arc.is_some() { 1.0 - self.stage_share() } else { 0.0 };
         let home = self.stage_move.is_none() && arc.is_some_and(|x| x > RING_LIST_AT);
-        let mut on = None;
+        let (mut on, mut seen_over) = (None, None);
         for index in [Some(self.worn_index()), self.fading().map(|(gone, _)| gone)].into_iter().flatten() {
             let (calm, lined) = (style::calm_id(index), if home { style::home_id(index) } else { style::wall_id(index) });
             let Some(at) = list.cmds[..ground].iter().position(|cmd| matches!(cmd, Cmd::Image { id, .. } if *id == calm)) else { continue };
@@ -596,9 +615,10 @@ impl App {
                 let over = Cmd::Image { rect: *rect, id: lined, alpha: *alpha * part, radius: 0.0 };
                 list.cmds.insert(at + 1, over);
                 ground += 1;
+                seen_over = seen_over.or(Some((lined, part)).filter(|_| on == Some(calm)));
             }
         }
-        (ground, on)
+        (ground, on, seen_over)
     }
 
     /// When the page has turned since the last frame, what the last frame's
@@ -606,12 +626,20 @@ impl App {
     /// copy of the screen): over 140 ms going in, 80 ms coming back. The
     /// ground and the style's picture are the same behind both and take no
     /// part: a copy of the ground fading over a picture washes it out,
-    /// which is a flash in a light style. `ground` is where they end in the
-    /// list, and the still backdrop among them, if there is one.
-    fn turn_page(&self, list: &mut DrawList, ground: (usize, Option<u64>)) {
-        let (content, backdrop) = ground;
-        let cover = self.cover_cmds.take();
+    /// which is a flash in a light style. An arc that the two pages have in
+    /// different places goes from the one to the other, the rows of both with
+    /// it. `ground` is where the ground and the picture end in the list, the
+    /// still backdrop among them, if there is one, and what is seen over that;
+    /// `put_in` is how many commands have been put in there since the page was
+    /// drawn. Returns where the ground ends now.
+    fn turn_page(&self, list: &mut DrawList, ground: (usize, Option<u64>, Option<(u64, f32)>), put_in: usize) -> usize {
+        use crate::draw::Cmd;
+        use crate::app::{ArcMove, Ghost, PAGE_CLOSE, PAGE_OPEN, STAGE_MOVE};
+        let (content, backdrop, over) = ground;
+        let noted = |place: Option<(usize, usize)>| place.map(|(from, to)| (from + put_in, to + put_in));
+        let cover = noted(self.cover_cmds.take());
         let old_cover = self.last_cover.replace(cover.map(|(from, to)| (from - content, to - content)));
+        let rows = noted(self.rows_cmds.take()).map_or(content..content, |(from, to)| from..to);
         let key = match self.top() {
             Screen::List(l) => format!("{:?}|{}", l.kind, l.title),
             Screen::Now => "now".to_owned(),
@@ -622,66 +650,166 @@ impl App {
             Screen::Entry(e) => format!("entry|{}", e.title),
         };
         let depth = self.page_depth();
+        // (Home's cover moves only as Home leaves.)
+        let flies = self.cover_fly.is_some() && depth > 1;
+        // (A page of words alone has its arc beyond the screen's edge.)
+        let arc = |cmds: &[Cmd]| cmds.iter().find_map(crate::drum::arc_of).map(|(x, y, _)| (x, y)).filter(|(x, _)| *x < screen_w());
+        let now = arc(&list.cmds[rows.clone()]);
         let mut last = self.last_frame.borrow_mut();
         // What a page waited for takes the ring's place by the same fade, but
         // for a page still coming itself: its rows come with it.
         let waiting = matches!(self.top(), Screen::List(l) if l.waiting());
         let came = last.waiting && !waiting && self.ghost.borrow().is_none();
         last.waiting = waiting;
-        if last.key != key || last.depth != depth || came {
-            let mut was = std::mem::take(&mut last.cmds);
-            // A cover moving between the two pages is the new page's alone.
-            if let (Some(_), Some((from, to))) = (self.cover_fly, old_cover) {
-                if from <= to && to <= was.len() {
-                    was.drain(from..to);
-                }
-            }
+        let turned = last.key != key || last.depth != depth;
+        if turned || came {
+            let mut was = Ghost { cmds: std::mem::take(&mut last.cmds), rows: last.rows.clone(), left: 0.0, time: 0.0 };
             let game = matches!(self.top(), Screen::Game) || last.key == "game";
             // Between Now Playing and its menu, Now Playing moves instead.
-            if !was.is_empty() && !last.key.is_empty() && !game && self.stage_move.is_none() {
-                let time = if depth < last.depth { crate::app::PAGE_CLOSE } else { crate::app::PAGE_OPEN };
-                *self.ghost.borrow_mut() = Some((was, time, time));
-                self.ghost_ground.set(last.backdrop);
+            if !was.cmds.is_empty() && !last.key.is_empty() && !game && self.stage_move.is_none() {
+                if turned {
+                    let from = arc(&was.cmds).filter(|was| now.is_some_and(|now| now != *was));
+                    let leaves = key == "now" && last.depth == 1 && old_cover.is_some();
+                    self.arc_move.set(from.map(|from| ArcMove { from, age: 0.0, leaves }));
+                }
+                let leaves = self.arc_move.get().is_some_and(|arc| arc.leaves);
+                // A cover moving between the two pages is the new page's alone.
+                if let (true, Some((from, to))) = (flies || leaves, old_cover) {
+                    if from <= to && to <= was.cmds.len() {
+                        was.cmds.drain(from..to);
+                        if to <= was.rows.start {
+                            was.rows = was.rows.start - (to - from)..was.rows.end - (to - from);
+                        }
+                    }
+                }
+                was.time = if depth < last.depth { PAGE_CLOSE } else { PAGE_OPEN };
+                was.left = was.time;
+                *self.ghost.borrow_mut() = Some(was);
+                if turned || self.arc_move.get().is_none() {
+                    // (Some of this page's may have been seen over it.)
+                    let seen = last.over.filter(|(id, _)| Some(*id) == backdrop).map_or(1.0, |(_, seen)| 1.0 - seen);
+                    self.ghost_ground.set(last.backdrop.map(|id| (id, seen)));
+                }
                 self.ghost_wait.set(crate::app::GHOST_WAIT);
             }
             last.key = key;
             last.depth = depth;
         }
+        // The arc on its way, and the rows that hang on it: how far along it
+        // is, and where.
+        let slid = self.arc_move.get().zip(now).map(|(arc, now)| {
+            let e = pace(arc.age / STAGE_MOVE);
+            let at = (mix(arc.from.0, now.0, e), mix(arc.from.1, now.1, e));
+            crate::drum::move_rows(list, rows.clone(), (at.0 - now.0, at.1 - now.1));
+            (e, at)
+        });
         // Kept as drawn, without a page fading over it and without the
         // status line, which is drawn over both.
         last.cmds.clear();
         last.cmds.extend_from_slice(&list.cmds[content..]);
+        last.rows = rows.start - content..rows.end - content;
         last.backdrop = backdrop;
+        last.over = over;
         drop(last);
-        if let Some((cmds, left, time)) = self.ghost.borrow().as_ref() {
-            let k = 1.0 - crate::ease::ease(1.0 - left / time);
+        let mut ground_left = slid.map(|(e, _)| 1.0 - e);
+        if let Some(ghost) = self.ghost.borrow().as_ref() {
+            let mut was = DrawList { cmds: ghost.cmds.clone() };
+            if let Some(arc) = self.arc_move.get().filter(|arc| arc.leaves) {
+                leave_home(list, content, (was, ghost.rows.clone()), arc.age);
+                return content;
+            }
+            let k = 1.0 - crate::ease::ease(1.0 - ghost.left / ghost.time);
+            ground_left = ground_left.or(Some(k));
             // The new page comes a little ahead of the old one's going, so
             // that what both have does not dip between them. A cover on its
             // way from one to the other is there throughout.
-            let (from, to) = cover.filter(|_| self.cover_fly.is_some()).unwrap_or((list.cmds.len(), list.cmds.len()));
+            let (from, to) = cover.filter(|_| flies).unwrap_or((list.cmds.len(), list.cmds.len()));
             let end = list.cmds.len();
+            // So is an arc, with what both have on its line.
+            let mut gone = Vec::new();
+            let mut whole = Vec::new();
+            if let Some(((_, at), from)) = slid.zip(arc(&was.cmds)) {
+                crate::drum::move_rows(&mut was, ghost.rows.clone(), (at.0 - from.0, at.1 - from.1));
+                let (of_last, of_this) = crate::drum::lines_alike(&was.cmds[ghost.rows.clone()], &list.cmds[rows.clone()]);
+                gone.extend(of_last.into_iter().map(|at| ghost.rows.start + at));
+                whole.extend(of_this.into_iter().map(|at| rows.start + at));
+            }
             // What both draw in the same place stays as it is, as in CR300,
             // where the old page fades from over a whole new one: a row's
             // cover, say, as its choices open and close. Half gone and half
             // come, it would let the ground through, which is a flash in a
             // light style. (The letters would be many to compare, and are thin.)
-            use crate::draw::Cmd;
-            let part = |cmd: &&Cmd| !matches!(cmd, Cmd::Glyph { .. } | Cmd::Clip { .. });
-            let was: Vec<&Cmd> = cmds.iter().filter(part).collect();
-            let held: Vec<(usize, Cmd)> = (content..end).filter(|&at| was.contains(&&list.cmds[at])).map(|at| (at, list.cmds[at].clone())).collect();
+            let part = |cmd: &Cmd| !matches!(cmd, Cmd::Glyph { .. } | Cmd::Clip { .. });
+            for at in (content..end).filter(|at| part(&list.cmds[*at])) {
+                let known = gone.len();
+                gone.extend((0..was.cmds.len()).filter(|was_at| was.cmds[*was_at] == list.cmds[at]));
+                if gone.len() > known {
+                    whole.push(at);
+                }
+            }
+            let held: Vec<(usize, Cmd)> = whole.into_iter().map(|at| (at, list.cmds[at].clone())).collect();
             list.shift_fade(content, from, 0.0, 1.0 - k * k);
             list.shift_fade(to, end, 0.0, 1.0 - k * k);
-            list.cmds.extend(cmds.iter().filter(|was| !(part(was) && held.iter().any(|(_, now)| now == *was))).cloned());
+            list.cmds.extend(was.cmds.into_iter().enumerate().filter(|(at, _)| !gone.contains(at)).map(|(_, cmd)| cmd));
             list.shift_fade(end, list.cmds.len(), 0.0, k);
             for (at, now) in held {
                 list.cmds[at] = now;
             }
-            // A still backdrop has the arc of a list or not: the one goes
-            // over to the other, under both pages.
-            if let Some(was) = self.ghost_ground.get().filter(|was| backdrop.is_some_and(|now| now != *was)) {
-                list.cmds.insert(content, crate::draw::Cmd::Image { rect: Rect::new(0.0, 0.0, screen_w(), screen_h()), id: was, alpha: k, radius: 0.0 });
+        }
+        // A still backdrop has the arc of a list or not: the one goes over to
+        // the other, under both pages. Between Home and a list, what is drawn
+        // about the arc goes along with it. (Now Playing has its arc further
+        // right than either, and the picture as the lists have it.)
+        let furthest = self.arc_move.get().zip(now).map_or(0.0, |(arc, now)| arc.from.0.max(now.0));
+        let along = slid.filter(|_| furthest < style::WHEEL_HOME.0 - crate::drum::RAIL_R + 1.0);
+        let before = list.cmds.len();
+        if let Some((((was, seen), now), left)) = self.ghost_ground.get().zip(backdrop).filter(|((was, _), now)| was != now).zip(ground_left) {
+            if !along.is_some_and(|(_, at)| self.slide_seam(list, content, (was, now), at)) {
+                list.cmds.insert(content, Cmd::Image { rect: Rect::new(0.0, 0.0, screen_w(), screen_h()), id: was, alpha: seen * left, radius: 0.0 });
+                self.last_frame.borrow_mut().over = Some((was, seen * left));
             }
         }
+        content + list.cmds.len() - before
+    }
+
+    /// The same with what a style has drawn about the arc going along as that
+    /// slides, `at` being where it is; false if there is nothing of the kind.
+    /// What Home and the lists have otherwise goes over from the one to the
+    /// other on the way.
+    fn slide_seam(&self, list: &mut DrawList, content: usize, (was, now): (u64, u64), at: (f32, f32)) -> bool {
+        use crate::draw::Cmd;
+        let index = self.worn_index();
+        let has = |id: u64| self.images.contains(id);
+        let (calm, wall, home) = (style::calm_id(index), style::wall_id(index), style::home_id(index));
+        let of_list = if has(wall) { wall } else { calm };
+        if (was, now) != (home, of_list) && (was, now) != (of_list, home) {
+            return false;
+        }
+        let (w, h, (across, down)) = (screen_w(), screen_h(), crate::seam::AROUND);
+        // How far the arc is from where the lists have it, on its way to or
+        // from Home's place.
+        let by = (at.0 + crate::drum::RAIL_R - style::WHEEL_WALL.0, at.1 - style::WHEEL_WALL.1);
+        let of_home = (by.0 / across).clamp(0.0, 1.0);
+        let moved = |x: f32, y: f32, w: f32, h: f32| Rect::new(by.0 + x, by.1 + y, w, h);
+        let [seam, rest, bare] = style::seam_ids(index);
+        let (ground, over) = if has(seam) {
+            let lies = moved(-across, -down, w + 2.0 * across, h + 2.0 * down);
+            (if has(bare) { bare } else { calm }, vec![(rest, Rect::new(0.0, 0.0, w, h), of_home), (seam, lies, 1.0)])
+        } else if of_list == calm {
+            // All of it is drawn about the arc, so all of it goes along, the
+            // one picture going over to the other, and each showing what has
+            // not come into sight yet, or has gone from it, in the other.
+            let (x, y) = crate::seam::APART;
+            let (lists, homes) = (moved(0.0, 0.0, w, h), moved(-x as f32, -y as f32, w, h));
+            (calm, vec![(home, homes, 1.0), (calm, lists, 1.0), (home, homes, of_home)])
+        } else {
+            return false;
+        };
+        let Some(Cmd::Image { id, .. }) = list.cmds[..content].iter_mut().find(|cmd| matches!(cmd, Cmd::Image { id, .. } if *id == now)) else { return false };
+        *id = ground;
+        let over = over.into_iter().filter(|(id, _, much)| *much > 0.0 && has(*id));
+        list.cmds.splice(content..content, over.map(|(id, rect, alpha)| Cmd::Image { rect, id, alpha, radius: 0.0 }));
+        true
     }
 
     /// Let some of the ground in between a picture that stands still and
@@ -884,11 +1012,36 @@ pub(crate) fn lyrics_cover() -> Rect {
     Rect::new(21.0, crate::list::STATUS_H + crate::list::HEADING_H + 4.0, 112.0 * 0.8, 112.0 * 0.8).whole()
 }
 
+/// Home, `age` seconds after it began to leave for Now Playing, as drawn then
+/// and where its rows are in that (CR300's leaveForStage): the rooms go off to
+/// the right, and the ring fades ahead of them. What comes is not faded, since
+/// the cover grows into its place, and the words come in once it is there.
+fn leave_home(list: &mut DrawList, content: usize, (mut was, rows): (DrawList, std::ops::Range<usize>), age: f32) {
+    let (e, ring) = (pace(age / crate::app::STAGE_MOVE), 1.0 - pace(age / crate::app::RING_GOES));
+    let all = was.cmds.len();
+    was.shift_fade(0, rows.start, 0.0, ring);
+    was.shift_fade(rows.end, all, 0.0, ring);
+    was.shift_fade(rows.start, rows.end, now::ROWS_AWAY * e, 1.0 - e);
+    // (The arc is the new page's already.)
+    let rooms: Vec<_> = was.cmds.drain(rows).filter(|cmd| !crate::drum::is_rail(cmd)).collect();
+    list.cmds.extend(rooms);
+    list.cmds.splice(content..content, was.cmds);
+}
+
+/// How far along something is on its way that has had `share` of its time
+/// (CR300's LEAVE and STAGE_MOVE).
+fn pace(share: f32) -> f32 {
+    crate::ease::bezier(share.clamp(0.0, 1.0), 0.3, 0.7, 0.2, 1.0)
+}
+
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
 /// A cover on its way between two pages, `age` seconds after it set off.
 pub(crate) fn fly(from: Rect, to: Rect, age: f32) -> Rect {
-    let e = crate::ease::bezier((age / crate::app::STAGE_MOVE).clamp(0.0, 1.0), 0.3, 0.7, 0.2, 1.0);
-    let mix = |a: f32, b: f32| a + (b - a) * e;
-    Rect::new(mix(from.x, to.x), mix(from.y, to.y), mix(from.w, to.w), mix(from.h, to.h))
+    let e = pace(age / crate::app::STAGE_MOVE);
+    Rect::new(mix(from.x, to.x, e), mix(from.y, to.y, e), mix(from.w, to.w, e), mix(from.h, to.h, e))
 }
 
 impl App {

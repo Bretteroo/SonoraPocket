@@ -6,7 +6,7 @@
 //! further round smaller, fainter and drawn in along the arc.
 
 use crate::color::Color;
-use crate::draw::{DrawList, Rect};
+use crate::draw::{Cmd, DrawList, Rect};
 use crate::image::ImageId;
 use crate::stand_in::StandIn;
 use crate::style::{surface, Style};
@@ -44,9 +44,9 @@ const RAIL_INK: f32 = 0.11;
 
 /// The leftmost point of the arc a command draws, and how much of it shows
 /// (a page coming or going fades it), if it draws one.
-pub(crate) fn arc_of(cmd: &crate::draw::Cmd) -> Option<(f32, f32, f32)> {
+pub(crate) fn arc_of(cmd: &Cmd) -> Option<(f32, f32, f32)> {
     match cmd {
-        crate::draw::Cmd::Stroke { rect, radius, color, .. } if *radius == RAIL_R => Some((rect.x, rect.y + RAIL_R, (color.a / RAIL_INK).min(1.0))),
+        Cmd::Stroke { rect, radius, color, .. } if *radius == RAIL_R => Some((rect.x, rect.y + RAIL_R, (color.a / RAIL_INK).min(1.0))),
         _ => None,
     }
 }
@@ -103,12 +103,44 @@ pub(crate) fn pane(style: &Style) -> crate::image::Image {
 
 /// Whether a command is the rail's arc or its mark, as `draw_rail` draws
 /// them.
-pub(crate) fn is_rail(cmd: &crate::draw::Cmd) -> bool {
+pub(crate) fn is_rail(cmd: &Cmd) -> bool {
     match cmd {
-        crate::draw::Cmd::Stroke { radius, .. } => *radius == RAIL_R,
-        crate::draw::Cmd::Fill { rect, .. } => rect.w == 3.0 && rect.h == MARK_H,
+        Cmd::Stroke { radius, .. } => *radius == RAIL_R,
+        Cmd::Fill { rect, .. } => rect.w == 3.0 && rect.h == MARK_H,
         _ => false,
     }
+}
+
+/// How many of a page's rows as drawn, from the first command on, are its
+/// line: what picks out the row there, the arc, and its mark (`draw_line`).
+fn line_of(rows: &[Cmd]) -> usize {
+    rows.iter().position(|cmd| arc_of(cmd).is_some()).map_or(0, |arc| arc + 1 + rows.get(arc + 1).is_some_and(is_rail) as usize)
+}
+
+/// Move a page's rows, as drawn, with the line they hang on. What picks out
+/// the row there still ends where it did, at the screen's right edge.
+pub(crate) fn move_rows(list: &mut DrawList, rows: std::ops::Range<usize>, (dx, dy): (f32, f32)) {
+    let line = rows.start..rows.start + line_of(&list.cmds[rows.clone()]);
+    list.shift_fade(rows.start, rows.end, dx, 1.0);
+    list.shift_y(rows.start, rows.end, dy);
+    for cmd in &mut list.cmds[line] {
+        if let Cmd::Fill { rect, radius: 0.0, .. } = cmd {
+            rect.w -= dx;
+        }
+    }
+}
+
+/// What the lines of two pages have in common, wherever each has it: where it
+/// is in the rows of the one and in those of the other.
+pub(crate) fn lines_alike(a: &[Cmd], b: &[Cmd]) -> (Vec<usize>, Vec<usize>) {
+    let alike = |a: &Cmd, b: &Cmd| match (a, b) {
+        (Cmd::Fill { rect: a, radius: ra, color: ca }, Cmd::Fill { rect: b, radius: rb, color: cb }) => a.h == b.h && ra == rb && ca == cb,
+        (Cmd::Stroke { color: a, .. }, Cmd::Stroke { color: b, .. }) => a == b,
+        _ => false,
+    };
+    let (a, b) = (&a[..line_of(a)], &b[..line_of(b)]);
+    let shared = |of: &[Cmd], with: &[Cmd]| (0..of.len()).filter(|&i| with.iter().any(|cmd| alike(&of[i], cmd))).collect();
+    (shared(a, b), shared(b, a))
 }
 
 const LEFT_PAD: f32 = 22.0 * SCALE;
