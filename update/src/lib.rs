@@ -489,6 +489,13 @@ fn pointed(root: &Path, name: &str) -> Option<String> {
     fs::read_link(root.join(name)).ok()?.file_name()?.to_str().map(str::to_owned)
 }
 
+/// The version this player had before the one it has now, if that is still
+/// there to go back to. A developer's build has the number of the release it
+/// was made from, as the program itself does.
+pub fn version_before(root: &Path) -> Option<String> {
+    pointed(root, "previous").map(|name| name.split('+').next().unwrap_or_default().to_owned())
+}
+
 fn install(root: &Path, manifest: &Manifest, mut progress: impl FnMut(u8)) -> Result<(), String> {
     let updates = root.join("updates");
     let _ = fs::remove_dir_all(&updates);

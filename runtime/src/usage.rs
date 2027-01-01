@@ -10,6 +10,12 @@
 //! before the report goes, and taken back only if it certainly was not
 //! counted. A report that may have arrived counts as sent.
 //!
+//! The version it was counted as is kept beside the week. Once the player
+//! runs another one, after an update or after going back from one, it says
+//! so (`Due::Update`), and the collector moves one player from the one
+//! version's total to the other's. That goes the way a report does, and only
+//! within that week: the next one's report says the version anyway.
+//!
 //! A yes is no exception: turned off and on again in a week that has had its
 //! report, a player sends no second one.
 //!
@@ -70,6 +76,12 @@ const EDGE: Duration = Duration::from_secs(3600);
 
 /// The week last reported, under the root.
 const REPORTED: &str = "state/usage-reported";
+/// The version this player was counted as, after that week, `2026-W53
+/// 0.1.3`, under the root. It is a file of its own because versions up to
+/// 0.1.2, which an update may be undone to, take all of the other file for
+/// the week. They don't write this one, so once one of them has reported,
+/// the two name different weeks.
+const COUNTED_AS: &str = "state/usage-counted";
 /// The owner's answer and what was used, under the root.
 const KEPT: &str = "state/usage.json";
 /// The app's mark while it runs, under the root: how many crashes are not in
@@ -89,6 +101,52 @@ enum Sent {
     /// The collector would not count it, or the week could not be written
     /// down first.
     Refused,
+}
+
+/// What is to be sent.
+enum Due<'a> {
+    /// The week's report.
+    Report,
+    /// Only that this player, counted as the version `was` in the week under
+    /// way, has another one now.
+    Update { week: &'a str, was: &'a str },
+}
+
+/// What the collector has of this player: the week it last reported in,
+/// `2026-W53`, and the version it is counted as there, if that is known.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Counted {
+    week: Option<String>,
+    version: Option<String>,
+}
+
+impl Counted {
+    fn read(root: &Path) -> Counted {
+        let read = |name| fs::read_to_string(root.join(name)).ok().map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+        let week = read(REPORTED);
+        let version = week.as_ref().and_then(|week| {
+            let kept = read(COUNTED_AS).and_then(|text| text.strip_prefix(week.as_str())?.strip_prefix(' ').map(str::to_owned));
+            // With none kept for that week, the report came from a version
+            // that keeps none: the one before this.
+            kept.or_else(|| sonora_update::version_before(root))
+        });
+        Counted { week, version }
+    }
+
+    /// Write it down. The version goes first, since a week without one is
+    /// taken for the report of the version before this.
+    fn keep(&self, root: &Path) -> io::Result<()> {
+        let version = self.week.as_ref().zip(self.version.as_ref()).map(|(week, version)| format!("{week} {version}"));
+        for (name, text) in [(COUNTED_AS, &version), (REPORTED, &self.week)] {
+            let file = root.join(name);
+            match text {
+                Some(text) => keep(&file, text)?,
+                None if file.exists() => fs::remove_file(&file)?,
+                None => (),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What a pass sees of the player.
@@ -164,8 +222,9 @@ pub struct Reports {
     /// Where they go; none on a program that must not send any.
     to: Option<String>,
     installed: Installed,
-    /// The week last reported, `2026-W53`.
-    week: Option<String>,
+    /// This program's own.
+    version: &'static str,
+    counted: Counted,
     /// The owner let this player be counted, as of the pass before.
     shares: bool,
     /// When to look next whether a report is due, and at the clock for the
@@ -174,8 +233,8 @@ pub struct Reports {
     day_next: SystemTime,
     /// How long to wait after the next try that finds no network.
     again: Duration,
-    /// A report on its way, with the week reported before it.
-    under_way: Option<(Receiver<Sent>, Option<String>)>,
+    /// A report or an update on its way, with what was counted before it.
+    under_way: Option<(Receiver<Sent>, Counted)>,
     /// What today has had that the app has not been given yet, and when to
     /// look next whether the clock is right for that.
     today: Day,
@@ -210,8 +269,7 @@ impl Reports {
     }
 
     fn new(root: &Path, to: Option<String>, now: SystemTime) -> Reports {
-        let week = fs::read_to_string(root.join(REPORTED)).ok().map(|text| text.trim().to_owned()).filter(|week| !week.is_empty());
-        Reports { root: root.to_owned(), to, installed: Installed::read(root), week, shares: false, next: now + FIRST, day_next: now, again: AGAIN, under_way: None, today: Day::default(), today_next: now, used: None, drain: Drain::default(), boot: String::new(), told: None }
+        Reports { root: root.to_owned(), to, installed: Installed::read(root), version: VERSION, counted: Counted::read(root), shares: false, next: now + FIRST, day_next: now, again: AGAIN, under_way: None, today: Day::default(), today_next: now, used: None, drain: Drain::default(), boot: String::new(), told: None }
     }
 
     /// The player woke, and is not back on its network yet.
@@ -274,19 +332,23 @@ impl Reports {
             self.installed.settle(clock(), now);
             app.set_installed(self.installed.day().map(str::to_owned));
         }
-        self.send_due(now, clock, || app.usage_report());
+        self.send_due(now, clock, |due| match due {
+            Due::Report => app.usage_report(),
+            Due::Update { week, was } => app.usage_update(week, was),
+        });
         self.tell_week(app);
     }
 
     fn tell_week(&mut self, app: &mut App) {
-        if self.told != self.week {
-            self.told.clone_from(&self.week);
-            app.set_reported(self.week.clone());
+        if self.told != self.counted.week {
+            self.told.clone_from(&self.counted.week);
+            app.set_reported(self.told.clone());
         }
     }
 
-    /// Send what `report` gives, if a report is due and there is one.
-    fn send_due(&mut self, now: SystemTime, clock: impl Fn() -> Clock, report: impl Fn() -> Option<String>) {
+    /// Send what `say` gives for it, if something is due and the owner lets
+    /// it be said.
+    fn send_due(&mut self, now: SystemTime, clock: impl Fn() -> Clock, say: impl Fn(Due) -> Option<String>) {
         if let Some((news, before)) = &self.under_way {
             let sent = match news.try_recv() {
                 Ok(sent) => sent,
@@ -294,7 +356,7 @@ impl Reports {
                 Err(TryRecvError::Disconnected) => Sent::Counted,
             };
             if sent != Sent::Counted {
-                self.week = before.clone();
+                self.counted = before.clone();
             }
             (self.next, self.again) = match sent {
                 Sent::Counted => (self.next, AGAIN),
@@ -304,25 +366,25 @@ impl Reports {
             self.under_way = None;
         }
         let Some(to) = self.to.as_ref().filter(|_| come(&mut self.next, now)) else { return };
-        if self.week.as_ref().is_some_and(|last| *last >= week_of(now - EDGE)) {
-            return;
-        }
         let week = week_of(now);
+        let due = match &self.counted {
+            Counted { week: Some(last), version: Some(was) } if *last == week && was != self.version => Due::Update { week: last, was },
+            Counted { week: Some(last), .. } if *last >= week_of(now - EDGE) => return,
+            _ => Due::Report,
+        };
         // The day of installation is found out first, for the report to say.
         if self.installed.open() || !clock().right {
             return;
         }
-        let Some(report) = report() else { return };
-        let before = self.week.replace(week.clone());
+        let Some(text) = say(due) else { return };
+        let counted = Counted { week: Some(week), version: Some(self.version.to_owned()) };
+        let before = std::mem::replace(&mut self.counted, counted.clone());
         let (news_in, news) = channel();
-        let (to, file, taken_back) = (to.clone(), self.root.join(REPORTED), before.clone());
+        let (to, root, taken_back) = (to.clone(), self.root.clone(), before.clone());
         std::thread::spawn(move || {
-            let sent = if keep(&file, &week).is_ok() { send(&to, &report) } else { Sent::Refused };
+            let sent = if counted.keep(&root).is_ok() { send(&to, &text) } else { Sent::Refused };
             if sent != Sent::Counted {
-                let _ = match &taken_back {
-                    Some(week) => keep(&file, week),
-                    None => fs::remove_file(&file),
-                };
+                let _ = taken_back.keep(&root);
             }
             let _ = news_in.send(sent);
         });
@@ -371,17 +433,17 @@ fn week_of(at: SystemTime) -> String {
     format!("{year:04}-W{:02}", (thursday - days(year, 1, 1)) / 7 + 1)
 }
 
-/// Post a report. The collector says `{"counted":true}` or
+/// Post a report or an update. The collector says `{"counted":true}` or
 /// `{"counted":false}`; whatever else comes back may mean either.
-fn send(to: &str, report: &str) -> Sent {
+fn send(to: &str, text: &str) -> Sent {
     // No version in the name: the web host's own log keeps it beside the
     // address the report came from.
     let agent = ureq::AgentBuilder::new().user_agent("Sonora-Pocket").redirects(0).timeout_connect(Duration::from_secs(15)).timeout(Duration::from_secs(45)).build();
-    let response = match agent.post(to).set("Content-Type", "application/json").send_string(report) {
+    let response = match agent.post(to).set("Content-Type", "application/json").send_string(text) {
         Ok(response) | Err(ureq::Error::Status(_, response)) => response,
         Err(ureq::Error::Transport(error)) => {
-            // The name was not found, or no connection was made: nothing of
-            // the report had been sent.
+            // The name was not found, or no connection was made: nothing had
+            // been sent.
             return if matches!(error.kind(), ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed) { Sent::Unreached } else { Sent::Counted };
         }
     };
@@ -482,22 +544,39 @@ mod tests {
         (to, came)
     }
 
-    /// Look as often as the player does, for `minutes` from `at`, and give
-    /// each report all the time it needs. Returns the looks that sent one.
-    fn run(reports: &mut Reports, at: SystemTime, minutes: u32, version: &str) -> Vec<u32> {
+    /// Look as often as the player does, for `minutes` from `at`, as this
+    /// version, and give each report all the time it needs. Returns the
+    /// looks that sent one. A report is the version alone here, and an
+    /// update both of them: `0.11>0.12`.
+    fn run(reports: &mut Reports, at: SystemTime, minutes: u32, version: &'static str) -> Vec<u32> {
+        reports.version = version;
+        let say = |due: Due| {
+            Some(match due {
+                Due::Report => version.to_owned(),
+                Due::Update { week, was } => {
+                    assert_eq!(week, week_of(at));
+                    format!("{was}>{version}")
+                }
+            })
+        };
         let mut sent = Vec::new();
         for look in 0..=minutes * 2 {
             let now = at + look * LOOK;
-            reports.send_due(now, || RIGHT, || Some(version.to_owned()));
+            reports.send_due(now, || RIGHT, say);
             if reports.under_way.is_some() {
                 sent.push(look);
             }
             while reports.under_way.is_some() {
                 std::thread::sleep(Duration::from_millis(2));
-                reports.send_due(now, || RIGHT, || Some(version.to_owned()));
+                reports.send_due(now, || RIGHT, say);
             }
         }
         sent
+    }
+
+    /// The week and the version kept under the root.
+    fn kept_under(root: &Path) -> [String; 2] {
+        [REPORTED, COUNTED_AS].map(|name| fs::read_to_string(root.join(name)).unwrap_or_default())
     }
 
     /// A player whose day of installation is known, started at `now`.
@@ -507,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn a_player_reports_once_a_week_and_an_update_does_not_make_it_twice() {
+    fn a_player_reports_once_a_week_and_tells_of_an_update_in_between() {
         let root = root("weekly");
         let (to, came) = collector(&[COUNTED; 8]);
         let mut reports = started(&root, &to, tuesday(0));
@@ -515,21 +594,96 @@ mod tests {
         assert!(came.lock().unwrap().is_empty(), "it has only just started");
         run(&mut reports, tuesday(0), 600, "0.11");
         assert_eq!(*came.lock().unwrap(), ["0.11"]);
-        assert_eq!(fs::read_to_string(root.join(REPORTED)).unwrap(), "2027-W02");
+        assert_eq!(kept_under(&root), ["2027-W02", "2027-W02 0.11"]);
         // Two days later it is updated, and starts again as another version.
         let mut reports = started(&root, &to, tuesday(2));
-        run(&mut reports, tuesday(2), 600, "0.12");
+        assert_eq!(run(&mut reports, tuesday(2), 600, "0.12"), [3], "not before it is back on its network");
         run(&mut reports, tuesday(5), 60, "0.12");
-        assert_eq!(*came.lock().unwrap(), ["0.11"], "it has reported this week");
+        run(&mut started(&root, &to, tuesday(5)), tuesday(5), 60, "0.12");
+        assert_eq!(*came.lock().unwrap(), ["0.11", "0.11>0.12"], "it has reported this week, and told of the update");
+        assert_eq!(kept_under(&root), ["2027-W02", "2027-W02 0.12"]);
         // The next week comes, with another start in it.
         run(&mut reports, tuesday(6), 60, "0.12");
         let mut reports = started(&root, &to, tuesday(7));
         run(&mut reports, tuesday(7), 600, "0.12");
-        assert_eq!(*came.lock().unwrap(), ["0.11", "0.12"]);
-        // Weeks later: one report, for the week it is, and none to make up.
+        assert_eq!(came.lock().unwrap()[2..], ["0.12"]);
+        // Weeks later, and updated meanwhile: one report, for the week it is,
+        // none to make up, and nothing to tell besides.
         let mut reports = started(&root, &to, tuesday(40));
-        run(&mut reports, tuesday(40), 600, "0.12");
-        assert_eq!(came.lock().unwrap().len(), 3);
+        run(&mut reports, tuesday(40), 600, "0.13");
+        assert_eq!(came.lock().unwrap()[3..], ["0.13"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn going_back_from_an_update_is_told_too() {
+        let root = root("undone");
+        let (to, came) = collector(&[COUNTED; 4]);
+        for (day, version) in [(0, "0.11"), (1, "0.12"), (1, "0.11"), (2, "0.13")] {
+            run(&mut started(&root, &to, tuesday(day)), tuesday(day), 10, version);
+        }
+        assert_eq!(*came.lock().unwrap(), ["0.11", "0.11>0.12", "0.12>0.11", "0.11>0.13"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_version_that_did_not_say_what_it_was_counted_as_is_the_one_before() {
+        // As the versions up to 0.1.2 leave it, and as one of them leaves it
+        // that an update was undone to.
+        for (at, kept) in [None, Some("2027-W01 0.12")].into_iter().enumerate() {
+            let root = root(&format!("before-{at}"));
+            fs::write(root.join(REPORTED), "2027-W02").unwrap();
+            if let Some(kept) = kept {
+                fs::write(root.join(COUNTED_AS), kept).unwrap();
+            }
+            let (to, came) = collector(&[COUNTED; 2]);
+            // With no version before this one, there is nothing to tell.
+            run(&mut started(&root, &to, tuesday(0)), tuesday(0), 10, "0.13");
+            assert!(came.lock().unwrap().is_empty());
+            std::os::unix::fs::symlink("versions/0.11+20270112080000", root.join("previous")).unwrap();
+            run(&mut started(&root, &to, tuesday(0)), tuesday(0), 10, "0.13");
+            run(&mut started(&root, &to, tuesday(1)), tuesday(1), 10, "0.13");
+            assert_eq!(*came.lock().unwrap(), ["0.11>0.13"]);
+            assert_eq!(kept_under(&root), ["2027-W02", "2027-W02 0.13"]);
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_update_that_did_not_arrive_is_told_again_but_only_in_its_week() {
+        let root = root("late");
+        let old = || {
+            fs::write(root.join(REPORTED), "2027-W02").unwrap();
+            fs::write(root.join(COUNTED_AS), "2027-W02 0.11").unwrap();
+        };
+        // No network, and then a collector that will not have it.
+        old();
+        let nowhere = format!("http://{}/v1/report", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
+        let mut reports = started(&root, &nowhere, tuesday(0));
+        assert_eq!(run(&mut reports, tuesday(0), 20, "0.12"), [3, 4, 6, 10, 18, 34]);
+        assert_eq!(kept_under(&root), ["2027-W02", "2027-W02 0.11"], "still to be told");
+        let (to, came) = collector(&[REFUSED, COUNTED, COUNTED]);
+        reports.to = Some(to.clone());
+        run(&mut reports, tuesday(1), 600, "0.12");
+        assert_eq!(*came.lock().unwrap(), ["0.11>0.12"]);
+        assert_eq!(kept_under(&root), ["2027-W02", "2027-W02 0.11"], "still to be told");
+        run(&mut reports, tuesday(2), 600, "0.12");
+        assert_eq!(*came.lock().unwrap(), ["0.11>0.12"; 2]);
+        assert_eq!(kept_under(&root), ["2027-W02", "2027-W02 0.12"]);
+        // The week is over before it could be told: the report says it. The
+        // new week's first hour has neither.
+        old();
+        let monday = tuesday(6) - Duration::from_secs(8 * 3600);
+        let mut reports = started(&root, &to, monday - FIRST);
+        assert!(run(&mut reports, monday, 59, "0.12").is_empty());
+        run(&mut reports, monday + EDGE, 10, "0.12");
+        assert_eq!(came.lock().unwrap()[2..], ["0.12"]);
+        // One that may have arrived is not told again.
+        let (to, came) = collector(&[""]);
+        let mut reports = started(&root, &to, tuesday(8));
+        run(&mut reports, tuesday(8), 600, "0.13");
+        run(&mut started(&root, &to, tuesday(9)), tuesday(9), 600, "0.13");
+        assert_eq!(*came.lock().unwrap(), ["0.12>0.13"]);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -592,8 +746,8 @@ mod tests {
         let (to, came) = collector(&[COUNTED; 2]);
         let mut reports = started(&root, &to, tuesday(0));
         for look in 0..100 {
-            reports.send_due(tuesday(0) + look * LOOK, || RIGHT, || None);
-            reports.send_due(tuesday(1) + look * LOOK, || WRONG, || Some("0.11".into()));
+            reports.send_due(tuesday(0) + look * LOOK, || RIGHT, |_| None);
+            reports.send_due(tuesday(1) + look * LOOK, || WRONG, |_| Some("0.11".into()));
         }
         assert!(reports.under_way.is_none() && came.lock().unwrap().is_empty());
         assert!(!root.join(REPORTED).exists(), "the week is still to be reported");
@@ -623,8 +777,8 @@ mod tests {
         let mut reports = started(&root, &to, tuesday(0));
         // Two looks are a minute.
         assert_eq!(run(&mut reports, tuesday(0), 200, "0.11"), [3, 4, 6, 10, 18, 34, 66, 130, 250, 370]);
-        assert!(!root.join(REPORTED).exists(), "the week is still to be reported");
-        assert_eq!(reports.week, None);
+        assert!(!root.join(REPORTED).exists() && !root.join(COUNTED_AS).exists(), "the week is still to be reported");
+        assert_eq!(reports.counted, Counted::default());
         let (to, came) = collector(&[COUNTED; 2]);
         reports.to = Some(to);
         assert_eq!(run(&mut reports, tuesday(1), 200, "0.11"), [0]);
@@ -906,14 +1060,15 @@ mod tests {
         reports.end(&mut app, || RIGHT);
         let (mut app, mut reports) = start();
         same(&mut app, ["\"2026-W52\"", "1", "1", "2"]);
-        reports.week = Some("2026-W53".into());
+        reports.counted.week = Some("2026-W53".into());
         reports.pass(&mut app, || RIGHT, seen(0, 0));
         same(&mut app, ["\"2026-W53\"", "1", "1", "2"]);
         fs::remove_dir_all(&root).unwrap();
     }
 
     /// Sends one report, as the player would, to the collector whose address
-    /// is in SONORA_POCKET_COLLECTOR_AT, and has it counted.
+    /// is in SONORA_POCKET_COLLECTOR_AT, and has it counted. Another player
+    /// is counted there as an earlier version, and then tells of its update.
     #[test]
     #[ignore]
     fn a_running_collector_counts_the_report() {
@@ -933,8 +1088,15 @@ mod tests {
         let (news, _) = reports.under_way.take().expect("a report on its way");
         assert_eq!(news.recv().unwrap(), Sent::Counted);
         // Counted for certain: the collector says so to the same report.
-        assert_eq!(send(&to, &report), Sent::Counted);
+        assert_eq!(send(&to, &report.replace(VERSION, "0.0.9")), Sent::Counted);
         assert_eq!(send(&to, r#"{"app":"nothing"}"#), Sent::Refused);
+        fs::write(root.join(COUNTED_AS), format!("{} 0.0.9", week_of(SystemTime::now()))).unwrap();
+        let mut reports = Reports::start(&root, &mut app);
+        reports.next = SystemTime::now();
+        reports.pass(&mut app, || RIGHT, Seen { used: Instant::now(), draining: None, backend_crashes: 0 });
+        let (news, _) = reports.under_way.take().expect("an update on its way");
+        assert_eq!(news.recv().unwrap(), Sent::Counted);
+        assert!(app.usage_update("2020-W01", "0.0.9").is_some_and(|update| send(&to, &update) == Sent::Refused), "a week long over");
         fs::remove_dir_all(&root).unwrap();
     }
 }

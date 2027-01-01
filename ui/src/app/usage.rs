@@ -6,7 +6,9 @@
 //!
 //! `usage_facts` is the only list of what is sent. The report is made from
 //! it, and so is What Gets Sent?, a line for each, so the page cannot leave
-//! out something the player sends.
+//! out something the player sends. The one thing besides is the version this
+//! player was counted as, which it tells of after an update (`usage_update`),
+//! and the page says so.
 //!
 //! The question is put once. It opens by itself, as the offer of a new
 //! version does, and is guarded the same way (`offer.rs`): it waits until
@@ -15,7 +17,7 @@
 //!
 //! Nothing here reaches the network or the disk. The host keeps `Usage` from
 //! one start to the next, and sends `usage_report` when the owner says yes
-//! and once a week from then on.
+//! and once a week from then on, and `usage_update` after an update.
 
 use std::collections::BTreeMap;
 
@@ -236,6 +238,15 @@ impl App {
         Some(Value::Object(report).to_string())
     }
 
+    /// What to send after an update in a week that has had its report, if
+    /// the owner lets this player be counted: the version it was counted as,
+    /// and the one it has now. The server moves one player from that
+    /// version's total to this one's, where a second report would count this
+    /// player twice.
+    pub fn usage_update(&self, week: &str, was: &str) -> Option<String> {
+        self.usage_shared().then(|| json!({ "app": APP, "week": week, "was": was, "version": VERSION }).to_string())
+    }
+
     /// Everything a report says of this player.
     fn usage_facts(&self) -> Vec<Fact> {
         let t = |key| self.t(key);
@@ -315,11 +326,11 @@ impl App {
     }
 
     /// What Gets Sent?: every fact of the report on a line of its own, then
-    /// the country, which the server adds.
+    /// what goes after an update, and the country, which the server adds.
     pub(super) fn usage_sent(&self) -> String {
         let facts = self.usage_facts().into_iter().map(|fact| format!("{}: {}", fact.name, fact.shown));
-        let country = format!("{}: {}", self.t(Key::UsageCountry), self.t(Key::UsageCountrySay));
-        std::iter::once(self.t(Key::UsageHow).to_owned()).chain(facts).chain([country, self.t(Key::UsageLog).to_owned()]).collect::<Vec<_>>().join("\n")
+        let besides = [(Key::UsageUpdated, Key::SayUsageUpdated), (Key::UsageCountry, Key::UsageCountrySay)].map(|(name, says)| format!("{}: {}", self.t(name), self.t(says)));
+        std::iter::once(self.t(Key::UsageHow).to_owned()).chain(facts).chain(besides).chain([self.t(Key::UsageLog).to_owned()]).collect::<Vec<_>>().join("\n")
     }
 
     /// The row in Advanced Settings, where there are statistics at all.
@@ -524,6 +535,12 @@ mod tests {
         serde_json::from_str(&app.usage_report().expect("a report")).unwrap()
     }
 
+    /// The lines of What Gets Sent? that are facts of the report: all but
+    /// the first and the last three.
+    fn facts<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+        lines[1..lines.len() - 3].to_vec()
+    }
+
     /// The rows of the page in front.
     fn rows(app: &App) -> Vec<String> {
         app.row_titles().split_off(1)
@@ -701,7 +718,7 @@ mod tests {
         let words = app.prose(list);
         let lines: Vec<&str> = words.lines().collect();
         assert_eq!(
-            lines[1..lines.len() - 2],
+            facts(&lines),
             [
                 "Player: Test player",
                 &format!("Sonora Pocket: {VERSION}"),
@@ -722,7 +739,8 @@ mod tests {
             ]
         );
         // As many as the report holds, less the app's own name.
-        assert_eq!(report(&app).as_object().unwrap().len() - 1, lines.len() - 3);
+        assert_eq!(report(&app).as_object().unwrap().len() - 1, facts(&lines).len());
+        assert!(lines[lines.len() - 3].starts_with("After an update: The player also sends the version it had"));
         assert!(lines[lines.len() - 2].starts_with("Country: The player doesn't send this."));
         assert!(!app.usage_report().unwrap().contains("ountry"));
         // Without a day to give, it says so.
@@ -733,6 +751,17 @@ mod tests {
         app.set_reported(None);
         assert_eq!(report(&app)["last_report"], "none");
         assert!(app.usage_sent().contains("Week of last report: None yet"));
+    }
+
+    #[test]
+    fn after_an_update_only_the_two_versions_are_told() {
+        let mut app = sharing();
+        let update: Value = serde_json::from_str(&app.usage_update("2027-W02", "0.0.9").unwrap()).unwrap();
+        assert_eq!(update, json!({ "app": "pocket", "week": "2027-W02", "was": "0.0.9", "version": VERSION }));
+        app.usage_answer(false);
+        assert_eq!(app.usage_update("2027-W02", "0.0.9"), None);
+        // Nor before there is an answer.
+        assert_eq!(started(Usage::default(), true).usage_update("2027-W02", "0.0.9"), None);
     }
 
     #[test]
@@ -816,7 +845,7 @@ mod tests {
                 }
                 let words = app.usage_sent();
                 let lines: Vec<&str> = words.lines().collect();
-                over.extend(lines[1..lines.len() - 2].iter().map(|line| {
+                over.extend(facts(&lines).into_iter().map(|line| {
                     // Chinese, Japanese, and Korean letters come from the
                     // player's own fonts, and are as wide as they are tall.
                     let (square, others): (String, String) = line.chars().partition(|c| *c >= '\u{2e80}');
