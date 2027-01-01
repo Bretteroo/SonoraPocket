@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Where the wheel is as the page under it changes by itself.
+//! Where the wheel is as the page under it changes by itself, and where Back
+//! held at Home puts it.
 
 use super::*;
 use crate::model::State;
@@ -140,4 +141,97 @@ fn a_row_that_waits_gives_way_to_what_came() {
     assert_eq!(on(&list), "Box");
     list.renew(Vec::new());
     assert_eq!(on(&list), "");
+}
+
+/// The household with these rooms playing, and no others.
+fn playing(names: &[&str]) -> State {
+    let mut state = sample::state();
+    for zone in &mut state.zones {
+        let plays = names.contains(&zone.name.as_str());
+        zone.transport.state = if plays { "PLAYING" } else { "PAUSED_PLAYBACK" }.into();
+        zone.transport.is_playing = plays;
+    }
+    state
+}
+
+#[test]
+fn back_held_at_home_goes_to_the_first_room_that_plays() {
+    let mut app = app();
+    let house = || playing(&["Hall", "Studio"]);
+    told(&mut app, house());
+    for from in ["Settings", "Studio", "Study", "Den", "Gym + Loft"] {
+        focus(&mut app, from);
+        (app.take_sounds(), app.take_requests());
+        app.input(Input::Home);
+        assert_eq!(at_home(&app), both("Hall"), "from {from}, and in hand at once");
+        assert!(app.ring_shown());
+        assert_eq!(app.take_sounds(), [crate::sound::Sound::Key]);
+        assert!(posts(&mut app).is_empty(), "no speaker hears of it");
+        // The speakers' next word leaves it there.
+        told(&mut app, house());
+        assert_eq!(at_home(&app), both("Hall"));
+    }
+    // Groups come first in the list.
+    told(&mut app, playing(&["Gym", "Loft", "Hall"]));
+    keys(&mut app, &[Input::Home]);
+    assert_eq!(at_home(&app), ("Gym + Loft".into(), "Gym".into()));
+    // A room chosen so is the one to come back to.
+    assert_eq!(app.settings().room_name, "Gym");
+}
+
+#[test]
+fn with_two_rings_the_first_room_that_plays_is_the_lists_first_too() {
+    let mut app = ring_app(true);
+    assert_eq!(&titles(&app)[..3], ["S1", "Porch", "Garage"]);
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Home]);
+    assert_eq!(at_home(&app), both("Porch"));
+}
+
+#[test]
+fn back_held_at_home_does_nothing_where_there_is_no_room_to_go_to() {
+    let mut silent = playing(&["Hall"]);
+    let hall = silent.zones.iter_mut().find(|z| z.name == "Hall").unwrap();
+    (hall.transport.source, hall.transport.tv_signal) = ("tv".into(), Some(false));
+    // None plays, a soundbar has the TV on without a sound, or the wheel is on
+    // the first that plays already.
+    for (house, rows) in [(playing(&[]), ["Porch", "Settings"]), (silent, ["Porch", "Settings"]), (playing(&["Porch", "Study"]), ["Porch"; 2])] {
+        for row in rows {
+            let mut app = app();
+            app.settings.haptics = "strong".into();
+            told(&mut app, house.clone());
+            focus(&mut app, row);
+            let before = at_home(&app);
+            (app.take_sounds(), app.take_host_actions(), app.take_requests());
+            keys(&mut app, &[Input::Home]);
+            assert_eq!(at_home(&app), before);
+            assert!(app.ring_shown(), "no page opens");
+            assert!(app.take_sounds().is_empty() && app.take_host_actions().is_empty() && app.take_requests().is_empty(), "neither heard nor felt");
+        }
+    }
+}
+
+#[test]
+fn back_held_on_a_page_goes_home_and_leaves_the_wheel_where_it_is() {
+    let mut app = app();
+    told(&mut app, playing(&["Hall"]));
+    focus(&mut app, "Settings");
+    keys(&mut app, &[Input::Select, Input::Home]);
+    assert!(app.ring_shown());
+    assert_eq!(at_home(&app).0, "Settings");
+    keys(&mut app, &[Input::Home]);
+    assert_eq!(at_home(&app), both("Hall"));
+}
+
+#[test]
+fn the_volume_bar_goes_as_back_held_at_home_moves_the_wheel() {
+    let mut app = app();
+    told(&mut app, playing(&["Hall"]));
+    focus(&mut app, "Porch");
+    keys(&mut app, &[Input::VolumeUp, Input::Home]);
+    assert_eq!(at_home(&app), both("Hall"));
+    assert!(posts(&mut app).iter().all(|(path, _)| path.contains("SAMPLE04")), "the Porch's volume");
+    keys(&mut app, &[Input::WheelClockwise]);
+    assert_eq!(at_home(&app).0, "Porch", "the wheel turns the list again");
+    assert!(posts(&mut app).is_empty(), "and not the volume of the room it came to");
 }

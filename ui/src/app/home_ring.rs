@@ -183,6 +183,37 @@ impl App {
         dirty
     }
 
+    /// Where Back goes when it is held at Home: to the first row whose room
+    /// or group plays. None if there is none, or the wheel is on it.
+    fn row_that_plays(&self) -> Option<usize> {
+        let Screen::List(list) = self.top() else { return None };
+        list.entries.iter().position(|row| row.mark == Mark::Playing).filter(|at| *at != list.drum.focus())
+    }
+
+    /// Back held at Home would go nowhere. It does nothing at all then, so it
+    /// is neither heard nor felt.
+    pub(super) fn home_stays(&self) -> bool {
+        self.ring_shown() && !self.locked && !self.reach_shown() && !self.connecting_shown() && self.row_that_plays().is_none()
+    }
+
+    /// Put the wheel on that row, with its room in hand from then on. The
+    /// volume bar goes, since it was for the room before.
+    pub(super) fn go_to_playing(&mut self) {
+        let Some(at) = self.row_that_plays() else { return };
+        let Some(Screen::List(list)) = self.stack.last_mut() else { return };
+        let was = list.drum.focus();
+        list.glide(at);
+        let Some(Action::Room(uuid)) = list.focused().map(|row| row.action.clone()) else { return };
+        if let Some(engine) = &mut self.motion {
+            engine.pass(at as i32 - was as i32);
+        }
+        if self.controlled().is_none_or(|room| room.uuid != uuid) {
+            self.set_room(uuid);
+        }
+        self.volume_shown = 0.0;
+        self.dirty = true;
+    }
+
     /// The cover the ring wants: the room in view's.
     pub(super) fn ring_art(&self) -> Vec<String> {
         if !self.ring_shown() || house_glyph(&self.ring_focus()).is_some() {

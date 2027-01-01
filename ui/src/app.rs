@@ -9139,6 +9139,9 @@ impl App {
     }
 
     pub fn input(&mut self, input: Input) {
+        if input == Input::Home && self.home_stays() {
+            return self.touched();
+        }
         // A button press ticks the motor; the wheel's steps and the game's
         // keys do not, nor any key that a locked controller or one out of
         // reach of its speakers does nothing with, and the power key has its
@@ -9586,20 +9589,9 @@ impl App {
             Input::VolumeUp => return self.change_volume(KEY_VOLUME_STEP),
             Input::VolumeDown => return self.change_volume(-KEY_VOLUME_STEP),
             Input::PlayPause | Input::Next | Input::Previous => return self.transport(input),
-            // At Home with nothing over it, Home opens Now Playing of the
-            // room the wheel is on, if that room is playing.
-            Input::Home if self.stack.len() == 1 => {
-                let Screen::List(list) = self.top() else { return };
-                if let Some(Action::Room(uuid)) = list.focused().map(|e| e.action.clone()) {
-                    if self.zone(&uuid).is_some_and(|z| z.transport.is_playing) {
-                        if self.controlled().is_none_or(|z| z.uuid != uuid) {
-                            self.set_room(uuid);
-                        }
-                        self.stack.push(Screen::Now);
-                    }
-                }
-                return;
-            }
+            // At Home already, it goes to the first room that plays, where
+            // CR300's key opens Now Playing of the room the wheel is on.
+            Input::Home if self.stack.len() == 1 => return self.go_to_playing(),
             Input::Home => {
                 if self.scene_form.is_some() {
                     self.scene_close();

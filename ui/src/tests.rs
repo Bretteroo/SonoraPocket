@@ -4358,10 +4358,11 @@ fn the_room_that_was_chosen_is_in_hand_again_once_it_is_there() {
     app.input(Input::WheelClockwise);
     app.input(Input::WheelCounterclockwise);
     rest(&mut app);
+    // (It is the first that plays, so there is nowhere for this to go.)
     keys(&mut app, &[Input::Home]);
-    assert!(matches!(app.top(), Screen::Now));
+    assert_eq!(in_hand(&app), other);
     show(&mut app, true);
-    assert_eq!(app.room, STUDY);
+    assert_eq!(in_hand(&app), "Study");
 
     // A room that the wheel comes to rest on is chosen.
     let mut app = start(STUDY);
