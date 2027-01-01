@@ -77,7 +77,9 @@ echo "== the app archive"
 app="$work/app"
 mkdir -p "$app/app"
 cp "$program" "$app/sonora-pocket"
-cp -r "$top/sonora-src/app/backend" "$top/sonora-src/app/themes" "$top/sonora-src/app/pyproject.toml" "$app/app/"
+# Sonora's themes stay out. They are for a browser, the backend never opens
+# them, and they would be nearly half of this archive.
+cp -r "$top/sonora-src/app/backend" "$top/sonora-src/app/pyproject.toml" "$app/app/"
 # Bytecode left beside the source by this computer's own Python is not
 # the player's.
 find "$app/app" -name __pycache__ -prune -exec rm -rf {} +
@@ -120,7 +122,11 @@ tar -C "$runtime" -xzf "$cache/dl/$PY_FILE"
 # Parts of Python the backend never uses.
 lib="$runtime/python/lib/python3.13"
 rm -rf "$lib/idlelib" "$lib/ensurepip" "$lib/tkinter" "$lib/turtledemo" "$lib/pydoc_data" "$lib/test" "$lib/site-packages"/* \
-    "$runtime/python/share" "$runtime/python/include" "$runtime/python/lib/pkgconfig" "$runtime/python/lib/tcl"* "$runtime/python/lib/tk"* "$runtime/python/lib/itcl"* "$runtime/python/lib/thread"*
+    "$runtime/python/share" "$runtime/python/include" "$runtime/python/lib/pkgconfig" "$runtime/python/lib/tcl"* "$runtime/python/lib/tk"* "$runtime/python/lib/itcl"* "$runtime/python/lib/thread"* \
+    "$runtime/python/lib/libtcl"* "$runtime/python/lib/libtk"* "$lib/lib-dynload/_tkinter".*
+# Python as a library, for programs that have it built in. The python3
+# program doesn't load it, and no package may ask for it.
+rm -f "$runtime/python/lib/libpython3"*
 find "$runtime/python" -name '*.a' -delete
 grep -v '^#' "$top/devices/$device/requirements.txt" | grep . | while read -r pin _; do
     pkg=$(printf %s "${pin%%==*}" | tr '-' '_'); ver=${pin##*==}
@@ -131,6 +137,9 @@ done
 # What the player adds that has no published build for it.
 if command -v runtime_extras >/dev/null 2>&1; then
     runtime_extras "$runtime/site" "$(host_python)"
+fi
+if find "$runtime" -type f -name '*.so*' -exec readelf -d {} + 2>/dev/null | grep -E 'NEEDED.*lib(python3|tcl|tk)'; then
+    echo "something in the runtime needs a library that was left out" >&2; exit 1
 fi
 compile_bytecode "$runtime/site" "$runtime/python/lib/python3.13"
 printf '%s\n' "$RUNTIME_ID" > "$runtime/RUNTIME"
