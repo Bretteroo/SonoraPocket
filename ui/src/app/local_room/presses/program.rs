@@ -43,7 +43,7 @@ impl Room {
     pub(super) fn tuned(first: &Value) -> Room {
         let mut room = Room::begun("NORMAL", 0);
         room.app.now_utc = 1_000_000;
-        room.press("source", r#"{"uri":"x-sonosapi-radio:st%3a7?sid=9","title":"Harbor Mix"}"#);
+        room.press("source", r#"{"uri":"x-sonosapi-radio:st%3a7?sid=9","title":"Harbor Mix","art":"http://example.invalid/mix.png"}"#);
         room.reply(0, first);
         room.forget();
         room
@@ -67,6 +67,35 @@ impl Room {
     pub(super) fn goes_over(&mut self) {
         self.app.local_went_on();
         self.settle();
+    }
+
+    /// So many seconds go by.
+    fn waits(&mut self, seconds: i64) {
+        self.later(seconds);
+        self.app.tick(0.05);
+        self.settle();
+    }
+
+    /// Who plays what the room shows, from which album, and its picture.
+    fn credits(&self) -> [&str; 3] {
+        let t = &self.app.controlled().unwrap().transport;
+        [&t.artist, &t.album, &t.album_art_uri]
+    }
+
+    /// The app has started again, so many seconds after the station began.
+    fn started_again(self, seconds: i64) -> Room {
+        let Room { mut app, .. } = self;
+        app.local_leaving();
+        let saved = serde_json::to_string(app.settings()).unwrap();
+        let mut app = App::new(serde_json::from_str(&saved).unwrap(), crate::device::TEST);
+        app.set_local_player();
+        app.set_room(LOCAL_UUID.to_owned());
+        app.set_clock(1_000_000 + seconds);
+        app.local_resume();
+        let mut room = Room { app, heard: Vec::new(), sent: Vec::new(), out: Vec::new(), ..Room::begun("NORMAL", 0) };
+        room.waits(0);
+        room.forget();
+        room
     }
 
     /// What the station was asked: why, and from which of its songs on.
@@ -278,7 +307,7 @@ fn after_a_long_pause_the_service_says_where_to_go_on() {
     assert_eq!((room.sent.len(), &room.out[..]), (0, &[LocalOut::Resume][..]), "a short pause is nobody else's business");
     // The station has moved on.
     let mut room = paused(6);
-    room.is("Tune 1", COMING, "");
+    room.is("Harbor Mix", COMING, "");
     assert_eq!((room.whys(), room.out.len()), (vec!["why=resume&at=i1"], 0));
     room.next();
     assert_eq!(room.sent.len(), 1, "there is nothing to skip yet");
@@ -308,19 +337,156 @@ fn after_a_long_pause_the_service_says_where_to_go_on() {
     // It will not have it played on.
     let mut room = paused(6);
     room.reply(0, &json!({ "url": "", "reason": "stream-limit", "service": "Harbor Music", "session": "P" }));
-    room.is("Tune 1", PAUSED, "");
+    room.is("Harbor Mix", STOPPED, "");
     assert!(room.out.is_empty() && !room.told().is_empty());
+    room.play();
+    assert_eq!((room.whys(), room.out.len()), (vec!["why=resume&at=i1"; 2], 0), "and is asked again");
     // Paused again in the meantime, it stays so, and the pause counts from
     // there.
     let mut room = paused(6);
     room.pause();
-    room.is("Tune 1", PAUSED, "");
+    room.is("Harbor Mix", STOPPED, "");
+    room.play();
+    room.is("Harbor Mix", COMING, "");
+    assert!(!room.sounds() && room.sent.len() == 1, "the song is not heard under the name of its station");
+    room.pause();
     room.reply(0, &same);
     room.is("Tune 1", PAUSED, "");
     room.forget();
     room.later(4);
     room.play();
     assert_eq!((room.sent.len(), &room.out[..]), (0, &[LocalOut::Resume][..]));
+}
+
+/// Song 1, with all that is said of a song, of a station that keeps its place
+/// for five seconds.
+fn kept_shortly() -> Room {
+    let track = json!({ "title": "Tune 1", "artist": "The Gulls", "album": "Low Tide", "art": "http://example.invalid/1.jpg", "id": "t1", "duration": 200 });
+    let mut room = Room::tuned(&tune_with(1, json!({ "pause": 5, "back": true, "seek": true }), json!({ "track": track, "service": "Harbor Music", "sid": 9 })));
+    room.hears(50.0, 200.0);
+    room
+}
+
+const SONG: [&str; 3] = ["The Gulls", "Low Tide", "http://example.invalid/1.jpg"];
+const STATION: [&str; 3] = ["", "", "http://example.invalid/mix.png"];
+
+#[test]
+fn after_a_long_pause_the_station_is_all_there_is_to_show() {
+    let mut room = kept_shortly();
+    assert_eq!((room.app.local_lapses_in(), room.keys()), (None, [true; 5]));
+    room.pause();
+    room.forget();
+    assert_eq!(room.app.local_lapses_in(), Some(6.0), "it wakes up for it");
+    room.waits(5);
+    room.is("Tune 1", PAUSED, "its place is kept for so long");
+    room.waits(1);
+    room.is("Harbor Mix", STOPPED, "");
+    assert_eq!((room.credits(), room.playing_time()), (STATION, (0.0, "0:00:00".to_owned())));
+    assert_eq!((room.app.local_lapses_in(), room.app.local_rating_path(), room.keys()), (None, None, [false; 5]));
+    // What is still said of the song is not said of the station.
+    room.app.local_says_length(201.0);
+    room.next();
+    room.previous();
+    room.stop();
+    room.waits(3600);
+    room.is("Harbor Mix", STOPPED, "");
+    assert_eq!((room.credits(), room.playing_time()), (STATION, (0.0, "0:00:00".to_owned())));
+    assert_eq!((room.sent.len(), room.out.len()), (0, 0), "and only Play does anything");
+    room.play();
+    room.is("Harbor Mix", COMING, "until its service has said where to go on from");
+    assert_eq!(room.whys(), ["why=resume&at=i1"]);
+    room.reply(0, &tune(1, json!({ "same": true, "pause": 5 })));
+    room.is("Tune 1", PLAYS, "");
+    assert_eq!((room.credits(), room.playing_time().0, &room.out[..]), (SONG, 50.0, &[LocalOut::Resume][..]));
+    assert!(room.app.local_rating_path().is_some());
+    // Lost in the pause, it is asked for anew, and goes on from its place.
+    let mut room = kept_shortly();
+    room.pause();
+    room.app.local_ended(true);
+    room.waits(6);
+    room.is("Harbor Mix", STOPPED, "");
+    room.forget();
+    room.play();
+    room.is("Harbor Mix", COMING, "");
+    room.reply(0, &tune_with(1, json!({}), json!({ "url": "/p1-again" })));
+    room.is("Tune 1", PLAYS, "");
+    assert_eq!(room.out, [LocalOut::Play("/p1-again".into()), LocalOut::SeekTo(50.0)]);
+}
+
+#[test]
+fn a_station_without_a_picture_has_it_from_its_service() {
+    let lapsed = || {
+        let mut room = Room::begun("NORMAL", 0);
+        room.press("source", r#"{"uri":"x-sonosapi-radio:st%3a7?sid=9","title":"Harbor Mix"}"#);
+        room.reply(0, &tune_with(1, json!({ "pause": 5 }), json!({ "sid": 9 })));
+        room.pause();
+        room.forget();
+        room.waits(6);
+        room.is("Harbor Mix", STOPPED, "");
+        assert!(room.asked()[0].starts_with("/api/stream/item-metadata?sid=9&item=st%3A7&zone="), "{:?}", room.asked());
+        room
+    };
+    let known = json!({ "title": "Harbor Mix", "art": "http://example.invalid/mix.png" });
+    let mut room = lapsed();
+    room.reply(0, &known);
+    assert_eq!(room.credits(), STATION);
+    room.waits(60);
+    assert_eq!((room.sent.len(), room.started_again(600).credits()), (1, STATION), "and it is kept");
+    // Nobody is told of a service that doesn't say.
+    let mut room = lapsed();
+    room.unknown(0);
+    room.is("Harbor Mix", STOPPED, "");
+    assert_eq!(room.credits()[2], "");
+    assert_eq!(room.told(), "");
+    // What is said once the song is back is not said of the song.
+    let mut room = lapsed();
+    room.play();
+    room.reply(1, &tune_with(1, json!({ "same": true, "pause": 5 }), json!({ "sid": 9 })));
+    room.reply(0, &known);
+    room.is("Tune 1", PLAYS, "");
+    assert_eq!(room.credits()[2], "");
+}
+
+#[test]
+fn a_song_stays_where_nothing_ends_its_pause() {
+    // Stopped by hand, it stays as on a speaker; and a station may set no time.
+    let mut room = kept_shortly();
+    room.stop();
+    room.waits(3600);
+    room.is("Tune 1", PAUSED, "");
+    assert_eq!(room.credits(), SONG);
+    let mut room = Room::tuned(&tune(1, json!({})));
+    room.pause();
+    room.waits(3600);
+    room.is("Tune 1", PAUSED, "");
+}
+
+#[test]
+fn a_remembered_station_has_no_song_once_its_time_is_over() {
+    let paused = || {
+        let mut room = kept_shortly();
+        room.pause();
+        room
+    };
+    let mut room = paused().started_again(3);
+    room.is("Tune 1", PAUSED, "");
+    assert_eq!(room.app.local_lapses_in(), Some(3.0));
+    room.waits(3);
+    room.is("Harbor Mix", STOPPED, "");
+    let room = paused().started_again(600);
+    room.is("Harbor Mix", STOPPED, "");
+    let mut room = room.started_again(1200);
+    room.is("Harbor Mix", STOPPED, "and so it is the next time");
+    assert_eq!((room.credits(), room.keys()), (STATION, [false; 5]));
+    room.next();
+    assert!(room.sent.is_empty());
+    room.play();
+    room.is("Harbor Mix", COMING, "");
+    assert!(room.asked()[0].starts_with(SOURCE), "{:?}", room.asked());
+    // One that was playing is taken up again, and not let go of meanwhile.
+    let mut room = kept_shortly().started_again(20);
+    room.waits(60);
+    room.is("Tune 1", COMING, "");
 }
 
 #[test]

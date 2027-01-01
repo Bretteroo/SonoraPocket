@@ -6278,9 +6278,11 @@ impl App {
             How::AtEnd => (Key::AddedToQueue, songs.iter().map(|s| (s, END)).collect()),
         };
         // This player's own room has to know which speaker they were found
-        // through, though another may be in hand by the time they are sent.
-        let from = if self.is_local() { format!(",\"from_zone\":{}", json_string(&self.browse_room())) } else { String::new() };
-        let sent = sent.into_iter().map(|(song, extra)| sending::source_body(song, &format!("{extra}{from}"))).collect();
+        // through, though another may be in hand by the time they are sent, and
+        // the picture of their row: a favorite has none in its metadata.
+        let from = self.is_local().then(|| format!(",\"from_zone\":{}", json_string(&self.browse_room())));
+        let own = |song: &Item| from.as_ref().map(|from| format!("{from},\"art\":{}", json_string(&song.art))).unwrap_or_default();
+        let sent = sent.into_iter().map(|(song, extra)| sending::source_body(song, &format!("{extra}{}", own(song)))).collect();
         let words = strings::fill(self.t(key), &[("title", &item.title)]);
         self.send_music(press, sent, matches!(how, How::Now | How::Replace), words);
     }
@@ -11291,6 +11293,9 @@ impl App {
         }
         if let Some(left) = self.levels_wake() {
             sooner(left.max(0.0));
+        }
+        if let Some(left) = self.local_lapses_in() {
+            sooner(left);
         }
         if matches!(self.top(), Screen::Clock) || matches!(self.top(), Screen::List(l) if matches!(l.kind, Kind::AlarmsTimers(_)) && (self.sleep_left.is_some() || !self.sleep_all.is_empty() || self.local_sleep_left().is_some())) {
             sooner(0.25);

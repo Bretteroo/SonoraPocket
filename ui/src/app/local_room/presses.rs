@@ -219,6 +219,7 @@ impl Room {
 const PLAYS: &str = "PLAYING";
 const PAUSED: &str = "PAUSED_PLAYBACK";
 const COMING: &str = "TRANSITIONING";
+const STOPPED: &str = "STOPPED";
 
 #[test]
 fn of_two_songs_picked_the_last_one_plays() {

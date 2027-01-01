@@ -76,7 +76,7 @@ impl Onward {
 impl Local {
     /// What plays is a station's that has a say, and it has not been stopped.
     fn on_program(&self) -> bool {
-        self.program.is_some() && (self.held || self.playing || self.lost || self.cut_short())
+        self.program.is_some() && self.lapsed.is_none() && (self.held || self.playing || self.lost || self.cut_short())
     }
 
     /// Next does something on such a station.
@@ -88,13 +88,30 @@ impl Local {
     /// Next is kept from what plays: nothing is on its way that it could count
     /// from, and the station won't have this song skipped, or has been stopped.
     pub(super) fn keeps_on(&self) -> bool {
-        self.program.is_some() && self.awaited.as_ref().is_none_or(|awaited| awaited.early) && !self.skips()
+        (self.program.is_some() || self.lapsed.is_some()) && self.awaited.as_ref().is_none_or(|awaited| awaited.early) && !self.skips()
+    }
+
+    /// Until when its station keeps the place of the song, in UTC seconds,
+    /// where that is for a time only: from when it was paused, or from `now`.
+    pub(super) fn keeps_until(&self, now: i64) -> Option<i64> {
+        if self.url == REMEMBERED {
+            return self.until;
+        }
+        let allowed = self.program.as_ref().filter(|_| !self.radio_session.is_empty()).map_or(0.0, |program| program.pause);
+        (allowed > 0.0).then(|| self.paused_at.unwrap_or(now) + allowed.ceil() as i64)
     }
 
     /// It has been paused for longer than its station allows.
     pub(super) fn expired(&self, now: i64) -> bool {
-        let allowed = self.program.as_ref().map_or(0.0, |program| program.pause);
-        allowed > 0.0 && !self.radio_session.is_empty() && self.paused_at.is_some_and(|at| (now - at) as f32 > allowed)
+        self.lapsed.is_some() || (self.paused_at.is_some() && self.keeps_until(now).is_some_and(|until| now > until))
+    }
+
+    /// When the room lets go of a song that waits for Play, in UTC seconds.
+    /// (Not while it is still to go on by itself.)
+    fn lapses_at(&self) -> Option<i64> {
+        let waits = self.paused_at.is_some() || self.url == REMEMBERED;
+        let goes_on = self.playing || self.awaited.is_some() || self.cut.is_some() || self.resume.is_some();
+        self.keeps_until(0).filter(|_| waits && !goes_on && self.lapsed.is_none()).map(|until| until + 1)
     }
 
     /// Whether what the room has is heard.
@@ -233,9 +250,79 @@ impl App {
         self.local_take(answer, None, Begin::Already);
     }
 
+    /// What the room says of the song it has, also while it shows only the
+    /// station.
+    pub(super) fn local_song(&mut self) -> &mut model::Transport {
+        if self.local.as_ref().is_some_and(|local| local.lapsed.is_some()) {
+            return self.local.as_mut().and_then(|local| local.lapsed.as_deref_mut()).expect("looked for");
+        }
+        &mut self.local_zone().transport
+    }
+
+    /// The seconds until the room lets go of a song that waits for Play.
+    pub(in crate::app) fn local_lapses_in(&self) -> Option<f32> {
+        let at = self.local.as_ref()?.lapses_at()?;
+        Some((at - self.now_utc).max(0) as f32)
+    }
+
+    /// A song of a station waits for Play, and the station has kept its place
+    /// for as long as it does. A speaker lets go of the song then, and shows
+    /// the station by itself, stopped. So does this room, until the service
+    /// has said where to go on from.
+    pub(super) fn local_lapses(&mut self) {
+        let now = self.now_utc;
+        let Some(local) = self.local.as_ref().filter(|local| local.lapses_at().is_some_and(|at| now >= at)) else { return };
+        let (name, art) = (local.asked.title.clone(), local.asked.art.clone());
+        let t = &mut self.local_zone().transport;
+        let song = Box::new(t.clone());
+        (t.title, t.album_art_uri) = (name, art);
+        for of_the_song in [&mut t.artist, &mut t.album, &mut t.stream_content, &mut t.track_duration] {
+            of_the_song.clear();
+        }
+        (t.rel_time, t.position_age) = (clock(0.0), 0.0);
+        clear_format(t);
+        let pictured = !t.album_art_uri.is_empty();
+        let mut station = None;
+        if let Some(local) = &mut self.local {
+            local.lapsed = Some(song);
+            station = Some(crate::info::provider_id(&local.asked.uri));
+        }
+        self.local_mark(None);
+        self.local_remember();
+        // One begun from the page of its artist, say, came without a picture.
+        if let Some(path) = station.filter(|_| !pictured).and_then(|id| self.local_item_path(&id)) {
+            self.local_ask(path, Ask::Station);
+        }
+    }
+
+    /// Its service has said more of the station that is all the room shows.
+    pub(super) fn local_station_known(&mut self, said: &str) {
+        let Some(home) = self.local.as_ref().filter(|local| local.lapsed.is_some()).map(|local| local.home.clone()) else { return };
+        let said: serde_json::Value = serde_json::from_str(said).unwrap_or_default();
+        let art = self.whole_art(said["art"].as_str().unwrap_or("").to_owned(), &home);
+        if let Some(local) = &mut self.local {
+            local.asked.art = art.clone();
+        }
+        self.local_zone().transport.album_art_uri = art;
+        self.local_remember();
+    }
+
+    /// The room shows the song again that it had let go of, and nothing that
+    /// was asked about its station matters any more.
+    pub(super) fn local_has_its_song(&mut self) {
+        if let Some(local) = &mut self.local {
+            local.tokens.retain(|_, ask| *ask != Ask::Station);
+        }
+        if let Some(song) = self.local.as_mut().and_then(|local| local.lapsed.take()) {
+            self.local_zone().transport = *song;
+        }
+    }
+
     /// Play, after a pause longer than the station allows: its service says
     /// where to go on from.
     pub(super) fn local_resumes(&mut self) {
+        // (A key may come before time is looked at, as after a sleep.)
+        self.local_lapses();
         let Some(local) = &mut self.local else { return };
         local.want(Awaited { shown: true, resumes: true, ..Awaited::default() });
         self.local_do(Asked { step: Step::Next, why: Onward::Resumed, again: false });
@@ -253,19 +340,20 @@ impl App {
         }
         let refused = said && answer.url.is_empty() && !matches!(answer.reason.as_str(), "" | "ended");
         let awaited = self.local_came_to_nothing();
-        // (Play may have been pressed again since.)
-        if let Some(local) = self.local.as_mut().filter(|local| local.held && !local.playing) {
-            if awaited.paused || refused {
+        if refused {
+            // The station is still all there is, and Play asks again.
+            return self.local_unplayed(&Unplayed { title: String::new(), reason: answer.reason, service: answer.service }, false);
+        }
+        self.local_has_its_song();
+        if let Some(local) = self.local.as_mut().filter(|local| local.held) {
+            if awaited.paused {
                 // The pause counts from here.
                 local.paused_at = Some(now);
             } else {
                 local.take_up();
             }
-            self.local_mark(None);
         }
-        if refused {
-            self.local_unplayed(&Unplayed { title: String::new(), reason: answer.reason, service: answer.service }, false);
-        }
+        self.local_mark(None);
     }
 
     /// The song of such a station that the room has is asked for again: by a
