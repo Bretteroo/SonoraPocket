@@ -1236,6 +1236,7 @@ impl App {
         // A station may keep a song from being skipped, moved within, or gone
         // back in.
         let program = local.program.is_some();
+        let unsaid = program && local.stated <= 0.0;
         let can_next = if program { local.skips() } else { station || fm || local.goes_on(local.place()) };
         let (may_seek, may_go_back) = local.program.as_ref().map_or((true, true), |program| (program.seek, program.back));
         let offset = local.offset;
@@ -1269,7 +1270,11 @@ impl App {
         let length = model::parse_time(&t.track_duration).unwrap_or(0.0);
         let song = loaded && (via_list || program || is_song(&asked));
         if song && length <= 0.0 {
-            t.track_duration = UNSAID.to_owned();
+            // A station that hands its songs over without one, as it does
+            // those it cuts in pieces, never says it. Its song is shown as
+            // on a speaker, which has none to tell of either: "Live", and
+            // the whole line lit while it plays.
+            t.track_duration = if unsaid { "0:00:00" } else { UNSAID }.to_owned();
         }
         let live = asked.starts_with("x-sonosapi-stream:") || (loaded && playing && length <= 0.0 && !song);
         t.can_pause = !live;

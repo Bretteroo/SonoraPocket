@@ -237,14 +237,23 @@ fn a_song_in_pieces_counts_as_one() {
     };
     let mut room = Room::tuned(&piece(1, false));
     room.hears(12.0, 20.0);
-    assert_eq!(room.playing_time(), (12.0, UNSAID.to_owned()), "no length is said, and a piece's is not the song's");
+    assert_eq!(room.playing_time(), (12.0, "0:00:00".to_owned()), "no length is said, and a piece's is not the song's");
+    let line = |room: &Room| {
+        let t = &room.app.controlled().unwrap().transport;
+        crate::now_lines::seek(t, 12.0, &room.app.say())
+    };
+    assert_eq!(line(&room), ("Live".to_owned(), "--:--".to_owned(), 1.0), "so it is shown as on a speaker, and seen to play");
     assert!(!room.app.controlled().unwrap().transport.can_seek);
     assert_eq!(room.whys(), ["why=early&at=i1"], "though the piece's own is known");
     room.reply(0, &piece(2, true));
     room.goes_over();
     room.is("High Tide", PLAYS, "");
     room.hears(5.0, 130.0);
-    assert_eq!(room.playing_time(), (25.0, UNSAID.to_owned()), "the second piece counts on from the first");
+    assert_eq!(room.playing_time(), (25.0, "0:00:00".to_owned()), "the second piece counts on from the first");
+    room.pause();
+    assert_eq!(line(&room).2, 0.0, "a pause is seen too");
+    room.play();
+    assert_eq!(line(&room).2, 1.0);
     room.forget();
     room.hears(125.0, 130.0);
     room.reply(0, &tune(3, json!({})));
