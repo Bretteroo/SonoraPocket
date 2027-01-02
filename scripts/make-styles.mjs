@@ -108,7 +108,7 @@ const CARRIED_OVER = {
   mainframe: 'a9931f6e48660f90', knotwork: '4039a4770e3caa80', rosewindow: 'ab75348968daee2d', harmonics: '1bfc36b11f4e4db9', impossible: 'ec18b2d7ac35f302',
   conservatory: '9a72fa97eef228dc', jellies: 'fa9eccd68808dc43', parasol: '3c411de435f3127e', earthrise: '229490700178616a', lanterns: '4f8b0569cffb1a3b',
   windowcat: '62e3a7e72b597699', nixie: '3b8602f43b975714', cloudnine: 'c5e2de005c890b34', cloudsea: '22b5baf5a8d6bce0',
-  loxodrome: '488d2486b6f948e1', chiffon: 'ac7641175e4f4cd3', rainrings: 'b19f754ec0f46eac', slotcanyon: '485aa5eb3d91b41d', inkwater: 'ce0acd6ddbda4180', fiberoptic: '4e8be86be9b60b58',
+  loxodrome: '488d2486b6f948e1', chiffon: 'ac7641175e4f4cd3', rainrings: 'b19f754ec0f46eac', slotcanyon: '485aa5eb3d91b41d', inkwater: 'ce0acd6ddbda4180', fiberoptic: '5f288136baaa6b50',
   loworbit: '0f00bada9953c1f2', silk: '60aa2361c00fb574',
 }
 /** Whether a program is the one it was carried over from, comments aside. */

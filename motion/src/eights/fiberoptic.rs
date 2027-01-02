@@ -15,54 +15,74 @@ pub const MARGIN: usize = 40;
 #[derive(Clone, Copy, Default)]
 pub struct Eight(pub [i16; 8]);
 
-/// Eight pieces of threads that go down more than across.
+/// Eight pieces of threads that go down more than across, through all of eight
+/// rows and well below the tops (`struct far` in the C, field for field).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct Steep {
+pub struct Far {
     pub across: [Eight; 2],
-    pub down: [Eight; 2],
-    pub lean: [Eight; 2],
     pub much: [Eight; 2],
+    pub aside: [Eight; 2],
+    pub more: [Eight; 2],
     pub bow: Eight,
-    pub on: Eight,
-    pub rows: Eight,
+    pub lean: Eight,
+    pub kind: Eight,
     pub whose: Eight,
 }
 
-/// Eight of those that go across.
+/// What `Far::kind` says: that there is one, whether its thread may end in these
+/// rows, in how many of them, less than eight, it is still in the socket, and
+/// whether it is on the way up from the foot.
+pub fn far_kind(ends: bool, within: i16, up: bool) -> i16 {
+    (if up { i16::MIN } else { 0 }) | within << 2 | (ends as i16) << 1 | 1
+}
+
+/// What is the thread's own, for where it is near its top (`struct thread`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Own {
+    pub sine: f32,
+    pub cosine: f32,
+    pub more: f32,
+}
+
+/// Eight of those that go across (`struct level`).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Level {
     pub across: [Eight; 2],
-    pub down: [Eight; 2],
     pub row: [Eight; 2],
     pub much: [Eight; 2],
+    pub aside: [Eight; 2],
+    pub falls: [Eight; 2],
     pub bow: Eight,
+    pub bows: Eight,
     pub lean: Eight,
     pub whose: Eight,
-    pub none: Eight,
 }
 
-/// Eight pieces that are the same in kind, whose numbers can be had one by one.
+/// Eight pieces that are the same in kind, and whose each of them is.
 pub trait Pieces: Copy + Default {
-    fn across(&self) -> &[Eight; 2];
-    fn whose(&self) -> &Eight;
+    fn whose(&mut self) -> &mut Eight;
 }
-impl Pieces for Steep {
-    fn across(&self) -> &[Eight; 2] {
-        &self.across
-    }
-    fn whose(&self) -> &Eight {
-        &self.whose
+impl Pieces for Far {
+    fn whose(&mut self) -> &mut Eight {
+        &mut self.whose
     }
 }
 impl Pieces for Level {
-    fn across(&self) -> &[Eight; 2] {
-        &self.across
+    fn whose(&mut self) -> &mut Eight {
+        &mut self.whose
     }
-    fn whose(&self) -> &Eight {
-        &self.whose
-    }
+}
+
+/// A piece of the nth thread, in the list it is for, and between how far across
+/// it ever is.
+pub struct Piece<P> {
+    pub list: u16,
+    pub whose: u16,
+    pub reach: [i16; 2],
+    pub of: P,
 }
 
 /// The pieces of every eight rows and each fan, one list after another.
@@ -70,6 +90,7 @@ pub struct Cut<T> {
     of: Vec<T>,
     reach: Vec<[i16; 2]>,
     from: Vec<i32>,
+    threads: usize,
 }
 
 #[repr(C)]
@@ -80,27 +101,27 @@ struct CutTold {
 }
 
 impl<T: Pieces> Cut<T> {
-    /// `pieces` are in the order they were found in, each with the list it is
-    /// for; `put` writes one to its place among eight.
-    pub fn new<P>(lists: usize, pieces: &[(u16, P)], put: impl Fn(&mut T, usize, &P)) -> Cut<T> {
+    /// `pieces` are in the order they were found in, and of so many threads;
+    /// `put` writes one to its place among eight.
+    pub fn new<P>(lists: usize, threads: usize, pieces: &[Piece<P>], put: impl Fn(&mut T, usize, &P)) -> Cut<T> {
         let mut from = vec![0i32; lists + 1];
-        for (list, _) in pieces {
-            from[*list as usize + 1] += 1;
+        for piece in pieces {
+            from[piece.list as usize + 1] += 1;
         }
         for n in 0..lists {
             from[n + 1] = from[n] + (from[n + 1] + 7) / 8;
         }
         let many = from[lists] as usize;
-        let mut cut = Cut { of: vec![T::default(); many], reach: vec![[i16::MAX, i16::MIN]; many], from };
+        let mut cut = Cut { of: vec![T::default(); many], reach: vec![[i16::MAX, i16::MIN]; many], from, threads };
         let mut used: Vec<i32> = cut.from.iter().map(|n| n * 8).collect();
-        for (list, piece) in pieces {
-            let (n, i) = (used[*list as usize] as usize / 8, used[*list as usize] as usize % 8);
-            used[*list as usize] += 1;
-            put(&mut cut.of[n], i, piece);
-            for end in 0..2 {
-                let at = cut.of[n].across()[end].0[i];
-                cut.reach[n] = [cut.reach[n][0].min(at), cut.reach[n][1].max(at)];
-            }
+        for piece in pieces {
+            let at = &mut used[piece.list as usize];
+            let (n, i) = (*at as usize / 8, *at as usize % 8);
+            *at += 1;
+            assert!((piece.whose as usize) < threads);
+            put(&mut cut.of[n], i, &piece.of);
+            cut.of[n].whose().0[i] = piece.whose as i16;
+            cut.reach[n] = [cut.reach[n][0].min(piece.reach[0]), cut.reach[n][1].max(piece.reach[1])];
         }
         cut
     }
@@ -108,10 +129,41 @@ impl<T: Pieces> Cut<T> {
     fn told(&self) -> CutTold {
         CutTold { of: self.of.as_ptr().cast(), reach: self.reach.as_ptr(), from: self.from.as_ptr() }
     }
+}
 
-    /// Whether all of them are of so many threads, in so many lists.
-    fn are_of(&self, threads: usize, lists: usize) -> bool {
-        self.from.len() == lists + 1 && self.of.iter().all(|of| of.whose().0.iter().all(|n| (0..threads as i32).contains(&(*n as i32))))
+/// The pieces that are worked out row by row, of every eight rows and each fan:
+/// whose each is, and in the lowest bit whether it is on the way up.
+pub struct Near {
+    of: Vec<u16>,
+    reach: Vec<[i16; 2]>,
+    from: Vec<i32>,
+    threads: usize,
+}
+
+impl Near {
+    /// `pieces` are in the order they were found in, and of so many threads.
+    pub fn new(lists: usize, threads: usize, pieces: &[Piece<bool>]) -> Near {
+        let mut from = vec![0i32; lists + 1];
+        for piece in pieces {
+            from[piece.list as usize + 1] += 1;
+        }
+        for n in 0..lists {
+            from[n + 1] += from[n];
+        }
+        let mut near = Near { of: vec![0; pieces.len()], reach: vec![[0; 2]; pieces.len()], from, threads };
+        let mut used = near.from.clone();
+        for piece in pieces {
+            let at = &mut used[piece.list as usize];
+            assert!((piece.whose as usize) < threads && threads < 1 << 15);
+            near.of[*at as usize] = piece.whose << 1 | piece.of as u16;
+            near.reach[*at as usize] = piece.reach;
+            *at += 1;
+        }
+        near
+    }
+
+    fn told(&self) -> CutTold {
+        CutTold { of: self.of.as_ptr().cast(), reach: self.reach.as_ptr(), from: self.from.as_ptr() }
     }
 }
 
@@ -130,6 +182,16 @@ pub struct Fan {
     pub less: i16,
     pub least: i16,
     pub most: i16,
+    pub down: i16,
+    pub across: f32,
+    pub row: f32,
+    pub sag: f32,
+    pub over: f32,
+    pub points: f32,
+    pub spreads: f32,
+    pub bends: f32,
+    pub flatness: f32,
+    pub socket: [f32; 2],
 }
 
 /// The end of a thread: where it is, in 32nds of a point, and the colors of
@@ -245,27 +307,31 @@ impl Ends {
 
 /// All threads of a song, cut into pieces for one place of the foot.
 pub struct Hung {
-    steep: Cut<Steep>,
+    far: Cut<Far>,
+    near: Near,
+    own: Vec<Own>,
     level: Cut<Level>,
     threads: usize,
     bands: usize,
 }
 
 impl Hung {
-    pub fn new(steep: Cut<Steep>, level: Cut<Level>, threads: usize, bands: usize) -> Hung {
-        assert!(steep.are_of(threads, FANS * bands) && level.are_of(threads, FANS * bands));
-        // (The rows a piece is in are among the eight it was listed for.)
-        assert!(steep.of.iter().all(|of| of.rows.0.iter().all(|rows| (rows >> 8) >= 0 && (rows >> 8) + (rows & 255) <= 8)));
-        Hung { steep, level, threads, bands }
+    pub fn new(own: Vec<Own>, far: Cut<Far>, near: Near, level: Cut<Level>, bands: usize) -> Hung {
+        let threads = own.len();
+        assert!([far.threads, near.threads, level.threads] == [threads; 3] && [far.from.len(), near.from.len(), level.from.len()] == [FANS * bands + 1; 3]);
+        Hung { own, far, near, level, threads, bands }
     }
 }
 
-/// Everything that eight rows are painted from.
+/// Everything that eight rows are painted from. Beside the color of each thread
+/// is how far it is bent, as 2 to the 18ths, and `rows` says in which row it
+/// ends, in 32nds, the last bit being whether that is past its top.
 pub struct Scene<'a> {
     pub tables: &'a Tables,
     pub fans: &'a [Fan; FANS],
     pub hung: &'a Hung,
     pub colors: &'a [[i16; 4]],
+    pub rows: &'a [i16],
     pub ends: &'a Ends,
 }
 
@@ -276,11 +342,11 @@ impl Scene<'_> {
         light.clear();
         light.resize(24 * apart(wide), 0);
         let which = self.ends.of(band);
-        assert!(band < self.hung.bands && self.colors.len() == self.hung.threads);
+        assert!(band < self.hung.bands && self.colors.len() == self.hung.threads && self.rows.len() == self.hung.threads);
         // SAFETY: the pieces are of threads that have a color, in rows that are
         // among these eight; it keeps to the points a row of light has; and
         // `which` are of these ends.
-        unsafe { sonora_fiberoptic_paint(self.tables, self.fans.as_ptr(), &self.hung.steep.told(), &self.hung.level.told(), self.colors.as_ptr().cast(), self.ends.all.as_ptr(), which.as_ptr(), which.len() as i32, band as i32, whole(wide) as i32, light.as_mut_ptr()) };
+        unsafe { sonora_fiberoptic_paint(self.tables, self.fans.as_ptr(), &self.hung.far.told(), &self.hung.near.told(), &self.hung.level.told(), self.hung.own.as_ptr(), self.colors.as_ptr().cast(), self.rows.as_ptr(), self.ends.all.as_ptr(), which.as_ptr(), which.len() as i32, band as i32, whole(wide) as i32, light.as_mut_ptr()) };
     }
 }
 
@@ -317,6 +383,6 @@ pub fn show(stage: &Stage, y: usize, scene: &Scene, light: &[i16], ground: &Grou
 }
 
 unsafe extern "C" {
-    fn sonora_fiberoptic_paint(t: *const Tables, fans: *const Fan, steep: *const CutTold, level: *const CutTold, colors: *const i16, ends: *const End, which: *const u16, many: i32, band: i32, wide: i32, light: *mut i16);
+    fn sonora_fiberoptic_paint(t: *const Tables, fans: *const Fan, far: *const CutTold, near: *const CutTold, level: *const CutTold, own: *const Own, colors: *const i16, rows: *const i16, ends: *const End, which: *const u16, many: i32, band: i32, wide: i32, light: *mut i16);
     fn sonora_fiberoptic_show(shown: *const u8, bound: *const Bound, t: *const Tables, ground: *const i16, known: i32, dark: *const i16, glow: *const i16, light: *const i16, ends: *const End, which: *const u16, some: i32, row: i32, many: i32, sparks: *mut i16, marks: *mut u8, rgba: *mut u8);
 }
