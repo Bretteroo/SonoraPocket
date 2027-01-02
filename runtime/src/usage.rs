@@ -19,7 +19,9 @@
 //! A yes is no exception: turned off and on again in a week that has had its
 //! report, a player sends no second one.
 //!
-//! Weeks are ISO 8601's, in UTC, as the collector counts them. A player that
+//! Weeks run from Sunday to Saturday, in UTC, as the collector counts them. Up
+//! to version 0.1.2 they ran from Monday to Sunday under the same numbers, and
+//! the collector knows those versions by what they report. A player that
 //! reported in the week before leaves a new one's first hour alone, since a
 //! collector whose clock is a little behind would count the report in the
 //! week that has had one.
@@ -423,12 +425,13 @@ fn host(url: &str) -> String {
     host.trim_end_matches('.').to_lowercase()
 }
 
-/// The ISO 8601 week a moment is in, in UTC: `2026-W53`. A week is numbered
-/// in the year its Thursday is in.
+/// The week a moment is in, in UTC: `2026-W53`. It began on a Sunday, and has
+/// the number that ISO 8601 gives the week that begins a day later, on its
+/// Monday: a week is numbered in the year its Thursday is in.
 fn week_of(at: SystemTime) -> String {
     let day = (at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() / 86_400) as i64;
     // The first of January 1970 was a Thursday.
-    let thursday = day - (day + 3).rem_euclid(7) + 3;
+    let thursday = day - (day + 4).rem_euclid(7) + 4;
     let year = date_of(thursday * 86_400).0;
     format!("{year:04}-W{:02}", (thursday - days(year, 1, 1)) / 7 + 1)
 }
@@ -598,12 +601,13 @@ mod tests {
         // Two days later it is updated, and starts again as another version.
         let mut reports = started(&root, &to, tuesday(2));
         assert_eq!(run(&mut reports, tuesday(2), 600, "0.12"), [3], "not before it is back on its network");
-        run(&mut reports, tuesday(5), 60, "0.12");
-        run(&mut started(&root, &to, tuesday(5)), tuesday(5), 60, "0.12");
+        run(&mut reports, tuesday(4), 60, "0.12");
+        run(&mut started(&root, &to, tuesday(4)), tuesday(4), 60, "0.12");
         assert_eq!(*came.lock().unwrap(), ["0.11", "0.11>0.12"], "it has reported this week, and told of the update");
         assert_eq!(kept_under(&root), ["2027-W02", "2027-W02 0.12"]);
-        // The next week comes, with another start in it.
-        run(&mut reports, tuesday(6), 60, "0.12");
+        // The next week comes, on the Sunday, with another start in it.
+        run(&mut reports, tuesday(5), 60, "0.12");
+        assert_eq!(kept_under(&root), ["2027-W03", "2027-W03 0.12"]);
         let mut reports = started(&root, &to, tuesday(7));
         run(&mut reports, tuesday(7), 600, "0.12");
         assert_eq!(came.lock().unwrap()[2..], ["0.12"]);
@@ -673,10 +677,10 @@ mod tests {
         // The week is over before it could be told: the report says it. The
         // new week's first hour has neither.
         old();
-        let monday = tuesday(6) - Duration::from_secs(8 * 3600);
-        let mut reports = started(&root, &to, monday - FIRST);
-        assert!(run(&mut reports, monday, 59, "0.12").is_empty());
-        run(&mut reports, monday + EDGE, 10, "0.12");
+        let sunday = tuesday(5) - Duration::from_secs(8 * 3600);
+        let mut reports = started(&root, &to, sunday - FIRST);
+        assert!(run(&mut reports, sunday, 59, "0.12").is_empty());
+        run(&mut reports, sunday + EDGE, 10, "0.12");
         assert_eq!(came.lock().unwrap()[2..], ["0.12"]);
         // One that may have arrived is not told again.
         let (to, came) = collector(&[""]);
@@ -853,18 +857,21 @@ mod tests {
     }
 
     #[test]
-    fn weeks_are_numbered_as_iso_8601_does() {
+    fn weeks_begin_on_sunday_and_have_the_number_of_their_monday() {
         let day = |text: &str| {
             let part = |at: std::ops::Range<usize>| text[at].parse::<i64>().unwrap();
             UNIX_EPOCH + Duration::from_secs(days(part(0..4), part(5..7), part(8..10)) as u64 * 86_400)
         };
         for (date, week) in [
-            ("2026-12-27", "2026-W52"),
+            ("2026-12-26", "2026-W52"),
+            ("2026-12-27", "2026-W53"),
             ("2026-12-28", "2026-W53"),
-            ("2027-01-03", "2026-W53"),
+            ("2027-01-02", "2026-W53"),
+            ("2027-01-03", "2027-W01"),
             ("2027-01-04", "2027-W01"),
-            ("2024-12-30", "2025-W01"),
-            ("2023-01-01", "2022-W52"),
+            ("2024-12-29", "2025-W01"),
+            ("2022-12-31", "2022-W52"),
+            ("2023-01-01", "2023-W01"),
             ("2028-01-01", "2027-W52"),
         ] {
             assert_eq!(week_of(day(date)), week, "{date}");
@@ -875,18 +882,18 @@ mod tests {
     #[test]
     fn a_new_week_is_left_alone_for_an_hour_after_one_that_had_a_report() {
         // Midnight between two weeks, where two clocks may not agree.
-        let monday = tuesday(0) - DAY - Duration::from_secs(8 * 3600);
-        let before = monday - Duration::from_secs(60);
+        let sunday = tuesday(0) - 2 * DAY - Duration::from_secs(8 * 3600);
+        let before = sunday - Duration::from_secs(60);
         for (last, now, week) in [
             ("2027-W01", before, None),
-            ("2027-W01", monday, None),
-            ("2027-W01", monday + EDGE - Duration::from_secs(1), None),
-            ("2027-W01", monday + EDGE, Some("2027-W02")),
+            ("2027-W01", sunday, None),
+            ("2027-W01", sunday + EDGE - Duration::from_secs(1), None),
+            ("2027-W01", sunday + EDGE, Some("2027-W02")),
             // Nothing holds back a player that has reported in neither.
             ("2026-W53", before, Some("2027-W01")),
-            ("2026-W53", monday, Some("2027-W02")),
+            ("2026-W53", sunday, Some("2027-W02")),
             ("", before, Some("2027-W01")),
-            ("", monday, Some("2027-W02")),
+            ("", sunday, Some("2027-W02")),
         ] {
             let root = root("turn");
             fs::write(root.join(REPORTED), last).unwrap();
