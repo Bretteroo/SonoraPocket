@@ -69,6 +69,12 @@ fn stencil_path(icon: &str) -> String {
     art_path(icon, RATING_ART)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times a rating picture was read through.
+    pub(crate) static STENCILS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The shape in a service's rating picture, a byte a pixel, and where in it
 /// anything is drawn (left, top, across, down). The shape is what is not
 /// clear (a service may tell chosen from not by that alone); in a picture
@@ -76,6 +82,8 @@ fn stencil_path(icon: &str) -> String {
 /// nothing drawn.
 #[allow(clippy::type_complexity)]
 fn stencil_shape(image: &crate::image::Image) -> Option<(Vec<u8>, (usize, usize, usize, usize))> {
+    #[cfg(test)]
+    STENCILS_READ.set(STENCILS_READ.get() + 1);
     let w = image.w as usize;
     let solid = image.rgba.chunks_exact(4).all(|p| p[3] > 250);
     let shape: Vec<u8> = image
@@ -1298,8 +1306,9 @@ pub struct App {
     room_icons: crate::room_icon::Tinted,
     row_glyphs: crate::row_glyph::Tinted,
     stand_ins: stand_in::Tinted,
-    /// The color each rating icon was last cut in, and the least size.
-    rating_colors: HashMap<ImageId, (u32, u8, usize)>,
+    /// What each rating icon was last cut from: its color, and which putting
+    /// of its picture and of the picture of its button's other state.
+    rating_cuts: HashMap<ImageId, (u32, u8, u64, Option<u64>)>,
     offer: offer::Offer,
     usage: usage::Statistics,
 }
@@ -1586,7 +1595,7 @@ impl App {
             room_icons: crate::room_icon::Tinted::default(),
             row_glyphs: crate::row_glyph::Tinted::default(),
             stand_ins: Default::default(),
-            rating_colors: HashMap::new(),
+            rating_cuts: HashMap::new(),
             offer: Default::default(),
             usage: Default::default(),
         };
@@ -2598,7 +2607,9 @@ impl App {
     }
 
     /// Cut the rating buttons' pictures that came, in the style's colors: a
-    /// row's are those of the glyphs drawn here.
+    /// row's are those of the glyphs drawn here. This is looked at in every
+    /// tick, and the pictures are read only where one of them or a color is
+    /// new.
     fn cut_rating_icons(&mut self, ink: crate::color::Color, rest: crate::color::Color, near: crate::color::Color) {
         let ids: Vec<(ImageId, ImageId)> = self
             .rating_buttons()
@@ -2609,17 +2620,20 @@ impl App {
             .map(|(i, other)| (Self::art_id(&stencil_path(i)), Self::art_id(&stencil_path(other))))
             .collect();
         for (id, other) in ids {
-            // A given rating may be a disc with the icon cut out of it: both
-            // are cut to the larger, so neither changes size when pressed.
-            let least = self.images.get(other).and_then(stencil_size).unwrap_or(0);
+            let Some(picture) = self.images.generation(id) else { continue };
+            let twin = self.images.generation(other);
+            let mut least = None;
             for (of, color) in [(GLYPH_OF, ink), (GLYPH_REST, rest), (GLYPH_NEAR, near)] {
-                let key = (color.hex(), (color.a * 255.0) as u8, least);
-                if self.images.contains(id ^ of) && self.rating_colors.get(&(id ^ of)) == Some(&key) {
+                let made_of = (color.hex(), (color.a * 255.0) as u8, picture, twin);
+                if self.rating_cuts.insert(id ^ of, made_of) == Some(made_of) {
                     continue;
                 }
+                // A given rating may be a disc with the icon cut out of it:
+                // both are cut to the larger, so neither changes size when
+                // pressed.
+                let least = *least.get_or_insert_with(|| self.images.get(other).and_then(stencil_size).unwrap_or(0));
                 if let Some(cut) = self.images.get(id).and_then(|image| stencil(image, color, least)) {
                     self.images.insert(id ^ of, cut);
-                    self.rating_colors.insert(id ^ of, key);
                     self.dirty = true;
                 }
             }

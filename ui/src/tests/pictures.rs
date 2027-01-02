@@ -779,3 +779,74 @@ fn a_large_cover_stands_off_the_ground() {
     let of = |id: &str| crate::style::index_of(id).unwrap();
     assert_eq!((about(of("abyss")), about(of("apricot")), about(crate::style::BASIC_BLACK)), ((1, 1), (2, 1), (0, 0)));
 }
+
+/// A service's rating picture is read through when it has come, when the one
+/// of the button's other state has, and when the style's colors change, and
+/// in none of the ticks between.
+#[test]
+fn a_rating_picture_is_read_only_when_something_about_it_is_new() {
+    // A square this large, and nothing else, in a larger picture.
+    let square = |side: usize| {
+        let mut rgba = vec![0u8; 16 * 16 * 4];
+        for at in (0..side * side).map(|n| n / side * 16 + n % side) {
+            rgba[at * 4..at * 4 + 4].fill(255);
+        }
+        Some(Image { w: 16, h: 16, rgba })
+    };
+    let read = |app: &mut App, ticks: usize| {
+        let before = crate::app::STENCILS_READ.get();
+        for _ in 0..ticks {
+            app.tick(0.016);
+        }
+        crate::app::STENCILS_READ.get() - before
+    };
+    let cut = |app: &App| {
+        let (id, _) = app.rating_icon(&app.rating_buttons()[0])?;
+        app.images().get(id).map(|i| (i.w, i.rgba[..3].to_vec()))
+    };
+    let mut app = app();
+    app.settings.style = crate::style::BASIC_BLACK;
+    let mut state = sample::state();
+    state.zones.iter_mut().find(|z| z.uuid == "RINCON_SAMPLE05").unwrap().transport.service_id = Some(9);
+    app.event(Event::Snapshot(Box::new(state)));
+    app.take_requests();
+    keys(&mut app, &[Input::Select]);
+    app.tick(0.0);
+    let token = app.take_requests().iter().find_map(|r| match r { Request::Get { token, path } if path.ends_with("/item-metadata") => Some(*token), _ => None }).expect("the song's rating buttons are read");
+    let reply = r#"{"item_id": "track:1001", "ratings": [
+        {"id": "1", "icon": "https://example.com/love.png", "toggled_icon": "https://example.com/loved.png", "label": "Love track"},
+        {"id": "0", "icon": "https://example.com/blank.png", "label": "Ban track"}]}"#;
+    app.event(Event::Reply { token, result: Ok(reply.into()) });
+    app.tick(0.0);
+    let asked = app.take_requests();
+    let come = |app: &mut App, name: &str, image: Option<Image>| {
+        let id = asked.iter().find_map(|r| match r { Request::Art { id, path, .. } if path.contains(name) => Some(*id), _ => None }).unwrap();
+        app.event(Event::Art { id, image });
+    };
+    assert_eq!((read(&mut app, 50), cut(&app)), (0, None), "none has come");
+
+    come(&mut app, "love.png", square(4));
+    assert!(read(&mut app, 1) > 0);
+    let (side, before) = cut(&app).unwrap();
+    assert_eq!((side, read(&mut app, 50)), (4, 0), "the first has come");
+
+    // Both are cut to the larger.
+    come(&mut app, "loved.png", square(9));
+    assert!(read(&mut app, 1) > 0);
+    assert_eq!((cut(&app).unwrap().0, read(&mut app, 50)), (9, 0), "its other state has come");
+
+    // One with nothing in it isn't looked at again either.
+    come(&mut app, "blank.png", square(0));
+    assert!(read(&mut app, 1) > 0);
+    assert_eq!(read(&mut app, 50), 0, "an empty one has come");
+
+    app.settings.style = crate::style::index_of("apricot").unwrap();
+    assert!(read(&mut app, 200) > 0);
+    assert_ne!(cut(&app).unwrap().1, before);
+    assert_eq!(read(&mut app, 50), 0, "the style has changed");
+
+    // The same picture put again, as after it was let go of.
+    come(&mut app, "love.png", square(12));
+    assert!(read(&mut app, 1) > 0);
+    assert_eq!((cut(&app).unwrap().0, read(&mut app, 50)), (12, 0), "it has come again");
+}
